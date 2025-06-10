@@ -9,7 +9,7 @@
 
 #define LCD_HOST  SPI2_HOST
 #define I2C_HOST   0
-#define USE_GC9A01 1
+//#define USE_GC9A01 1
 
 
 #define LCD_BK_LIGHT_ON_LEVEL  1
@@ -83,9 +83,6 @@
 #define LCD_CMD_BITS           8
 #define LCD_PARAM_BITS         8
 
-#define LVGL_TICK_PERIOD_MS    2
-
-
 #define ESP_WIFI_SSID      "zrodlo"
 #define ESP_WIFI_PASS      "LothLorien.#13"
 #define ESP_MAXIMUM_RETRY  5
@@ -111,6 +108,7 @@ lv_display_t* init_display();
 
 void app_main(void);
 void screen_off(void *arg);
+void obd2_response_cb(const char *pid, const char *value);
 
 #ifdef __cplusplus
 } /*extern "C"*/

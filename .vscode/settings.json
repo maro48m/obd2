@@ -10,7 +10,7 @@
     },
     "idf.espIdfPathWin": "C:\\Users\\Marek\\esp\\v5.4.1\\esp-idf",
     "idf.openOcdConfigs": [
-        "board/esp32c3-builtin.cfg"
+        "board/esp32s3-builtin.cfg"
     ],
     "idf.portWin": "COM9",
     "idf.pythonBinPathWin": "C:\\Users\\Marek\\.espressif\\python_env\\idf5.2_py3.11_env\\Scripts\\python.exe",
@@ -40,7 +40,8 @@
         "lv_draw.h": "c",
         "esp_lcd_panel_io.h": "c",
         "event_groups.h": "c",
-        "regex": "c"
+        "regex": "c",
+        "esp_gattc_api.h": "c"
     },
     "idf.gitPathWin": "C:\\Users\\Marek\\.espressif\\tools\\idf-git\\2.39.2\\cmd\\git.exe"
 }
