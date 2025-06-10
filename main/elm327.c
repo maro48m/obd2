@@ -8,13 +8,23 @@
 
 #define TAG "ELM327"
 
-// ELM327 UUIDs (replace with actual values from your device)
-static const uint8_t ELM327_SERVICE_UUID[16] = {0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80, 0x00, 0x10, 0x00, 0x00, 0xf0, 0xff, 0x00, 0x00};
-static const uint8_t ELM327_CHAR_UUID[16] = {0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80, 0x00, 0x10, 0x00, 0x00, 0xf1, 0xff, 0x00, 0x00};
+// ELM327 UUIDs (set to zeros for auto-discovery)
+static const uint8_t ELM327_SERVICE_UUID[16] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+static const uint8_t ELM327_CHAR_UUID[16] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 
 static void elm327_data_cb(const uint8_t *data, uint16_t len) {
     ESP_LOGI(TAG, "Received: %.*s", len, data);
     obd2_parse_response(data, len);
+}
+
+static bool elm327_validate_response(const uint8_t *data, uint16_t len) {
+    char response[128];
+    if (len >= sizeof(response)) {
+        len = sizeof(response) - 1;
+    }
+    memcpy(response, data, len);
+    response[len] = '\0';
+    return strstr(response, "ELM327") != NULL;
 }
 
 esp_err_t elm327_init(void) {
@@ -24,15 +34,15 @@ esp_err_t elm327_init(void) {
         return ret;
     }
 
-    ret = ble_connect_by_name("ELM327");
-    if (ret) {
-        ESP_LOGE(TAG, "Connect by name failed: %s", esp_err_to_name(ret));
-        return ret;
-    }
-
     ret = ble_register_notify(ELM327_CHAR_UUID, elm327_data_cb);
     if (ret) {
         ESP_LOGE(TAG, "Register notify failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+    ret = ble_discover_elm327("ELM327", elm327_validate_response);
+    if (ret) {
+        ESP_LOGE(TAG, "Discover ELM327 failed: %s", esp_err_to_name(ret));
         return ret;
     }
 

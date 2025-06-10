@@ -21,7 +21,7 @@ int screen_num = 0;
 int gauge = 0;
 int gauge_change = -1;
 
-void init_screen2()
+void init_screen()
 {
     if  (screen2 != NULL)
       return;

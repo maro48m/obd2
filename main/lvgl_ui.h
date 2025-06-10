@@ -13,7 +13,7 @@ extern "C" {
 #endif
 
 
-void init_screen2();
+void init_screen();
 
 #ifdef __cplusplus
 } /*extern "C"*/

@@ -13,32 +13,54 @@
 
 #define TAG "BLE"
 #define INVALID_HANDLE 0
+#define MAX_DEVICES 10
+#define ATZ_CMD "ATZ\r"
+#define ATZ_CMD_LEN 4
 
 // BLE client profile structure
 struct ble_profile_inst {
     uint16_t conn_handle;
+    uint16_t service_start_handle;
+    uint16_t service_end_handle;
     uint16_t char_handle;
     ble_data_cb_t notify_cb;
+};
+
+// Discovered device info
+struct discovered_device {
+    ble_addr_t addr;
+    int8_t rssi;
+    uint16_t conn_handle;
+    uint16_t char_handle;
+    bool validated;
 };
 
 // Global profile instance
 static struct ble_profile_inst gl_profile = {
     .conn_handle = BLE_HS_CONN_HANDLE_NONE,
+    .service_start_handle = INVALID_HANDLE,
+    .service_end_handle = INVALID_HANDLE,
     .char_handle = INVALID_HANDLE,
     .notify_cb = NULL,
 };
 
 static char *target_device_name = NULL;
-static const uint8_t *target_service_uuid = NULL;
-static const uint8_t *target_char_uuid = NULL;
+static ble_uuid128_t target_service_uuid;
+static ble_uuid128_t target_char_uuid;
+static bool use_specific_uuids = false;
+static struct discovered_device devices[MAX_DEVICES];
+static int num_devices = 0;
+static ble_elm327_validate_cb_t elm327_validate_cb = NULL;
 
 static int ble_gap_event(struct ble_gap_event *event, void *arg);
 static int ble_gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                                 const struct ble_gatt_svc *service, void *arg);
 static int ble_gatt_disc_char_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                                  const struct ble_gatt_chr *chr, void *arg);
-static int ble_gatt_notify_cb(uint16_t conn_handle, uint16_t attr_handle,
-                              struct ble_gatt_attr *attr, void *arg);
+static int ble_gatt_notify_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
+                              const struct ble_gatt_attr *attr, void *arg);
+static int ble_gatt_atz_response_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
+                                    const struct ble_gatt_attr *attr, void *arg);
 
 esp_err_t ble_init(void) {
     esp_err_t ret = esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
@@ -66,10 +88,10 @@ esp_err_t ble_init(void) {
         return ret;
     }
 
-    ble_hs_cfg.gattc_cb = NULL;
     ble_svc_gap_init();
     ble_svc_gatt_init();
-
+    ble_hs_cfg.reset_cb = NULL;
+    ble_hs_cfg.sync_cb = NULL;
     nimble_port_freertos_init(NULL);
     return ESP_OK;
 }
@@ -105,7 +127,17 @@ esp_err_t ble_connect_by_name(const char *name) {
 }
 
 esp_err_t ble_set_service_uuid(const uint8_t *uuid) {
-    target_service_uuid = uuid;
+    use_specific_uuids = false;
+    for (int i = 0; i < 16; i++) {
+        if (uuid[i] != 0) {
+            use_specific_uuids = true;
+            break;
+        }
+    }
+    if (use_specific_uuids) {
+        target_service_uuid.u.type = BLE_UUID_TYPE_128;
+        memcpy(target_service_uuid.value, uuid, 16);
+    }
     return ESP_OK;
 }
 
@@ -126,48 +158,119 @@ esp_err_t ble_write_char(const uint8_t *uuid, const uint8_t *data, uint16_t len)
 }
 
 esp_err_t ble_register_notify(const uint8_t *uuid, ble_data_cb_t callback) {
-    target_char_uuid = uuid;
+    use_specific_uuids = false;
+    for (int i = 0; i < 16; i++) {
+        if (uuid[i] != 0) {
+            use_specific_uuids = true;
+            break;
+        }
+    }
+    if (use_specific_uuids) {
+        target_char_uuid.u.type = BLE_UUID_TYPE_128;
+        memcpy(target_char_uuid.value, uuid, 16);
+    }
     gl_profile.notify_cb = callback;
     return ESP_OK;
 }
 
+esp_err_t ble_discover_elm327(const char *name, ble_elm327_validate_cb_t validate_cb) {
+    elm327_validate_cb = validate_cb;
+    num_devices = 0;
+    memset(devices, 0, sizeof(devices));
+    return ble_connect_by_name(name);
+}
+
 static int ble_gap_event(struct ble_gap_event *event, void *arg) {
     switch (event->type) {
-        case BLE_GAP_EVENT_DISC:
-            if (target_device_name &&
-                strstr((const char *)event->disc.name, target_device_name) != NULL) {
-                ESP_LOGI(TAG, "Found device: %s", target_device_name);
-                ble_addr_t addr = event->disc.addr;
-                ble_gap_disc_cancel();
-                int rc = ble_gap_connect(BLE_OWN_ADDR_PUBLIC, &addr, 0, NULL, ble_gap_event, NULL);
-                if (rc != 0) {
-                    ESP_LOGE(TAG, "Connect failed: %d", rc);
+        case BLE_GAP_EVENT_DISC: {
+            struct ble_hs_adv_fields fields;
+            ble_hs_adv_parse_fields(&fields, event->disc.data, event->disc.length_data);
+            if (target_device_name && fields.name &&
+                strstr((const char *)fields.name, target_device_name) != NULL) {
+                ESP_LOGI(TAG, "Found device: %s, RSSI: %d", target_device_name, event->disc.rssi);
+                if (num_devices < MAX_DEVICES) {
+                    devices[num_devices].addr = event->disc.addr;
+                    devices[num_devices].rssi = event->disc.rssi;
+                    devices[num_devices].conn_handle = BLE_HS_CONN_HANDLE_NONE;
+                    devices[num_devices].char_handle = INVALID_HANDLE;
+                    devices[num_devices].validated = false;
+                    num_devices++;
                 }
+            }
+            break;
+        }
+
+        case BLE_GAP_EVENT_DISC_COMPLETE:
+            ESP_LOGI(TAG, "Scan complete, found %d devices", num_devices);
+            if (num_devices > 0) {
+                ble_gap_connect(BLE_OWN_ADDR_PUBLIC, &devices[0].addr, 0, NULL, ble_gap_event, NULL);
             }
             break;
 
         case BLE_GAP_EVENT_CONNECT:
             if (event->connect.status == 0) {
-                ESP_LOGI(TAG, "Connected to device");
+                ESP_LOGI(TAG, "Connected to device, conn_handle=%d", event->connect.conn_handle);
+                for (int i = 0; i < num_devices; i++) {
+                    if (devices[i].conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+                        devices[i].conn_handle = event->connect.conn_handle;
+                        break;
+                    }
+                }
                 gl_profile.conn_handle = event->connect.conn_handle;
-                if (target_service_uuid) {
-                    ble_uuid128_t svc_uuid;
-                    memcpy(svc_uuid.u128.value, target_service_uuid, 16);
-                    svc_uuid.u.type = BLE_UUID_TYPE_128;
-                    ble_gattc_disc_svc_by_uuid(gl_profile.conn_handle, &svc_uuid,
+                if (use_specific_uuids) {
+                    ble_gattc_disc_svc_by_uuid(gl_profile.conn_handle, &target_service_uuid.u,
                                                ble_gatt_disc_svc_cb, NULL);
                 } else {
                     ble_gattc_disc_all_svcs(gl_profile.conn_handle, ble_gatt_disc_svc_cb, NULL);
                 }
             } else {
                 ESP_LOGE(TAG, "Connection failed: %d", event->connect.status);
+                for (int i = 0; i < num_devices; i++) {
+                    if (devices[i].conn_handle == event->connect.conn_handle) {
+                        devices[i].conn_handle = BLE_HS_CONN_HANDLE_NONE;
+                        if (i + 1 < num_devices) {
+                            ble_gap_connect(BLE_OWN_ADDR_PUBLIC, &devices[i + 1].addr, 0, NULL, ble_gap_event, NULL);
+                        }
+                        break;
+                    }
+                }
             }
             break;
 
         case BLE_GAP_EVENT_DISCONNECT:
-            ESP_LOGI(TAG, "Disconnected");
+            ESP_LOGI(TAG, "Disconnected, conn_handle=%d", event->disconnect.conn.conn_handle);
             gl_profile.conn_handle = BLE_HS_CONN_HANDLE_NONE;
             gl_profile.char_handle = INVALID_HANDLE;
+            gl_profile.service_start_handle = INVALID_HANDLE;
+            gl_profile.service_end_handle = INVALID_HANDLE;
+            for (int i = 0; i < num_devices; i++) {
+                if (devices[i].conn_handle == event->disconnect.conn.conn_handle) {
+                    devices[i].conn_handle = BLE_HS_CONN_HANDLE_NONE;
+                    devices[i].char_handle = INVALID_HANDLE;
+                    if (i + 1 < num_devices) {
+                        ble_gap_connect(BLE_OWN_ADDR_PUBLIC, &devices[i + 1].addr, 0, NULL, ble_gap_event, NULL);
+                    } else {
+                        // All devices tested, select the best
+                        int best_idx = -1;
+                        int8_t best_rssi = -128;
+                        for (int j = 0; j < num_devices; j++) {
+                            if (devices[j].validated && devices[j].rssi > best_rssi) {
+                                best_idx = j;
+                                best_rssi = devices[j].rssi;
+                            }
+                        }
+                        if (best_idx >= 0) {
+                            ESP_LOGI(TAG, "Selected device with RSSI: %d", best_rssi);
+                            gl_profile.conn_handle = devices[best_idx].conn_handle;
+                            gl_profile.char_handle = devices[best_idx].char_handle;
+                            ble_gap_connect(BLE_OWN_ADDR_PUBLIC, &devices[best_idx].addr, 0, NULL, ble_gap_event, NULL);
+                        } else {
+                            ESP_LOGE(TAG, "No valid ELM327 devices found");
+                        }
+                    }
+                    break;
+                }
+            }
             break;
 
         default:
@@ -180,13 +283,15 @@ static int ble_gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_erro
                                 const struct ble_gatt_svc *service, void *arg) {
     if (error->status != 0) {
         ESP_LOGI(TAG, "Service discovery complete");
-        if (target_char_uuid && gl_profile.service_start_handle != INVALID_HANDLE) {
-            ble_uuid128_t chr_uuid;
-            memcpy(chr_uuid.u128.value, target_char_uuid, 16);
-            chr_uuid.u.type = BLE_UUID_TYPE_128;
-            ble_gattc_disc_chrs_by_uuid(conn_handle, gl_profile.service_start_handle,
-                                        gl_profile.service_end_handle, &chr_uuid,
-                                        ble_gatt_disc_char_cb, NULL);
+        if (gl_profile.service_start_handle != INVALID_HANDLE) {
+            if (use_specific_uuids) {
+                ble_gattc_disc_chrs_by_uuid(conn_handle, gl_profile.service_start_handle,
+                                            gl_profile.service_end_handle, &target_char_uuid.u,
+                                            ble_gatt_disc_char_cb, NULL);
+            } else {
+                ble_gattc_disc_all_chrs(conn_handle, gl_profile.service_start_handle,
+                                        gl_profile.service_end_handle, ble_gatt_disc_char_cb, NULL);
+            }
         }
         return error->status == BLE_HS_EDONE ? 0 : error->status;
     }
@@ -201,22 +306,55 @@ static int ble_gatt_disc_char_cb(uint16_t conn_handle, const struct ble_gatt_err
                                  const struct ble_gatt_chr *chr, void *arg) {
     if (error->status != 0) {
         ESP_LOGI(TAG, "Characteristic discovery complete");
+        if (!use_specific_uuids && gl_profile.char_handle != INVALID_HANDLE) {
+            // Send ATZ to test ELM327
+            for (int i = 0; i < num_devices; i++) {
+                if (devices[i].conn_handle == conn_handle) {
+                    devices[i].char_handle = gl_profile.char_handle;
+                    ble_gattc_write_flat(conn_handle, gl_profile.char_handle,
+                                         (uint8_t *)ATZ_CMD, ATZ_CMD_LEN, NULL, NULL);
+                    break;
+                }
+            }
+        } else if (use_specific_uuids && gl_profile.char_handle != INVALID_HANDLE) {
+            uint8_t value[2] = {0x01, 0x00}; // Enable notifications
+            ble_gattc_write_flat(conn_handle, gl_profile.char_handle + 1, value, sizeof(value), NULL, NULL);
+        }
         return error->status == BLE_HS_EDONE ? 0 : error->status;
     }
 
-    if (chr->properties & BLE_GATT_CHR_PROP_NOTIFY) {
+    if (chr->properties & (BLE_GATT_CHR_PROP_WRITE | BLE_GATT_CHR_PROP_NOTIFY)) {
         ESP_LOGI(TAG, "Found characteristic: handle=%d", chr->val_handle);
         gl_profile.char_handle = chr->val_handle;
-        ble_gattc_subscribe(conn_handle, chr->val_handle, ble_gatt_notify_cb, NULL);
+        if (use_specific_uuids && (chr->properties & BLE_GATT_CHR_PROP_NOTIFY)) {
+            uint8_t value[2] = {0x01, 0x00}; // Enable notifications
+            ble_gattc_write_flat(conn_handle, chr->val_handle + 1, value, sizeof(value), NULL, NULL);
+        }
     }
     return 0;
 }
 
-static int ble_gatt_notify_cb(uint16_t conn_handle, uint16_t attr_handle,
-                              struct ble_gatt_attr *attr, void *arg)
-{
-    if (gl_profile.notify_cb) {
-        gl_profile.notify_cb(attr->value, attr->value_len);
+static int ble_gatt_notify_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
+                              const struct ble_gatt_attr *attr, void *arg) {
+    if (error->status == 0 && gl_profile.notify_cb) {
+        gl_profile.notify_cb(attr->om->om_data, attr->om->om_len);
     }
+    return 0;
+}
+
+static int ble_gatt_atz_response_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
+                                    const struct ble_gatt_attr *attr, void *arg) {
+    if (error->status == 0 && elm327_validate_cb) {
+        if (elm327_validate_cb(attr->om->om_data, attr->om->om_len)) {
+            for (int i = 0; i < num_devices; i++) {
+                if (devices[i].conn_handle == conn_handle) {
+                    devices[i].validated = true;
+                    ESP_LOGI(TAG, "Validated ELM327 device, conn_handle=%d", conn_handle);
+                    break;
+                }
+            }
+        }
+    }
+    ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
     return 0;
 }

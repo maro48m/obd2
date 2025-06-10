@@ -349,7 +349,7 @@ void app_main(void)
 
     ESP_LOGI(TAG, "Display LVGL Meter Widget");
     // lvgl_ui(disp);
-    init_screen2();
+    init_screen();
 
     // Initialize NVS
     esp_err_t ret = nvs_flash_init();
