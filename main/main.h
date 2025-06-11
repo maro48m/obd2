@@ -83,11 +83,6 @@
 #define LCD_CMD_BITS           8
 #define LCD_PARAM_BITS         8
 
-#define ESP_WIFI_SSID      "zrodlo"
-#define ESP_WIFI_PASS      "LothLorien.#13"
-#define ESP_MAXIMUM_RETRY  5
-#define ESP_WIFI_SCAN_AUTH_MODE_THRESHOLD WIFI_AUTH_WPA_WPA2_PSK
-
 #define SCREEN_OFF_TIMEOUT   60
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT      BIT1
@@ -98,17 +93,20 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-extern int screen_off_tick;
-bool notify_lvgl_flush_ready(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_io_event_data_t *edata, void *user_ctx);
+extern int screen_off_time;
+bool lcd_notify_flush_ready(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_io_event_data_t *edata, void *user_ctx);
 void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map);
 void lvgl_port_update_callback(lv_display_t *disp);
-void lvgl_touch_cb(lv_indev_t * indev, lv_indev_data_t * data);
+void touch_lcd_cb(lv_indev_t * indev, lv_indev_data_t * data);
 void increase_lvgl_tick(void *arg);
 lv_display_t* init_display();
 
 void app_main(void);
 void screen_off(void *arg);
 void obd2_response_cb(const char *pid, const char *value);
+
+esp_err_t app_wifi_deinit();
+esp_err_t app_wifi_init();
 
 #ifdef __cplusplus
 } /*extern "C"*/

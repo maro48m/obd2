@@ -50,7 +50,7 @@ esp_err_t elm327_init(void) {
 }
 
 esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
-    esp_err_t ret = ble_write_char(ELM327_CHAR_UUID, (const uint8_t *)cmd, len);
+    esp_err_t ret = ble_write_char((const uint8_t *)cmd, len);
     if (ret) {
         ESP_LOGE(TAG, "Send command failed: %s", esp_err_to_name(ret));
         return ret;

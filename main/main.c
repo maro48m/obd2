@@ -1,14 +1,11 @@
-#define LV_LVGL_H_INCLUDE_SIMPLE  1
 #include <stdio.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/event_groups.h"
-
 #include "esp_timer.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_vendor.h"
 #include "esp_lcd_panel_ops.h"
-
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "driver/i2c_master.h"
@@ -16,152 +13,104 @@
 #include "esp_log.h"
 #include "lvgl.h"
 #include "esp_lcd_touch_cst816s.h"
-
 #include "esp_wifi.h"
 #include "esp_event.h"
-#include "esp_log.h"
 #include "nvs_flash.h"
-
 #include "lwip/err.h"
 #include "lwip/sys.h"
-#include "lwip/sockets.h"
-#include "lwip/dns.h"
-#include "lwip/netdb.h"
-#include "esp_http_client.h"
-#include "esp_tls.h"
 #include "main.h"
+#include "lvgl_ui.h"
+#include "ble.h"
+#include "obd2.h"
+#include "elm327.h"
 #ifdef USE_GC9A01
 #include "esp_lcd_gc9a01.h"
 #else
 #include "esp_lcd_st77916.h"
 #endif
-#include "lvgl_ui.h"
-
-#include "ble.h"
-#include "obd2.h"
-#include "elm327.h"
-
-#ifndef MIN
-#define MIN(a, b) \
-    ({ __typeof__ (a) _a = (a); \
-        __typeof__ (b) _b = (b); \
-      _a > _b ? _a : _b; })
-#endif
 
 static const char *TAG = "MAIN";
+static bool wifi_initialized = false;
+
+#define LVGL_TICK_RATE_MS 10
+#define SCREEN_OFF_TIMEOUT 60
 
 esp_lcd_touch_handle_t tp = NULL;
-int screen_off_tick = SCREEN_OFF_TIMEOUT;
+int screen_off_time = SCREEN_OFF_TIMEOUT;
 
-#define LVGL_TICK_PERIOD_MS 10
-
-bool notify_lvgl_flush_ready(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_io_event_data_t *edata, void *user_ctx)
-{
-    lv_display_t *disp = (lv_display_t *)user_ctx;
+bool lcd_notify_flush_ready(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_io_event_data_t *event_data, void *user_data) {
+    lv_display_t *disp = (lv_display_t *)user_data;
     lv_display_flush_ready(disp);
     return false;
 }
 
-void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
-{
+void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
     esp_lcd_panel_handle_t panel_handle = (esp_lcd_panel_handle_t)lv_display_get_user_data(disp);
-    int offsetx1 = area->x1;
-    int offsetx2 = area->x2;
-    int offsety1 = area->y1;
-    int offsety2 = area->y2;
-    // copy a buffer's content to a specific area of the display
-    esp_lcd_panel_draw_bitmap(panel_handle, offsetx1, offsety1, offsetx2 + 1, offsety2 + 1, px_map);
+    int x1 = area->x1;
+    int x2 = area->x2;
+    int y1 = area->y1;
+    int y2 = area->y2;
+    esp_lcd_panel_draw_bitmap(panel_handle, x1, y1, x2 + 1, y2 + 1, px_map);
 }
 
-/* Rotate display and touch, when rotated screen in LVGL. Called when driver parameters are updated. */
-void lvgl_port_update_callback(lv_display_t *disp)
-{
+void lvgl_port_update_callback(lv_display_t *disp) {
     esp_lcd_panel_handle_t panel_handle = (esp_lcd_panel_handle_t)lv_display_get_user_data(disp);
     lv_display_rotation_t rotation = lv_display_get_rotation(disp);
 
-    switch (rotation)
-    {
-    case LV_DISPLAY_ROTATION_0:
-        // Rotate LCD display
-        esp_lcd_panel_swap_xy(panel_handle, false);
-        esp_lcd_panel_mirror(panel_handle, true, false);
-
-        // Rotate LCD touch
-        esp_lcd_touch_set_mirror_y(tp, false);
-        esp_lcd_touch_set_mirror_x(tp, false);
-
-        break;
-    case LV_DISPLAY_ROTATION_90:
-        // Rotate LCD display
-        esp_lcd_panel_swap_xy(panel_handle, true);
-        esp_lcd_panel_mirror(panel_handle, true, true);
-
-        // Rotate LCD touch
-        esp_lcd_touch_set_mirror_y(tp, false);
-        esp_lcd_touch_set_mirror_x(tp, false);
-
-        break;
-    case LV_DISPLAY_ROTATION_180:
-        // Rotate LCD display
-        esp_lcd_panel_swap_xy(panel_handle, false);
-        esp_lcd_panel_mirror(panel_handle, false, true);
-
-        // Rotate LCD touch
-        esp_lcd_touch_set_mirror_y(tp, false);
-        esp_lcd_touch_set_mirror_x(tp, false);
-
-        break;
-    case LV_DISPLAY_ROTATION_270:
-        // Rotate LCD display
-        esp_lcd_panel_swap_xy(panel_handle, true);
-        esp_lcd_panel_mirror(panel_handle, false, false);
-
-        // Rotate LCD touch
-        esp_lcd_touch_set_mirror_y(tp, false);
-        esp_lcd_touch_set_mirror_x(tp, false);
-        break;
+    switch (rotation) {
+        case LV_DISPLAY_ROTATION_0:
+            esp_lcd_panel_swap_xy(panel_handle, false);
+            esp_lcd_panel_mirror(panel_handle, true, false);
+            esp_lcd_touch_set_mirror_x(tp, false);
+            esp_lcd_touch_set_mirror_y(tp, false);
+            break;
+        case LV_DISPLAY_ROTATION_90:
+            esp_lcd_panel_swap_xy(panel_handle, true);
+            esp_lcd_panel_mirror(panel_handle, true, true);
+            esp_lcd_touch_set_mirror_x(tp, false);
+            esp_lcd_touch_set_mirror_y(tp, false);
+            break;
+        case LV_DISPLAY_ROTATION_180:
+            esp_lcd_panel_swap_xy(panel_handle, false);
+            esp_lcd_panel_mirror(panel_handle, false, true);
+            esp_lcd_touch_set_mirror_x(tp, false);
+            esp_lcd_touch_set_mirror_y(tp, false);
+            break;
+        case LV_DISPLAY_ROTATION_270:
+            esp_lcd_panel_swap_xy(panel_handle, true);
+            esp_lcd_panel_mirror(panel_handle, false, false);
+            esp_lcd_touch_set_mirror_x(tp, false);
+            esp_lcd_touch_set_mirror_y(tp, false);
+            break;
     }
 }
 
-void lvgl_touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
-{
-    uint16_t touchpad_x[1] = {0};
-    uint16_t touchpad_y[1] = {0};
-    uint8_t touchpad_cnt = 0;
+void touch_lcd_cb(lv_indev_t *indev, lv_indev_data_t *data) {
+    uint16_t x[1] = {0};
+    uint16_t y[1] = {0};
+    uint8_t count = 0;
 
-    /* Read touch controller data */
     esp_lcd_touch_read_data((esp_lcd_touch_handle_t)lv_indev_get_user_data(indev));
+    bool pressed = esp_lcd_touch_get_coordinates((esp_lcd_touch_handle_t)lv_indev_get_user_data(indev), x, y, NULL, &count, 1);
 
-    /* Get coordinates */
-    bool touchpad_pressed = esp_lcd_touch_get_coordinates((esp_lcd_touch_handle_t)lv_indev_get_user_data(indev), touchpad_x, touchpad_y, NULL, &touchpad_cnt, 1);
-
-    if (touchpad_pressed && touchpad_cnt > 0)
-    {
-        data->point.x = touchpad_x[0];
-        data->point.y = touchpad_y[0];
-        ESP_LOGI(TAG, "TOUCH %ld , %ld", data->point.x, data->point.y);
+    if (pressed && count > 0) {
+        data->point.x = x[0];
+        data->point.y = y[0];
+        ESP_LOGI(TAG, "Touch at: %d, %d", x[0], y[0]);
         data->state = LV_INDEV_STATE_PRESSED;
-
-        if (screen_off_tick == -9999)
-        {
-            screen_off_tick = SCREEN_OFF_TIMEOUT;
+        if (screen_off_time == -9999) {
+            screen_off_time = SCREEN_OFF_TIMEOUT;
             gpio_set_level(PIN_NUM_BK_LIGHT, LCD_BK_LIGHT_ON_LEVEL);
+        } else {
+            screen_off_time = SCREEN_OFF_TIMEOUT;
         }
-        else
-        {
-            screen_off_tick = SCREEN_OFF_TIMEOUT;
-        }
-    }
-    else
-    {
+    } else {
         data->state = LV_INDEV_STATE_RELEASED;
     }
 }
 
-void increase_lvgl_tick(void *arg)
-{
-    /* Tell LVGL how many milliseconds has elapsed */
-    lv_tick_inc(LVGL_TICK_PERIOD_MS);
+void lvgl_tick(void *arg) {
+    lv_tick_inc(LVGL_TICK_RATE_MS);
 }
 
 lv_display_t *init_display()
@@ -228,7 +177,7 @@ lv_display_t *init_display()
 
     ESP_LOGI(TAG, "Install panel IO");
     esp_lcd_panel_io_handle_t io_handle = NULL;
-    const esp_lcd_panel_io_spi_config_t io_config_qspi = ST77916_PANEL_IO_QSPI_CONFIG(TFT_CS, notify_lvgl_flush_ready, disp); // user_ctx will be set later
+    const esp_lcd_panel_io_spi_config_t io_config_qspi = ST77916_PANEL_IO_QSPI_CONFIG(TFT_CS, lcd_notify_flush_ready, disp); // user_ctx will be set later
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)LCD_HOST, &io_config_qspi, &io_handle));
 
     ESP_LOGI(TAG, "Install ST77916 panel driver");
@@ -242,7 +191,7 @@ lv_display_t *init_display()
     };
     const esp_lcd_panel_dev_config_t panel_config = {
         .reset_gpio_num = TFT_RST,
-        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB, // Implemented by LCD command `36h`
+        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR, // Implemented by LCD command `36h`
         .bits_per_pixel = 16,                       // Implemented by LCD command `3Ah` (16/18)
         .vendor_config = &vendor_config,
     };
@@ -297,14 +246,6 @@ lv_display_t *init_display()
     ESP_LOGI(TAG, "Initialize touch controller cst816s");
     ESP_ERROR_CHECK(esp_lcd_touch_new_i2c_cst816s(tp_io_handle, &tp_cfg, &tp));
 
-// Update the user context in panel IO config
-#ifdef USE_GC9A01
-    // For GC9A01, you'll need to update the io_config after creating display
-    // This might require recreating the panel IO or using a different approach
-#else
-    // For ST77916, update the callback context
-    // Note: You might need to recreate the panel IO with correct context
-#endif
 
     // alloc draw buffers used by LVGL
     // it's recommended to choose the size of the draw buffer(s) to be at least 1/10 screen sized
@@ -324,7 +265,7 @@ lv_display_t *init_display()
     // Create input device for touch
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
-    lv_indev_set_read_cb(indev, lvgl_touch_cb);
+    lv_indev_set_read_cb(indev, touch_lcd_cb);
     lv_indev_set_user_data(indev, tp);
 
     ESP_LOGI(TAG, "Turn on LCD backlight");
@@ -333,81 +274,150 @@ lv_display_t *init_display()
     return disp;
 }
 
-void app_main(void)
-{
-    lv_display_t *disp = NULL;
-    disp = init_display();
+void obd2_task(void *arg) {
+    const char *pids[] = {"010C", "010D", "0105"};
+    while (true) {
+        for (size_t i = 0; i < 3; i++) {
+            esp_err_t ret = obd2_send_pid(pids[i]);
+            if (ret != ESP_OK) {
+                ESP_LOGE(TAG, "Failed to send PID %s: %s", pids[i], esp_err_to_name(ret));
+            }
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+    }
+}
 
-    ESP_LOGI(TAG, "Install LVGL tick timer");
-    // Tick interface for LVGL (using esp_timer to generate 2ms periodic event)
-    const esp_timer_create_args_t lvgl_tick_timer_args = {
-        .callback = &increase_lvgl_tick,
-        .name = "lvgl_tick"};
-    esp_timer_handle_t lvgl_tick_timer = NULL;
-    ESP_ERROR_CHECK(esp_timer_create(&lvgl_tick_timer_args, &lvgl_tick_timer));
-    ESP_ERROR_CHECK(esp_timer_start_periodic(lvgl_tick_timer, LVGL_TICK_PERIOD_MS * 1000));
+void screen_off_timer(void *arg) {
+    screen_off_time--;
+    if (screen_off_time <= 0 && screen_off_time != -9999) {
+        ESP_LOGI(TAG, "Screen off");
+        gpio_set_level(PIN_NUM_BK_LIGHT, LCD_BK_LIGHT_OFF_LEVEL);
+        screen_off_time = -9999;
+    }
+}
 
-    ESP_LOGI(TAG, "Display LVGL Meter Widget");
-    // lvgl_ui(disp);
-    init_screen();
-
-    // Initialize NVS
+void app_main(void) {
     esp_err_t ret = nvs_flash_init();
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND)
-    {
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
 
-    // Initialize modules
-    ESP_ERROR_CHECK(ble_init());
-    ESP_ERROR_CHECK(obd2_init(obd2_response_cb));
-    ESP_ERROR_CHECK(elm327_init());
+    lv_display_t *disp = init_display();
+    if (!disp) {
+        ESP_LOGE(TAG, "Failed to init display");
+        while (true) vTaskDelay(portMAX_DELAY);
+    }
 
-    // Start scanning
-    ESP_ERROR_CHECK(ble_start_scan());
+    ESP_LOGI(TAG, "Installing LVGL tick timer");
+    esp_timer_create_args_t lvgl_timer_args = {
+        .callback = lvgl_tick,
+        .name = "lvgl_tick",
+    };
+    esp_timer_handle_t lvgl_timer;
+    ESP_ERROR_CHECK(esp_timer_create(&lvgl_timer_args, &lvgl_timer));
+    ESP_ERROR_CHECK(esp_timer_start_periodic(lvgl_timer, LVGL_TICK_RATE_MS * 1000));
 
-    // Wait for connection (simplified; use semaphore in production)
-    vTaskDelay(pdMS_TO_TICKS(10000));
+    ESP_LOGI(TAG, "Initializing UI");
+    init_screen();
 
-    // Send ATZ to reset ELM327
-    char at_cmd[] = "ATZ\r";
-    ESP_ERROR_CHECK(elm327_send_command(at_cmd, strlen(at_cmd)));
+    ESP_LOGI(TAG, "Initializing BLE");
+    ret = ble_init();
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "BLE init failed: %s, retrying...", esp_err_to_name(ret));
+        ble_deinit();
+        vTaskDelay(pdMS_TO_TICKS(100));
+        ret = ble_init();
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "BLE init failed again: %s", esp_err_to_name(ret));
+            while (true) vTaskDelay(portMAX_DELAY);
+        }
+    }
 
-    // Send example PID (RPM)
-    char pid_cmd[] = "010C\r";
-    ESP_ERROR_CHECK(elm327_send_command(pid_cmd, strlen(pid_cmd)));
+    //ESP_ERROR_CHECK(obd2_init(obd2_response_cb));
+    //ESP_ERROR_CHECK(elm327_init());
 
-    const esp_timer_create_args_t screen_off_tick_timer_args = {
-        .callback = &screen_off,
-        .name = "screen_off_tick"};
+    //ESP_ERROR_CHECK(ble_discover_elm327("ELM327", elm327_validate_cb));
+    //ESP_ERROR_CHECK(ble_start_scan());
+    //ESP_ERROR_CHECK(ble_wait_discovery());
 
-    esp_timer_handle_t screen_off_tick_timer = NULL;
-    ESP_ERROR_CHECK(esp_timer_create(&screen_off_tick_timer_args, &screen_off_tick_timer));
-    ESP_ERROR_CHECK(esp_timer_start_periodic(screen_off_tick_timer, 1000000));
+    //char cmd[] = "ATZ\r";
+    //ESP_ERROR_CHECK(elm327_send_command(cmd, sizeof(cmd)));
 
-    while (1)
-    {
-        // raise the task priority of LVGL and/or reduce the handler period can improve the performance
+    vTaskDelay(pdMS_TO_TICKS(500));
+    ret = app_wifi_init();
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "WiFi init failed: %s", esp_err_to_name(ret));
+    }
+
+    esp_timer_create_args_t screen_timer_args = {
+        .callback = screen_off_timer,
+        .name = "screen_off",
+    };
+    esp_timer_handle_t screen_timer;
+    ESP_ERROR_CHECK(esp_timer_create(&screen_timer_args, &screen_timer));
+    ESP_ERROR_CHECK(esp_timer_start_periodic(screen_timer, 1000000)); // 1s
+
+    xTaskCreate(obd2_task, "obd2_task", 4096, NULL, 5, NULL);
+
+    while (true) {
         vTaskDelay(pdMS_TO_TICKS(10));
-        // The task running lv_timer_handler should have lower priority than that running `lv_tick_inc`
         lv_timer_handler();
     }
 }
 
-void obd2_response_cb(const char *pid, const char *value)
-{
-    printf("PID: %s, Value: %s\n", pid, value);
+esp_err_t app_wifi_init(void) {
+    ESP_LOGI(TAG, "Initializing WiFi");
+    if (wifi_initialized) {
+        ESP_LOGW(TAG, "WiFi already initialized");
+        return ESP_OK;
+    }
+
+    esp_err_t ret = esp_netif_init();
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Netif init failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+    ret = esp_event_loop_create_default();
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Event loop creation failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+    esp_netif_create_default_wifi_sta();
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ret = esp_wifi_init(&cfg);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "WiFi init failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+    wifi_initialized = true;
+    ESP_LOGI(TAG, "WiFi initialized successfully");
+    return ESP_OK;
 }
 
-void screen_off(void *arg)
-{
-    screen_off_tick--;
-    ESP_LOGI(TAG, "Screen off in %d", screen_off_tick);
-    if (screen_off_tick <= 0 && screen_off_tick != -9999)
-    {
-        gpio_set_level(PIN_NUM_BK_LIGHT, LCD_BK_LIGHT_OFF_LEVEL);
-        screen_off_tick = -9999;
+esp_err_t app_wifi_deinit(void) {
+    if (!wifi_initialized) {
+        ESP_LOGW(TAG, "WiFi not initialized");
+        return ESP_OK;
     }
+
+    ESP_LOGI(TAG, "Deinitializing WiFi");
+    esp_err_t ret = esp_wifi_deinit();
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "WiFi deinit failed: %s", esp_err_to_name(ret));
+    }
+    esp_event_loop_delete_default();
+    esp_netif_deinit();
+    wifi_initialized = false;
+    ESP_LOGI(TAG, "WiFi deinitialized successfully");
+    return ESP_OK;
+}
+
+void obd2_response_cb(const char *pid_name, const char *value) {
+    ESP_LOGI(TAG, "PID: %s, Value: %s", pid_name, value);
+    //lvgl_ui_update_pid(pid_name, value);
 }

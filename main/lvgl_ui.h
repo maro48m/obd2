@@ -1,5 +1,6 @@
-#ifndef ZEGAREK_UI_H
-#define ZEGAREK_UI_H
+#ifndef LVGL_UI_H
+#define LVGL_UI_H
+
 
 
 #include "lvgl.h"
@@ -19,4 +20,4 @@ void init_screen();
 } /*extern "C"*/
 #endif
 
-#endif /*ZEGAREK_UI_H*/
+#endif /*LVGL_UI_H*/
