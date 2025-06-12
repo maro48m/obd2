@@ -15,6 +15,7 @@ extern "C" {
 
 
 void init_screen();
+void lvgl_ui_update_pid(const char *pid_name, const char *value);
 
 #ifdef __cplusplus
 } /*extern "C"*/

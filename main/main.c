@@ -148,12 +148,10 @@ lv_display_t *init_display()
         .spi_mode = 0,
         .pclk_hz = LCD_PIXEL_CLOCK_HZ,
         .trans_queue_depth = 10,
-        .on_color_trans_done = notify_lvgl_flush_ready,
-        .user_ctx = disp, // Will be set later
+        .on_color_trans_done = lcd_notify_flush_ready,
+        .user_ctx = disp,
         .lcd_cmd_bits = LCD_CMD_BITS,
         .lcd_param_bits = LCD_PARAM_BITS};
-    // Attach the LCD to the SPI bus
-
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)LCD_HOST, &io_config, &io_handle));
     esp_lcd_panel_handle_t panel_handle = NULL;
     esp_lcd_panel_dev_config_t panel_config = {
@@ -177,22 +175,20 @@ lv_display_t *init_display()
 
     ESP_LOGI(TAG, "Install panel IO");
     esp_lcd_panel_io_handle_t io_handle = NULL;
-    const esp_lcd_panel_io_spi_config_t io_config_qspi = ST77916_PANEL_IO_QSPI_CONFIG(TFT_CS, lcd_notify_flush_ready, disp); // user_ctx will be set later
+    const esp_lcd_panel_io_spi_config_t io_config_qspi = ST77916_PANEL_IO_QSPI_CONFIG(TFT_CS, lcd_notify_flush_ready, disp);
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)LCD_HOST, &io_config_qspi, &io_handle));
 
     ESP_LOGI(TAG, "Install ST77916 panel driver");
     esp_lcd_panel_handle_t panel_handle = NULL;
     st77916_vendor_config_t vendor_config = {
-        // .init_cmds = lcd_init_cmds,         // Uncomment these line if use custom initialization commands
-        // .init_cmds_size = sizeof(lcd_init_cmds) / sizeof(ST77916_lcd_init_cmd_t),
         .flags = {
             .use_qspi_interface = 1,
         },
     };
     const esp_lcd_panel_dev_config_t panel_config = {
         .reset_gpio_num = TFT_RST,
-        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR, // Implemented by LCD command `36h`
-        .bits_per_pixel = 16,                       // Implemented by LCD command `3Ah` (16/18)
+        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR,
+        .bits_per_pixel = 16,
         .vendor_config = &vendor_config,
     };
     ESP_LOGI(TAG, "Install ST77916 panel driver");
@@ -208,14 +204,12 @@ lv_display_t *init_display()
     ESP_ERROR_CHECK(esp_lcd_panel_mirror(panel_handle, true, false));
 #endif
 
-    // user can flush pre-defined pattern to the screen before we turn on the screen or backlight
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_handle, true));
 
     esp_lcd_panel_io_handle_t tp_io_handle = NULL;
     esp_lcd_panel_io_i2c_config_t tp_io_config = ESP_LCD_TOUCH_IO_I2C_CST816S_CONFIG();
 
     ESP_LOGI(TAG, "Initialize I2C master bus");
-    // New I2C master bus configuration
     i2c_master_bus_config_t i2c_bus_config = {
         .clk_source = I2C_CLK_SRC_DEFAULT,
         .i2c_port = I2C_HOST,
@@ -228,7 +222,6 @@ lv_display_t *init_display()
     i2c_master_bus_handle_t i2c_bus_handle;
     ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_config, &i2c_bus_handle));
 
-    // Now use the bus handle with the LCD panel IO
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_i2c(i2c_bus_handle, &tp_io_config, &tp_io_handle));
 
     esp_lcd_touch_config_t tp_cfg = {
@@ -246,23 +239,16 @@ lv_display_t *init_display()
     ESP_LOGI(TAG, "Initialize touch controller cst816s");
     ESP_ERROR_CHECK(esp_lcd_touch_new_i2c_cst816s(tp_io_handle, &tp_cfg, &tp));
 
-
-    // alloc draw buffers used by LVGL
-    // it's recommended to choose the size of the draw buffer(s) to be at least 1/10 screen sized
     size_t draw_buffer_sz = LCD_H_RES * 20 * sizeof(lv_color_t);
     void *buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
     assert(buf1);
     void *buf2 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
     assert(buf2);
 
-    // Set draw buffers
     lv_display_set_buffers(disp, buf1, buf2, draw_buffer_sz, LV_DISPLAY_RENDER_MODE_PARTIAL);
-
-    // Set callback functions
     lv_display_set_flush_cb(disp, lvgl_flush_cb);
     lv_display_set_user_data(disp, panel_handle);
 
-    // Create input device for touch
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, touch_lcd_cb);
@@ -277,6 +263,11 @@ lv_display_t *init_display()
 void obd2_task(void *arg) {
     const char *pids[] = {"010C", "010D", "0105"};
     while (true) {
+        if (!ble_is_connected()) {
+            ESP_LOGW(TAG, "No BLE connection, skipping PID send");
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
         for (size_t i = 0; i < 3; i++) {
             esp_err_t ret = obd2_send_pid(pids[i]);
             if (ret != ESP_OK) {
@@ -335,8 +326,8 @@ void app_main(void) {
         }
     }
 
-    //ESP_ERROR_CHECK(obd2_init(obd2_response_cb));
-    //ESP_ERROR_CHECK(elm327_init());
+    ESP_ERROR_CHECK(obd2_init(obd2_response_cb));
+    ESP_ERROR_CHECK(elm327_init());
 
     //ESP_ERROR_CHECK(ble_discover_elm327("ELM327", elm327_validate_cb));
     //ESP_ERROR_CHECK(ble_start_scan());
@@ -419,5 +410,5 @@ esp_err_t app_wifi_deinit(void) {
 
 void obd2_response_cb(const char *pid_name, const char *value) {
     ESP_LOGI(TAG, "PID: %s, Value: %s", pid_name, value);
-    //lvgl_ui_update_pid(pid_name, value);
+    lvgl_ui_update_pid(pid_name, value);
 }

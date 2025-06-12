@@ -85,6 +85,15 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
     memcpy(response, data, len);
     response[len] = '\0';
 
+    // Handle error responses
+    if (strstr(response, "NO DATA") || strstr(response, "ERROR")) {
+        ESP_LOGW(TAG, "Invalid response: %s", response);
+        if (response_callback) {
+            response_callback("Error", "N/A");
+        }
+        return;
+    }
+
     char *pid = strtok(response, " ");
     char *value = strtok(NULL, "\r\n");
     if (pid && value && response_callback) {
@@ -99,5 +108,7 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
         }
         ESP_LOGW(TAG, "Unknown PID: %s", pid);
         response_callback("Unknown", "N/A");
+    } else {
+        ESP_LOGW(TAG, "Invalid response format: %s", response);
     }
 }

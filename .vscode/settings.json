@@ -41,7 +41,10 @@
         "esp_lcd_panel_io.h": "c",
         "event_groups.h": "c",
         "regex": "c",
-        "esp_gattc_api.h": "c"
+        "esp_gattc_api.h": "c",
+        "stdio.h": "c",
+        "esp_system.h": "c",
+        "nimble_port.h": "c"
     },
     "idf.gitPathWin": "C:\\Users\\Marek\\.espressif\\tools\\idf-git\\2.39.2\\cmd\\git.exe"
 }
