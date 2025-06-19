@@ -34,6 +34,7 @@ static bool wifi_initialized = false;
 
 #define LVGL_TICK_RATE_MS 10
 #define SCREEN_OFF_TIMEOUT 60
+#define MIN_HEAP_THRESHOLD 100000 // 100KB
 
 esp_lcd_touch_handle_t tp = NULL;
 int screen_off_time = SCREEN_OFF_TIMEOUT;
@@ -128,7 +129,6 @@ lv_display_t *init_display()
     ESP_ERROR_CHECK(gpio_config(&bk_gpio_config));
 
 #ifdef USE_GC9A01
-
     ESP_LOGI(TAG, "Initialize SPI bus");
     spi_bus_config_t buscfg = {
         .mosi_io_num = PIN_NUM_MOSI,
@@ -163,7 +163,6 @@ lv_display_t *init_display()
     ESP_LOGI(TAG, "Install GC9A01 panel driver");
     ESP_ERROR_CHECK(esp_lcd_new_panel_gc9a01(io_handle, &panel_config, &panel_handle));
 #else
-
     ESP_LOGI(TAG, "Initialize QSPI bus");
     const spi_bus_config_t buscfg_qspi = ST77916_PANEL_BUS_QSPI_CONFIG(TFT_SCK,
                                                                        TFT_SDA0,
@@ -193,7 +192,6 @@ lv_display_t *init_display()
     };
     ESP_LOGI(TAG, "Install ST77916 panel driver");
     ESP_ERROR_CHECK(esp_lcd_new_panel_st77916(io_handle, &panel_config, &panel_handle));
-
 #endif
 
     ESP_ERROR_CHECK(esp_lcd_panel_reset(panel_handle));
@@ -312,35 +310,72 @@ void app_main(void) {
 
     ESP_LOGI(TAG, "Initializing UI");
     init_screen();
+    lvgl_ui_update_pid("Status", "Scanning...");
 
     ESP_LOGI(TAG, "Initializing BLE");
-    ret = ble_init();
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "BLE init failed: %s, retrying...", esp_err_to_name(ret));
-        ble_deinit();
-        vTaskDelay(pdMS_TO_TICKS(100));
-        ret = ble_init();
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "BLE init failed again: %s", esp_err_to_name(ret));
-            while (true) vTaskDelay(portMAX_DELAY);
+    for (int retry = 0; retry < 3; retry++) {
+        uint32_t free_heap = esp_get_free_heap_size();
+        if (free_heap < MIN_HEAP_THRESHOLD) {
+            ESP_LOGE(TAG, "Heap too low: %lu, resetting", free_heap);
+            lvgl_ui_update_pid("Status", "Low Memory");
+            esp_restart();
         }
+        ESP_LOGI(TAG, "BLE init attempt %d/3, free heap: %lu", retry + 1, free_heap);
+        vTaskDelay(pdMS_TO_TICKS(1000)); // Ensure controller is ready
+        ret = ble_init();
+        if (ret == ESP_OK) break;
+        ESP_LOGE(TAG, "BLE init failed: %s (0x%x), retrying...", esp_err_to_name(ret), ret);
+        char status_msg[32];
+        snprintf(status_msg, sizeof(status_msg), "BLE Init Failed (%d/3)", retry + 1);
+        lvgl_ui_update_pid("Status", status_msg);
+        ble_deinit();
+        vTaskDelay(pdMS_TO_TICKS(3000));
     }
-
-    ESP_ERROR_CHECK(obd2_init(obd2_response_cb));
-    ESP_ERROR_CHECK(elm327_init());
-
-    //ESP_ERROR_CHECK(ble_discover_elm327("ELM327", elm327_validate_cb));
-    //ESP_ERROR_CHECK(ble_start_scan());
-    //ESP_ERROR_CHECK(ble_wait_discovery());
-
-    //char cmd[] = "ATZ\r";
-    //ESP_ERROR_CHECK(elm327_send_command(cmd, sizeof(cmd)));
-
-    vTaskDelay(pdMS_TO_TICKS(500));
-    ret = app_wifi_init();
     if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "WiFi init failed: %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG, "BLE init failed after retries: %s (0x%x)", esp_err_to_name(ret), ret);
+        lvgl_ui_update_pid("Status", "BLE Init Failed");
+        ESP_LOGI(TAG, "Resetting due to persistent BLE failure");
+        vTaskDelay(pdMS_TO_TICKS(10000)); // Allow UI to show error
+        esp_restart();
     }
+
+    ret = obd2_init(obd2_response_cb);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "OBD2 init failed: %s", esp_err_to_name(ret));
+        lvgl_ui_update_pid("Status", "OBD2 Init Failed");
+        esp_restart();
+    }
+
+    ret = elm327_init();
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "ELM327 init failed: %s", esp_err_to_name(ret));
+        lvgl_ui_update_pid("Status", "ELM327 Init Failed");
+        esp_restart();
+    }
+
+    ESP_LOGI(TAG, "Starting BLE scan");
+    ret = ble_start_scan();
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "BLE scan failed: %s", esp_err_to_name(ret));
+    }
+
+    ret = ble_wait_discovery();
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Discovery failed: %s, relying on continuous retries", esp_err_to_name(ret));
+    }
+
+    while (!ble_is_connected()) {
+        ESP_LOGW(TAG, "No BLE connection, waiting...");
+        lvgl_ui_update_pid("Status", "Waiting for Connection...");
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    lvgl_ui_update_pid("Status", "Connected");
+
+    // Disable WiFi init for testing BLE stability
+    // ret = app_wifi_init();
+    // if (ret != ESP_OK) {
+    //     ESP_LOGW(TAG, "WiFi init failed: %s", esp_err_to_name(ret));
+    // }
 
     esp_timer_create_args_t screen_timer_args = {
         .callback = screen_off_timer,
@@ -348,9 +383,9 @@ void app_main(void) {
     };
     esp_timer_handle_t screen_timer;
     ESP_ERROR_CHECK(esp_timer_create(&screen_timer_args, &screen_timer));
-    ESP_ERROR_CHECK(esp_timer_start_periodic(screen_timer, 1000000)); // 1s
+    ESP_ERROR_CHECK(esp_timer_start_periodic(screen_timer, 1000000));
 
-    xTaskCreate(obd2_task, "obd2_task", 4096, NULL, 5, NULL);
+    xTaskCreate(obd2_task, "obd2_task", 4096, NULL, 4, NULL);
 
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(10));

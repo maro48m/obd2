@@ -105,9 +105,6 @@ void app_main(void);
 void screen_off(void *arg);
 void obd2_response_cb(const char *pid, const char *value);
 
-esp_err_t app_wifi_deinit();
-esp_err_t app_wifi_init();
-
 #ifdef __cplusplus
 } /*extern "C"*/
 #endif
