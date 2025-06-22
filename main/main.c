@@ -260,19 +260,28 @@ lv_display_t *init_display()
 
 void obd2_task(void *arg) {
     const char *pids[] = {"010C", "010D", "0105"};
+    int pid_index = 0;
+    
     while (true) {
-        if (!ble_is_connected()) {
-            ESP_LOGW(TAG, "No BLE connection, skipping PID send");
-            vTaskDelay(pdMS_TO_TICKS(1000));
+        if (!elm327_is_connected()) {
+            ESP_LOGW(TAG, "ELM327 not connected, waiting...");
+            vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
-        for (size_t i = 0; i < 3; i++) {
-            esp_err_t ret = obd2_send_pid(pids[i]);
-            if (ret != ESP_OK) {
-                ESP_LOGE(TAG, "Failed to send PID %s: %s", pids[i], esp_err_to_name(ret));
-            }
-            vTaskDelay(pdMS_TO_TICKS(1000));
+        
+        // Send PID request
+        esp_err_t ret = obd2_send_pid(pids[pid_index]);
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to send PID %s: %s", pids[pid_index], esp_err_to_name(ret));
+        } else {
+            ESP_LOGI(TAG, "Sent PID request: %s", pids[pid_index]);
         }
+        
+        // Move to next PID
+        pid_index = (pid_index + 1) % 3;
+        
+        // Wait before next request
+        vTaskDelay(pdMS_TO_TICKS(1500));
     }
 }
 
@@ -293,8 +302,14 @@ void app_main(void) {
     }
     ESP_ERROR_CHECK(ret);
 
-    ble_init();
+    // Initialize ELM327 module
+    ESP_ERROR_CHECK(elm327_init());
+    
+    // Initialize OBD2 with response callback
+    ESP_ERROR_CHECK(obd2_init(obd2_response_cb));
 
+    // Initialize BLE (this will start scanning automatically)
+    ESP_ERROR_CHECK(ble_init());
 
     lv_display_t *disp = init_display();
     if (!disp) {
@@ -313,8 +328,7 @@ void app_main(void) {
 
     ESP_LOGI(TAG, "Initializing UI");
     init_screen();
-    lvgl_ui_update_pid("Status", "Scanning...");
-
+    lvgl_ui_update_pid("Status", "Scanning for ELM327...");
 
     esp_timer_create_args_t screen_timer_args = {
         .callback = screen_off_timer,
