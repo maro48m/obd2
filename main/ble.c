@@ -56,7 +56,7 @@ static struct ble_gap_disc_params scan_params = {
     .filter_duplicates = 1,
 };
 
-// GATT discovery callbacks
+// ENHANCED: Debug why characteristics aren't found in ELM327 service
 int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                            const struct ble_gatt_chr *chr, void *arg) {
     discovered_device_t *device = (discovered_device_t *)arg;
@@ -64,67 +64,47 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
     if (error->status == 0) {
         char uuid_str[64];
         ble_uuid_to_str(&chr->uuid.u, uuid_str);
-        ESP_LOGI(TAG, "Discovered characteristic: UUID=%s, handle=%d, properties=0x%02x", 
+        ESP_LOGI(TAG, "Found characteristic: UUID=%s, handle=%d, properties=0x%02x", 
                  uuid_str, chr->val_handle, chr->properties);
         
-        // Debug: Check for specific Nordic UART UUIDs
-        if (strstr(uuid_str, "6e400002") != NULL) {
-            ESP_LOGI(TAG, "*** FOUND Nordic UART TX characteristic (6e400002) ***");
-        }
-        if (strstr(uuid_str, "6e400003") != NULL) {
-            ESP_LOGI(TAG, "*** FOUND Nordic UART RX characteristic (6e400003) ***");
+        // CRITICAL DEBUG: Log which service this characteristic belongs to
+        ESP_LOGI(TAG, "  Characteristic in service range - checking properties...");
+        
+        // Save ANY writable characteristic (first one found)
+        if ((chr->properties & BLE_GATT_CHR_PROP_WRITE || 
+             chr->properties & BLE_GATT_CHR_PROP_WRITE_NO_RSP) &&
+            device->write_char_handle == 0) {
+            device->write_char_handle = chr->val_handle;
+            ESP_LOGI(TAG, "*** SAVED write characteristic: handle=%d (UUID=%s) ***", 
+                     chr->val_handle, uuid_str);
         }
         
-        // Look for any writable characteristics (prioritize UART but accept any)
-        if (chr->properties & BLE_GATT_CHR_PROP_WRITE || 
-            chr->properties & BLE_GATT_CHR_PROP_WRITE_NO_RSP) {
-            
-            // Prefer Nordic UART TX characteristic if found
-            if (strstr(uuid_str, "6e400002") != NULL) {
-                device->write_char_handle = chr->val_handle;
-                ESP_LOGI(TAG, "Set Nordic UART TX (write) characteristic: handle=%d", chr->val_handle);
-            }
-            // Otherwise use any writable characteristic
-            else if (device->write_char_handle == 0) {
-                device->write_char_handle = chr->val_handle;
-                ESP_LOGI(TAG, "Set generic write characteristic: handle=%d", chr->val_handle);
-            }
+        // Save ANY notifiable characteristic (first one found)
+        if ((chr->properties & BLE_GATT_CHR_PROP_NOTIFY) &&
+            device->notify_char_handle == 0) {
+            device->notify_char_handle = chr->val_handle;
+            ESP_LOGI(TAG, "*** SAVED notify characteristic: handle=%d (UUID=%s) ***", 
+                     chr->val_handle, uuid_str);
         }
         
-        // Look for any notify characteristics  
-        if (chr->properties & BLE_GATT_CHR_PROP_NOTIFY) {
-            // Prefer Nordic UART RX characteristic if found
-            if (strstr(uuid_str, "6e400003") != NULL) {
-                device->notify_char_handle = chr->val_handle;
-                ESP_LOGI(TAG, "Set Nordic UART RX (notify) characteristic: handle=%d", chr->val_handle);
-            }
-            // Otherwise use any notify characteristic
-            else if (device->notify_char_handle == 0) {
-                device->notify_char_handle = chr->val_handle;
-                ESP_LOGI(TAG, "Set generic notify characteristic: handle=%d", chr->val_handle);
-            }
-        }
-        
-        // Look for readable characteristics (alternative response method)
-        if (chr->properties & BLE_GATT_CHR_PROP_READ) {
+        // Save ANY readable characteristic (fallback)
+        if ((chr->properties & BLE_GATT_CHR_PROP_READ) &&
+            device->read_char_handle == 0) {
             device->read_char_handle = chr->val_handle;
-            ESP_LOGI(TAG, "Set read characteristic: handle=%d", chr->val_handle);
+            ESP_LOGI(TAG, "*** SAVED read characteristic: handle=%d (UUID=%s) ***", 
+                     chr->val_handle, uuid_str);
         }
+        
     } else if (error->status == BLE_HS_EDONE) {
-        ESP_LOGI(TAG, "Characteristic discovery complete for service");
-        
-        // Add special logging for Nordic UART service
-        if (device->write_char_handle == 0 || device->notify_char_handle == 0) {
-            ESP_LOGW(TAG, "Nordic UART characteristics may be missing after discovery");
-            ESP_LOGW(TAG, "This could indicate the service doesn't have standard UART characteristics");
-        }
-        
-        // Don't test here - wait for all services to complete
+        ESP_LOGI(TAG, "Characteristic discovery complete for current service");
+    } else {
+        ESP_LOGE(TAG, "Characteristic discovery error: status=%d", error->status);
     }
     
     return 0;
 }
 
+// CRITICAL FIX: Force reasonable handle range for characteristic discovery
 int gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                            const struct ble_gatt_svc *service, void *arg) {
     discovered_device_t *device = (discovered_device_t *)arg;
@@ -132,37 +112,38 @@ int gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
     if (error->status == 0) {
         char uuid_str[64];
         ble_uuid_to_str(&service->uuid.u, uuid_str);
-        ESP_LOGI(TAG, "Discovered service: UUID=%s, handle=%d-%d", 
-                 uuid_str, service->start_handle, service->end_handle);
         
-        // Discover characteristics for this service
-        int rc = ble_gattc_disc_all_chrs(conn_handle, service->start_handle, 
-                                        service->end_handle, gatt_disc_chr_cb, device);
+        // CRITICAL FIX: Limit unreasonable handle ranges
+        uint16_t start_handle = service->start_handle;
+        uint16_t end_handle = service->end_handle;
+        
+        if (end_handle == 65535 || end_handle > start_handle + 50) {
+            end_handle = start_handle + 20;  // Reasonable range for a service
+            ESP_LOGW(TAG, "Fixed unreasonable handle range for service %s: %d-%d -> %d-%d",
+                     uuid_str, service->start_handle, service->end_handle, start_handle, end_handle);
+        }
+        
+        ESP_LOGI(TAG, "Found service: UUID=%s, handle=%d-%d", 
+                 uuid_str, start_handle, end_handle);
+        
+        // Discover characteristics with fixed range
+        int rc = ble_gattc_disc_all_chrs(conn_handle, start_handle, end_handle, gatt_disc_chr_cb, device);
         if (rc != 0) {
             ESP_LOGE(TAG, "Failed to discover characteristics: %d", rc);
         }
+        
     } else if (error->status == BLE_HS_EDONE) {
-        ESP_LOGI(TAG, "All services discovered - waiting for characteristic discovery");
+        ESP_LOGI(TAG, "=== ALL SERVICES DISCOVERED ===");
         
-        // Wait longer for all characteristic discoveries to complete
-        vTaskDelay(pdMS_TO_TICKS(1000));
-        
-        ESP_LOGI(TAG, "Final characteristics: write=%d, notify=%d, read=%d",
+        ESP_LOGI(TAG, "Found characteristics: write=%d, notify=%d, read=%d",
                  device->write_char_handle, device->notify_char_handle, device->read_char_handle);
         
-        // ONLY test if device has a writable characteristic AND hasn't been validated yet
+        // Test device if we have at least a write characteristic
         if (device->write_char_handle > 0) {
-            if (device->is_elm327) {
-                ESP_LOGI(TAG, "Device already validated via auto-notification - skipping ATI test");
-                elm327_test_device(conn_handle, device);  // Will skip ATI and mark as validated
-            } else {
-                ESP_LOGI(TAG, "Device has write capability - testing for ELM327 with ATI command");
-                elm327_test_device(conn_handle, device);
-            }
+            ESP_LOGI(TAG, "Device has write capability - testing with ATI command");
+            elm327_test_device(conn_handle, device);
         } else {
-            ESP_LOGW(TAG, "Device has no writable characteristics - skipping ELM327 test");
-            ESP_LOGW(TAG, "This might be due to incomplete characteristic discovery");
-            current_state = BLE_STATE_TESTING_ELM327;
+            ESP_LOGW(TAG, "Device has no write characteristic - skipping");
             ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         }
     }

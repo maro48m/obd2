@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
-#include "freertos/timers.h"
+#include "freertos/task.h"
 #include "esp_log.h"
 #include "host/ble_gap.h"
 #include "host/ble_gatt.h"
@@ -11,8 +11,8 @@
 
 #define TAG "ELM327"
 #define ATI_CMD "ATI\r"
-#define ATI_TIMEOUT_MS 3000
-#define ATI_CMD_LEN 4
+#define ATZ_CMD "ATZ\r"
+#define RESPONSE_TIMEOUT_MS 3000
 #define MAX_ATI_RETRIES 2
 #define RESPONSE_BUFFER_SIZE 256
 
@@ -24,53 +24,125 @@ typedef struct {
     bool is_testing;
     bool notifications_enabled;
     int retry_count;
+    bool waiting_for_response;
+    TaskHandle_t timeout_task;
 } elm327_device_t;
 
-static TimerHandle_t ati_timer = NULL;
 static elm327_device_t current_device;
 static elm327_device_t connected_device;
 static bool is_elm327_connected = false;
+static char response_buffer[RESPONSE_BUFFER_SIZE];
+static int response_length = 0;
 
 // Forward declarations
-static void ati_timeout_cb(TimerHandle_t xTimer);
-static void send_ati_command(void);
+static void timeout_task(void *param);
+static void send_test_command(void);
 static void setup_notifications(void);
+static void cleanup_timeout_task(void);
 
-static void ati_timeout_cb(TimerHandle_t xTimer) {
-    // Minimal logging to prevent stack overflow
-    ESP_LOGW(TAG, "ATI timeout - marking device as not ELM327");
-    
-    // Clean up timer immediately
-    if (ati_timer) {
-        xTimerDelete(ati_timer, 0);
-        ati_timer = NULL;
+static void cleanup_timeout_task(void) {
+    if (current_device.timeout_task) {
+        vTaskDelete(current_device.timeout_task);
+        current_device.timeout_task = NULL;
     }
-    
-    // Mark as failed without retry to prevent recursion
-    ble_set_elm327_validated(current_device.conn_handle, false);
 }
 
-static void send_ati_command(void) {
+static void timeout_task(void *param) {
+    // Wait for timeout period
+    vTaskDelay(pdMS_TO_TICKS(RESPONSE_TIMEOUT_MS));
+    
+    // Check if we're still waiting for response
+    if (current_device.waiting_for_response) {
+        ESP_LOGW(TAG, "Response timeout - device not responding");
+        current_device.waiting_for_response = false;
+        
+        // Try next retry or fail
+        if (current_device.retry_count < MAX_ATI_RETRIES) {
+            current_device.retry_count++;
+            ESP_LOGI(TAG, "Retrying test command (attempt %d/%d)", 
+                     current_device.retry_count + 1, MAX_ATI_RETRIES + 1);
+            
+            // Clean up this task before retry
+            current_device.timeout_task = NULL;
+            
+            // Wait before retry and send command from this task context
+            vTaskDelay(pdMS_TO_TICKS(500));
+            send_test_command();
+        } else {
+            ESP_LOGW(TAG, "Max retries reached - marking device as not ELM327");
+            current_device.timeout_task = NULL;
+            ble_set_elm327_validated(current_device.conn_handle, false);
+        }
+    } else {
+        // Response was received, just clean up
+        current_device.timeout_task = NULL;
+    }
+    
+    // Task will delete itself
+    vTaskDelete(NULL);
+}
+
+static void send_test_command(void) {
     if (current_device.write_char_handle == 0) {
         ESP_LOGE(TAG, "No write characteristic available");
         ble_set_elm327_validated(current_device.conn_handle, false);
         return;
     }
     
+    // Clear response buffer
+    memset(response_buffer, 0, sizeof(response_buffer));
+    response_length = 0;
+    
+    // First try ATZ (reset), then ATI if that fails
+    const char *cmd = (current_device.retry_count == 0) ? ATZ_CMD : ATI_CMD;
+    int cmd_len = strlen(cmd);
+    
     esp_err_t ret = ble_write_characteristic(current_device.conn_handle, 
                                            current_device.write_char_handle,
-                                           (const uint8_t *)ATI_CMD, ATI_CMD_LEN);
+                                           (const uint8_t *)cmd, cmd_len);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to send ATI command: %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG, "Failed to send test command: %s", esp_err_to_name(ret));
         ble_set_elm327_validated(current_device.conn_handle, false);
         return;
     }
     
-    ESP_LOGI(TAG, "Sent ATI command to test ELM327");
+    ESP_LOGI(TAG, "Sent test command: %s", cmd);
+    current_device.waiting_for_response = true;
     
-    // Don't start timer - rely on auto-notification or manual timeout
-    // The device should auto-respond, timer causes stack overflow
-    ESP_LOGI(TAG, "Waiting for response or relying on auto-notification");
+    // CRITICAL: If no notify characteristic, try reading response from read characteristic
+    if (current_device.notify_char_handle == 0 && current_device.read_char_handle != 0) {
+        ESP_LOGI(TAG, "No notify characteristic - will read response from read characteristic");
+        // Wait a bit for device to process command, then read
+        vTaskDelay(pdMS_TO_TICKS(300));
+        
+        esp_err_t read_ret = ble_read_characteristic(current_device.conn_handle, 
+                                                   current_device.read_char_handle);
+        if (read_ret != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to read response: %s", esp_err_to_name(read_ret));
+        } else {
+            ESP_LOGI(TAG, "Reading response from read characteristic handle %d", 
+                     current_device.read_char_handle);
+        }
+    }
+    
+    // Clean up any existing timeout task
+    cleanup_timeout_task();
+    
+    // Create timeout task with sufficient stack
+    BaseType_t task_created = xTaskCreate(
+        timeout_task,
+        "elm327_timeout",
+        2048,  // Sufficient stack size
+        NULL,
+        5,     // Priority
+        &current_device.timeout_task
+    );
+    
+    if (task_created != pdPASS) {
+        ESP_LOGE(TAG, "Failed to create timeout task");
+        current_device.waiting_for_response = false;
+        ble_set_elm327_validated(current_device.conn_handle, false);
+    }
 }
 
 static void setup_notifications(void) {
@@ -84,6 +156,8 @@ static void setup_notifications(void) {
         } else {
             ESP_LOGW(TAG, "Failed to enable notifications: %s", esp_err_to_name(ret));
         }
+    } else {
+        ESP_LOGW(TAG, "No notify characteristic available");
     }
 }
 
@@ -103,6 +177,11 @@ void elm327_test_device(uint16_t conn_handle, void *device_info) {
     discovered_device_t *device = (discovered_device_t *)device_info;
     
     ESP_LOGI(TAG, "Testing device for ELM327 compatibility");
+    ESP_LOGI(TAG, "Device characteristics: write=%d, notify=%d, read=%d",
+             device->write_char_handle, device->notify_char_handle, device->read_char_handle);
+    
+    // Clean up any previous timeout task
+    cleanup_timeout_task();
     
     // Setup current device for testing
     current_device.conn_handle = conn_handle;
@@ -112,35 +191,22 @@ void elm327_test_device(uint16_t conn_handle, void *device_info) {
     current_device.is_testing = true;
     current_device.notifications_enabled = false;
     current_device.retry_count = 0;
+    current_device.waiting_for_response = false;
+    current_device.timeout_task = NULL;
     
-    // Check if we already received an auto-notification indicating ELM327
-    if (device->is_elm327) {
-        ESP_LOGI(TAG, "Device already validated via auto-notification - marking as ELM327");
-        current_device.is_testing = false;
-        
-        // Save as connected device but DON'T initialize yet  
-        connected_device = current_device;
-        connected_device.is_testing = false;
-        is_elm327_connected = false; // Keep false until final connection
-        
-        ble_set_elm327_validated(conn_handle, true);
-        return;
-    }
-    
-    // Setup notifications if available
+    // Setup notifications first
     setup_notifications();
     
-    // Send ATI command to test ELM327 (no timer, just disconnect after delay)
-    send_ati_command();
+    // Wait a bit for notifications to be enabled
+    vTaskDelay(pdMS_TO_TICKS(200));
     
-    // Create a simple task to disconnect after 3 seconds if no response
-    ESP_LOGI(TAG, "Will disconnect in 3 seconds if no ELM327 response");
-    // Note: The disconnect will be handled by the main state machine
+    // Send test command
+    send_test_command();
 }
 
 void elm327_handle_notification(uint16_t conn_handle, uint16_t attr_handle, 
                                struct os_mbuf *om) {
-    char response[RESPONSE_BUFFER_SIZE];
+    char temp_buffer[RESPONSE_BUFFER_SIZE];
     uint16_t len = OS_MBUF_PKTLEN(om);
     
     if (len >= RESPONSE_BUFFER_SIZE) {
@@ -148,38 +214,47 @@ void elm327_handle_notification(uint16_t conn_handle, uint16_t attr_handle,
     }
     
     // Copy data from mbuf
-    os_mbuf_copydata(om, 0, len, response);
-    response[len] = '\0';
+    os_mbuf_copydata(om, 0, len, temp_buffer);
+    temp_buffer[len] = '\0';
     
-    ESP_LOGI(TAG, "Received notification: '%s' (len=%d) on handle=%d", response, len, attr_handle);
+    ESP_LOGI(TAG, "Received notification: '%s' (len=%d) on handle=%d", temp_buffer, len, attr_handle);
     
     // Handle based on current state
     if (is_elm327_connected && conn_handle == connected_device.conn_handle) {
         // Normal operation - forward to OBD2 parser
         ESP_LOGI(TAG, "Processing notification during normal operation");
-        elm327_data_cb((const uint8_t *)response, len);
+        elm327_data_cb((const uint8_t *)temp_buffer, len);
         return;
     }
     
     if (current_device.is_testing && conn_handle == current_device.conn_handle) {
-        // Testing phase - check for ELM327 response
+        // Testing phase - accumulate response
         ESP_LOGI(TAG, "Processing notification during testing phase");
-        elm327_validate_response((const uint8_t *)response, len);
+        
+        // Accumulate response data
+        int available_space = sizeof(response_buffer) - response_length - 1;
+        if (len <= available_space) {
+            memcpy(response_buffer + response_length, temp_buffer, len);
+            response_length += len;
+            response_buffer[response_length] = '\0';
+        }
+        
+        // Check if we have a complete response
+        bool complete_response = (strchr(response_buffer, '>') != NULL) ||
+                               (strstr(response_buffer, "ELM327") != NULL) ||
+                               (strstr(response_buffer, "OK") != NULL);
+        
+        if (complete_response && current_device.waiting_for_response) {
+            ESP_LOGI(TAG, "Complete response received: '%s'", response_buffer);
+            current_device.waiting_for_response = false;
+            cleanup_timeout_task(); // Stop timeout task
+            elm327_validate_response((const uint8_t *)response_buffer, response_length);
+        }
+        
         return;
     }
     
-    // Check for ELM327 signature in any notification (during discovery)
-    if (strstr(response, "ELM327") != NULL || strstr(response, "ELM 327") != NULL) {
-        ESP_LOGI(TAG, "Found ELM327 signature in notification - device is ELM327!");
-        
-        // Only mark device in BLE module during discovery/testing phase
-        if (!is_elm327_connected) {
-            ESP_LOGI(TAG, "Marking device as ELM327 during discovery phase");
-            ble_set_elm327_validated(conn_handle, true);
-        } else {
-            ESP_LOGI(TAG, "ELM327 response during normal operation - ignoring validation call");
-        }
-    }
+    ESP_LOGI(TAG, "Notification received outside active context");
 }
 
 int elm327_read_callback(uint16_t conn_handle, const struct ble_gatt_error *error,
@@ -189,24 +264,49 @@ int elm327_read_callback(uint16_t conn_handle, const struct ble_gatt_error *erro
         return 0;
     }
     
-    char response[RESPONSE_BUFFER_SIZE];
+    char temp_buffer[RESPONSE_BUFFER_SIZE];
     uint16_t len = OS_MBUF_PKTLEN(attr->om);
     
     if (len >= RESPONSE_BUFFER_SIZE) {
         len = RESPONSE_BUFFER_SIZE - 1;
     }
     
-    os_mbuf_copydata(attr->om, 0, len, response);
-    response[len] = '\0';
+    os_mbuf_copydata(attr->om, 0, len, temp_buffer);
+    temp_buffer[len] = '\0';
     
-    ESP_LOGI(TAG, "Read response: '%s' (len=%d)", response, len);
+    ESP_LOGI(TAG, "Read response: '%s' (len=%d)", temp_buffer, len);
     
     if (current_device.is_testing && conn_handle == current_device.conn_handle) {
-        // Testing phase - check for ELM327 response
-        elm327_validate_response((const uint8_t *)response, len);
+        // Testing phase - process read response
+        ESP_LOGI(TAG, "Processing read response during testing phase");
+        
+        // Accumulate response data (same as notification handling)
+        int available_space = sizeof(response_buffer) - response_length - 1;
+        if (len <= available_space) {
+            memcpy(response_buffer + response_length, temp_buffer, len);
+            response_length += len;
+            response_buffer[response_length] = '\0';
+        }
+        
+        // Check if we have a complete response
+        bool complete_response = (strchr(response_buffer, '>') != NULL) ||
+                               (strstr(response_buffer, "ELM327") != NULL) ||
+                               (strstr(response_buffer, "OK") != NULL);
+        
+        if (complete_response && current_device.waiting_for_response) {
+            ESP_LOGI(TAG, "Complete response received via read: '%s'", response_buffer);
+            current_device.waiting_for_response = false;
+            cleanup_timeout_task(); // Stop timeout task
+            elm327_validate_response((const uint8_t *)response_buffer, response_length);
+        } else if (current_device.waiting_for_response) {
+            // Try reading again if response seems incomplete
+            ESP_LOGI(TAG, "Incomplete response, trying to read more...");
+            vTaskDelay(pdMS_TO_TICKS(100));
+            ble_read_characteristic(current_device.conn_handle, current_device.read_char_handle);
+        }
     } else if (is_elm327_connected && conn_handle == connected_device.conn_handle) {
         // Normal operation - forward to OBD2 parser
-        elm327_data_cb((const uint8_t *)response, len);
+        elm327_data_cb((const uint8_t *)temp_buffer, len);
     }
     
     return 0;
@@ -239,12 +339,12 @@ bool elm327_validate_response(const uint8_t *data, uint16_t len) {
     
     // Remove leading/trailing whitespace and control characters
     char *start = response;
-    while (*start && (*start == ' ' || *start == '\r' || *start == '\n' || *start == '\t')) {
+    while (*start && (*start == ' ' || *start == '\r' || *start == '\n' || *start == '\t' || *start == '>')) {
         start++;
     }
     
     char *end = start + strlen(start) - 1;
-    while (end > start && (*end == ' ' || *end == '\r' || *end == '\n' || *end == '\t')) {
+    while (end > start && (*end == ' ' || *end == '\r' || *end == '\n' || *end == '\t' || *end == '>')) {
         *end = '\0';
         end--;
     }
@@ -254,21 +354,19 @@ bool elm327_validate_response(const uint8_t *data, uint16_t len) {
     // Check for ELM327 identification strings
     bool is_elm327 = (strstr(start, "ELM327") != NULL) || 
                      (strstr(start, "ELM 327") != NULL) ||
-                     (strstr(start, "elm327") != NULL) ||
-                     (strstr(start, "OBD") != NULL && strstr(start, "327") != NULL);
+                     (strstr(start, "elm327") != NULL);
     
     if (is_elm327) {
         ESP_LOGI(TAG, "ELM327 device validated successfully!");
         
-        // Stop timer
-        if (ati_timer) {
-            xTimerDelete(ati_timer, 0);
-            ati_timer = NULL;
-        }
+        // Clean up timeout task
+        cleanup_timeout_task();
+        current_device.waiting_for_response = false;
         
         // Save as connected device but DON'T initialize yet
         connected_device = current_device;
         connected_device.is_testing = false;
+        connected_device.timeout_task = NULL;
         is_elm327_connected = false; // Keep false until final connection
         
         ESP_LOGI(TAG, "Device characteristics during testing: write=%d, notify=%d, read=%d",
@@ -279,21 +377,19 @@ bool elm327_validate_response(const uint8_t *data, uint16_t len) {
         // Notify BLE module that this device is ELM327
         ble_set_elm327_validated(current_device.conn_handle, true);
         
-        // DON'T initialize here - wait for final connection selection
         return true;
     } else {
         ESP_LOGW(TAG, "Response does not indicate ELM327 device: '%s'", start);
         
-        // If we have a read characteristic and haven't tried it yet, try reading
-        if (current_device.read_char_handle != 0 && !current_device.notifications_enabled) {
+        // If we haven't tried reading yet and have a read characteristic, try it
+        if (current_device.read_char_handle != 0 && current_device.retry_count == 0) {
             ESP_LOGI(TAG, "Trying to read from characteristic");
             esp_err_t ret = ble_read_characteristic(current_device.conn_handle, 
                                                   current_device.read_char_handle);
-            if (ret != ESP_OK) {
-                ESP_LOGE(TAG, "Failed to read characteristic: %s", esp_err_to_name(ret));
+            if (ret == ESP_OK) {
+                current_device.retry_count++; // Mark as tried
+                return false; // Don't fail yet, wait for read response
             }
-            current_device.notifications_enabled = true; // Mark as tried
-            return false; // Don't fail yet, wait for read response
         }
         
         return false;
@@ -317,25 +413,23 @@ void elm327_connect_final(void *device_info) {
     
     ESP_LOGI(TAG, "Final connection to ELM327 device established");
     
-    // CRITICAL FIX: Use characteristics from discovered device, not zeros
+    // Clean up any remaining timeout tasks
+    cleanup_timeout_task();
+    
+    // Use discovered handles
     uint16_t write_handle = device->write_char_handle;
     uint16_t notify_handle = device->notify_char_handle;
     uint16_t read_handle = device->read_char_handle;
     
-    // If notify handle is 0, use the handle we've been receiving notifications on (16)
-    if (notify_handle == 0) {
-        notify_handle = 16; // We know notifications come from handle 16
-        ESP_LOGI(TAG, "Using known notification handle 16");
-    }
-    
-    // If write handle is 0, use the write handle from testing (13)
-    if (write_handle == 0) {
-        write_handle = 13; // We know write works on handle 13
-        ESP_LOGI(TAG, "Using known write handle 13");
-    }
-    
-    ESP_LOGI(TAG, "Final device characteristics: write=%d, notify=%d, read=%d",
+    ESP_LOGI(TAG, "Using DISCOVERED characteristics: write=%d, notify=%d, read=%d",
              write_handle, notify_handle, read_handle);
+    
+    // Validate that we have the required handles
+    if (write_handle == 0) {
+        ESP_LOGE(TAG, "ERROR: No write characteristic discovered! Cannot communicate with ELM327");
+        elm327_disconnect();
+        return;
+    }
     
     // Setup connected device for normal operation
     connected_device.conn_handle = device->conn_handle;
@@ -344,6 +438,8 @@ void elm327_connect_final(void *device_info) {
     connected_device.read_char_handle = read_handle;
     connected_device.is_testing = false;
     connected_device.notifications_enabled = false;
+    connected_device.waiting_for_response = false;
+    connected_device.timeout_task = NULL;
     
     is_elm327_connected = true;
     
@@ -355,13 +451,20 @@ void elm327_connect_final(void *device_info) {
                                                connected_device.notify_char_handle);
         if (ret == ESP_OK) {
             connected_device.notifications_enabled = true;
-            ESP_LOGI(TAG, "Notifications enabled for normal operation");
+            ESP_LOGI(TAG, "Notifications enabled on discovered handle %d", 
+                     connected_device.notify_char_handle);
         } else {
-            ESP_LOGW(TAG, "Failed to enable notifications for normal operation");
+            ESP_LOGW(TAG, "Failed to enable notifications on discovered handle %d", 
+                     connected_device.notify_char_handle);
         }
     }
     
+    // Wait a bit for notifications to be set up
+    vTaskDelay(pdMS_TO_TICKS(500));
+    
     // Initialize ELM327 with basic commands
+    ESP_LOGI(TAG, "Sending initialization commands to discovered write handle %d", 
+             connected_device.write_char_handle);
     elm327_initialize_device();
 }
 
@@ -381,7 +484,7 @@ void elm327_initialize_device(void) {
     const int num_commands = sizeof(init_commands) / sizeof(init_commands[0]);
     
     for (int i = 0; i < num_commands; i++) {
-        vTaskDelay(pdMS_TO_TICKS(100)); // Small delay between commands
+        vTaskDelay(pdMS_TO_TICKS(500)); // Delay between commands
         
         esp_err_t ret = ble_write_characteristic(connected_device.conn_handle,
                                                connected_device.write_char_handle,
@@ -397,26 +500,14 @@ void elm327_initialize_device(void) {
     ESP_LOGI(TAG, "ELM327 initialization complete");
 }
 
-void elm327_validation_complete(uint16_t conn_handle, bool validated) {
-    ESP_LOGI(TAG, "Validation complete for conn_handle=%d, validated=%s", 
-             conn_handle, validated ? "Yes" : "No");
-    
-    if (validated) {
-        current_device.is_testing = false;
-        is_elm327_connected = true;
-        ESP_LOGI(TAG, "ELM327 device ready for OBD2 communication");
-    } else {
-        current_device.is_testing = false;
-        ESP_LOGW(TAG, "Device failed ELM327 validation");
-    }
-}
-
 esp_err_t elm327_init(void) {
     ESP_LOGI(TAG, "Initializing ELM327 module");
     
     // Initialize device structures
     memset(&current_device, 0, sizeof(current_device));
     memset(&connected_device, 0, sizeof(connected_device));
+    memset(response_buffer, 0, sizeof(response_buffer));
+    response_length = 0;
     is_elm327_connected = false;
     
     return ESP_OK;
@@ -442,6 +533,20 @@ esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
     }
     
     ESP_LOGI(TAG, "Sent ELM327 command: %.*s", len, cmd);
+    
+    // CRITICAL: If no notify characteristic, read response from read characteristic
+    if (connected_device.notify_char_handle == 0 && connected_device.read_char_handle != 0) {
+        ESP_LOGI(TAG, "No notify - reading response from read characteristic");
+        // Wait a bit for device to process command, then read
+        vTaskDelay(pdMS_TO_TICKS(200));
+        
+        esp_err_t read_ret = ble_read_characteristic(connected_device.conn_handle, 
+                                                   connected_device.read_char_handle);
+        if (read_ret != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to read response: %s", esp_err_to_name(read_ret));
+        }
+    }
+    
     return ESP_OK;
 }
 
@@ -455,15 +560,14 @@ void elm327_disconnect(void) {
     // Mark as disconnected
     is_elm327_connected = false;
     
-    // Stop any running timers
-    if (ati_timer) {
-        xTimerDelete(ati_timer, 0);
-        ati_timer = NULL;
-    }
+    // Clean up any timeout tasks
+    cleanup_timeout_task();
     
     // Clear device information
     memset(&connected_device, 0, sizeof(connected_device));
     memset(&current_device, 0, sizeof(current_device));
+    memset(response_buffer, 0, sizeof(response_buffer));
+    response_length = 0;
     
     ESP_LOGI(TAG, "ELM327 disconnection cleanup complete");
 }
