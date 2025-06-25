@@ -259,29 +259,82 @@ lv_display_t *init_display()
 }
 
 void obd2_task(void *arg) {
-    const char *pids[] = {"010C", "010D", "0105"};
     int pid_index = 0;
+    int connection_check_count = 0;
+    int successful_requests = 0;
+    int failed_requests = 0;
+    
+    // Get PID count from OBD2 module
+    size_t total_pids = obd2_get_pid_count();
+    
+    ESP_LOGI(TAG, "OBD2 task started - %zu PIDs available, waiting for ELM327 connection", total_pids);
+    
+    // Log all available PIDs
+    for (size_t i = 0; i < total_pids; i++) {
+        ESP_LOGI(TAG, "PID %zu: %s (%s)", i, 
+                 obd2_get_pid_name(i), obd2_get_pid_request(i));
+    }
     
     while (true) {
         if (!elm327_is_connected()) {
-            ESP_LOGW(TAG, "ELM327 not connected, waiting...");
+            connection_check_count++;
+            
+            if (connection_check_count % 10 == 1) {  // Every 20 seconds
+                ESP_LOGW(TAG, "ELM327 not connected, waiting... (%d checks)", connection_check_count);
+                lvgl_ui_update_pid("Status", "Waiting for ELM327...");
+            }
+            
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
         
-        // Send PID request
-        esp_err_t ret = obd2_send_pid(pids[pid_index]);
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to send PID %s: %s", pids[pid_index], esp_err_to_name(ret));
-        } else {
-            ESP_LOGI(TAG, "Sent PID request: %s", pids[pid_index]);
+        // Reset connection check counter when connected
+        if (connection_check_count > 0) {
+            ESP_LOGI(TAG, "ELM327 connected! Starting PID requests");
+            lvgl_ui_update_pid("Status", "ELM327 Connected");
+            connection_check_count = 0;
+            
+            // Wait a bit more to ensure ELM327 is fully initialized
+            vTaskDelay(pdMS_TO_TICKS(2000));
         }
         
-        // Move to next PID
-        pid_index = (pid_index + 1) % 3;
+        // Get current PID info
+        const char *current_pid_request = obd2_get_pid_request(pid_index);
+        const char *current_pid_name = obd2_get_pid_name(pid_index);
         
-        // Wait before next request
-        vTaskDelay(pdMS_TO_TICKS(1500));
+        if (!current_pid_request || !current_pid_name) {
+            ESP_LOGE(TAG, "Invalid PID index: %zu", (size_t)pid_index);
+            pid_index = 0;  // Reset to first PID
+            continue;
+        }
+        
+        ESP_LOGI(TAG, "Sending PID request #%d: %s (%s)", 
+                 successful_requests + failed_requests + 1, current_pid_request, current_pid_name);
+        
+        // Send PID request using the new function
+        esp_err_t ret = obd2_send_pid_by_index(pid_index);
+        if (ret != ESP_OK) {
+            failed_requests++;
+            ESP_LOGE(TAG, "Failed to send PID %s: %s (failures: %d)", 
+                     current_pid_request, esp_err_to_name(ret), failed_requests);
+            
+            char status_msg[64];
+            snprintf(status_msg, sizeof(status_msg), "PID Error (%d/%d)", 
+                     successful_requests, failed_requests);
+            lvgl_ui_update_pid("Status", status_msg);
+        } else {
+            ESP_LOGI(TAG, "Successfully sent PID request: %s (%s)", current_pid_request, current_pid_name);
+            
+            char status_msg[64];
+            snprintf(status_msg, sizeof(status_msg), "Requesting %s...", current_pid_name);
+            lvgl_ui_update_pid("Status", status_msg);
+        }
+        
+        // Move to next PID (cycle through all available PIDs)
+        pid_index = (pid_index + 1) % total_pids;
+        
+        // Wait before next request - longer delay to ensure response is processed
+        vTaskDelay(pdMS_TO_TICKS(3000));  // Increased from 1500ms to 3000ms
     }
 }
 
@@ -302,15 +355,22 @@ void app_main(void) {
     }
     ESP_ERROR_CHECK(ret);
 
+    ESP_LOGI(TAG, "=== ESP32 OBD2 Scanner Starting ===");
+    ESP_LOGI(TAG, "Free heap: %ld bytes", esp_get_free_heap_size());
+
     // Initialize ELM327 module
+    ESP_LOGI(TAG, "Initializing ELM327 module...");
     ESP_ERROR_CHECK(elm327_init());
     
     // Initialize OBD2 with response callback
+    ESP_LOGI(TAG, "Initializing OBD2 module...");
     ESP_ERROR_CHECK(obd2_init(obd2_response_cb));
 
     // Initialize BLE (this will start scanning automatically)
+    ESP_LOGI(TAG, "Initializing BLE module...");
     ESP_ERROR_CHECK(ble_init());
 
+    ESP_LOGI(TAG, "Initializing display...");
     lv_display_t *disp = init_display();
     if (!disp) {
         ESP_LOGE(TAG, "Failed to init display");
@@ -338,11 +398,24 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_timer_create(&screen_timer_args, &screen_timer));
     ESP_ERROR_CHECK(esp_timer_start_periodic(screen_timer, 1000000));
 
+    ESP_LOGI(TAG, "Creating OBD2 task...");
     xTaskCreate(obd2_task, "obd2_task", 4096, NULL, 4, NULL);
+
+    ESP_LOGI(TAG, "=== Initialization complete, entering main loop ===");
 
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(10));
         lv_timer_handler();
+        
+        // Periodic heap monitoring
+        static int heap_check_counter = 0;
+        if (++heap_check_counter >= 1000) { // Every ~10 seconds
+            size_t free_heap = esp_get_free_heap_size();
+            if (free_heap < MIN_HEAP_THRESHOLD) {
+                ESP_LOGW(TAG, "Low heap warning: %zu bytes", free_heap);
+            }
+            heap_check_counter = 0;
+        }
     }
 }
 
@@ -397,6 +470,19 @@ esp_err_t app_wifi_deinit(void) {
 }
 
 void obd2_response_cb(const char *pid_name, const char *value) {
-    ESP_LOGI(TAG, "PID: %s, Value: %s", pid_name, value);
+    static int response_count = 0;
+    response_count++;
+    
+    ESP_LOGI(TAG, "OBD2 Response #%d - PID: %s, Value: %s", response_count, pid_name, value);
+    
+    // Update UI with the response
     lvgl_ui_update_pid(pid_name, value);
+    
+    // Also update status to show successful communication
+    char status_msg[64];
+    snprintf(status_msg, sizeof(status_msg), "Active (%d responses)", response_count);
+    
+    // Use a delay to show the status briefly
+    vTaskDelay(pdMS_TO_TICKS(100));
+    lvgl_ui_update_pid("Status", status_msg);
 }

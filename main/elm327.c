@@ -26,6 +26,7 @@ typedef struct {
     int retry_count;
     bool waiting_for_response;
     TaskHandle_t timeout_task;
+    bool initialized;  // Track if ELM327 is properly initialized
 } elm327_device_t;
 
 static elm327_device_t current_device;
@@ -193,6 +194,7 @@ void elm327_test_device(uint16_t conn_handle, void *device_info) {
     current_device.retry_count = 0;
     current_device.waiting_for_response = false;
     current_device.timeout_task = NULL;
+    current_device.initialized = false;
     
     // Setup notifications first
     setup_notifications();
@@ -318,7 +320,7 @@ void elm327_data_cb(const uint8_t *data, uint16_t len) {
     memcpy(buf, data, len);
     buf[len] = '\0';
     
-    ESP_LOGI(TAG, "ELM327 Data: %s", buf);
+    ESP_LOGI(TAG, "ELM327 Data received: '%s' (len=%d)", buf, len);
     
     // Forward to OBD2 parser for processing
     obd2_parse_response(data, len);
@@ -367,6 +369,7 @@ bool elm327_validate_response(const uint8_t *data, uint16_t len) {
         connected_device = current_device;
         connected_device.is_testing = false;
         connected_device.timeout_task = NULL;
+        connected_device.initialized = false;  // Will be set true after initialization
         is_elm327_connected = false; // Keep false until final connection
         
         ESP_LOGI(TAG, "Device characteristics during testing: write=%d, notify=%d, read=%d",
@@ -440,6 +443,7 @@ void elm327_connect_final(void *device_info) {
     connected_device.notifications_enabled = false;
     connected_device.waiting_for_response = false;
     connected_device.timeout_task = NULL;
+    connected_device.initialized = false;  // Will be set true after initialization
     
     is_elm327_connected = true;
     
@@ -474,30 +478,39 @@ void elm327_initialize_device(void) {
     // Send initialization commands with delays
     const char *init_commands[] = {
         "ATZ\r",      // Reset
-        "ATE0\r",     // Echo off
+        "ATE0\r",     // Echo off - Important!
         "ATL0\r",     // Line feeds off
-        "ATS0\r",     // Spaces off
-        "ATH1\r",     // Headers on
+        "ATS0\r",     // Spaces off - Important! Responses will be like "410C1234" not "41 0C 12 34"
+        "ATH1\r",     // Headers on (optional, provides more info)
         "ATSP0\r"     // Auto protocol
     };
     
     const int num_commands = sizeof(init_commands) / sizeof(init_commands[0]);
     
     for (int i = 0; i < num_commands; i++) {
-        vTaskDelay(pdMS_TO_TICKS(500)); // Delay between commands
+        vTaskDelay(pdMS_TO_TICKS(800)); // Longer delay between commands
         
         esp_err_t ret = ble_write_characteristic(connected_device.conn_handle,
                                                connected_device.write_char_handle,
                                                (const uint8_t *)init_commands[i],
                                                strlen(init_commands[i]));
         if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to send init command %d: %s", i, esp_err_to_name(ret));
+            ESP_LOGE(TAG, "Failed to send init command %d (%s): %s", 
+                     i, init_commands[i], esp_err_to_name(ret));
         } else {
-            ESP_LOGI(TAG, "Sent init command: %s", init_commands[i]);
+            ESP_LOGI(TAG, "Sent init command %d: %s", i, init_commands[i]);
+        }
+        
+        // Read response if no notifications
+        if (connected_device.notify_char_handle == 0 && connected_device.read_char_handle != 0) {
+            vTaskDelay(pdMS_TO_TICKS(300));
+            ble_read_characteristic(connected_device.conn_handle, connected_device.read_char_handle);
         }
     }
     
-    ESP_LOGI(TAG, "ELM327 initialization complete");
+    // Mark as fully initialized
+    connected_device.initialized = true;
+    ESP_LOGI(TAG, "ELM327 initialization complete - device ready for PID requests");
 }
 
 esp_err_t elm327_init(void) {
@@ -516,6 +529,11 @@ esp_err_t elm327_init(void) {
 esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
     if (!is_elm327_connected) {
         ESP_LOGW(TAG, "ELM327 not connected, cannot send command");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    if (!connected_device.initialized) {
+        ESP_LOGW(TAG, "ELM327 not fully initialized, cannot send command yet");
         return ESP_ERR_INVALID_STATE;
     }
     
@@ -538,7 +556,7 @@ esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
     if (connected_device.notify_char_handle == 0 && connected_device.read_char_handle != 0) {
         ESP_LOGI(TAG, "No notify - reading response from read characteristic");
         // Wait a bit for device to process command, then read
-        vTaskDelay(pdMS_TO_TICKS(200));
+        vTaskDelay(pdMS_TO_TICKS(300));
         
         esp_err_t read_ret = ble_read_characteristic(connected_device.conn_handle, 
                                                    connected_device.read_char_handle);
@@ -551,7 +569,7 @@ esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
 }
 
 bool elm327_is_connected(void) {
-    return is_elm327_connected;
+    return is_elm327_connected && connected_device.initialized;
 }
 
 void elm327_disconnect(void) {
