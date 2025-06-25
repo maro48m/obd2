@@ -16,6 +16,10 @@
 #define MAX_ATI_RETRIES 2
 #define RESPONSE_BUFFER_SIZE 256
 
+// External debug functions
+extern void ble_debug_elm327_connected(const char* name, const char* mac);
+extern void ble_debug_error(const char* error);
+
 typedef struct {
     uint16_t conn_handle;
     uint16_t write_char_handle;
@@ -170,6 +174,7 @@ void elm327_test_device(uint16_t conn_handle, void *device_info) {
         bool is_elm327;
         uint16_t conn_handle;
         uint16_t service_handle;
+        char device_name[32];
         uint16_t write_char_handle;
         uint16_t notify_char_handle;
         uint16_t read_char_handle;
@@ -177,7 +182,8 @@ void elm327_test_device(uint16_t conn_handle, void *device_info) {
     
     discovered_device_t *device = (discovered_device_t *)device_info;
     
-    ESP_LOGI(TAG, "Testing device for ELM327 compatibility");
+    ESP_LOGI(TAG, "Testing device '%s' for ELM327 compatibility", 
+             device->device_name[0] ? device->device_name : "Unknown");
     ESP_LOGI(TAG, "Device characteristics: write=%d, notify=%d, read=%d",
              device->write_char_handle, device->notify_char_handle, device->read_char_handle);
     
@@ -407,6 +413,7 @@ void elm327_connect_final(void *device_info) {
         bool is_elm327;
         uint16_t conn_handle;
         uint16_t service_handle;
+        char device_name[32];
         uint16_t write_char_handle;
         uint16_t notify_char_handle;
         uint16_t read_char_handle;
@@ -414,7 +421,8 @@ void elm327_connect_final(void *device_info) {
     
     discovered_device_t *device = (discovered_device_t *)device_info;
     
-    ESP_LOGI(TAG, "Final connection to ELM327 device established");
+    ESP_LOGI(TAG, "Final connection to ELM327 device '%s' established", 
+             device->device_name[0] ? device->device_name : "Unknown");
     
     // Clean up any remaining timeout tasks
     cleanup_timeout_task();
@@ -430,6 +438,7 @@ void elm327_connect_final(void *device_info) {
     // Validate that we have the required handles
     if (write_handle == 0) {
         ESP_LOGE(TAG, "ERROR: No write characteristic discovered! Cannot communicate with ELM327");
+        ble_debug_error("No write handle");
         elm327_disconnect();
         return;
     }
@@ -477,18 +486,21 @@ void elm327_initialize_device(void) {
     
     // Send initialization commands with delays
     const char *init_commands[] = {
-        "ATZ\r",      // Reset
-        "ATE0\r",     // Echo off - Important!
-        "ATL0\r",     // Line feeds off
-        "ATS0\r",     // Spaces off - Important! Responses will be like "410C1234" not "41 0C 12 34"
-        "ATH1\r",     // Headers on (optional, provides more info)
-        "ATSP0\r"     // Auto protocol
+        "ATZ\r",      // Reset - this will be tracked by OBD2 parser
+        "ATE0\r",     // Echo off - tracked
+        "ATL0\r",     // Line feeds off - tracked
+        "ATS0\r",     // Spaces off - tracked
+        "ATH1\r",     // Headers on - tracked (for better debugging)
+        "ATSP0\r"     // Auto protocol - tracked
     };
     
     const int num_commands = sizeof(init_commands) / sizeof(init_commands[0]);
     
     for (int i = 0; i < num_commands; i++) {
         vTaskDelay(pdMS_TO_TICKS(800)); // Longer delay between commands
+        
+        // FIXED: Track the command before sending
+        obd2_track_elm327_command(init_commands[i]);
         
         esp_err_t ret = ble_write_characteristic(connected_device.conn_handle,
                                                connected_device.write_char_handle,
@@ -497,6 +509,7 @@ void elm327_initialize_device(void) {
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to send init command %d (%s): %s", 
                      i, init_commands[i], esp_err_to_name(ret));
+            ble_debug_error("Init command failed");
         } else {
             ESP_LOGI(TAG, "Sent init command %d: %s", i, init_commands[i]);
         }
@@ -511,6 +524,10 @@ void elm327_initialize_device(void) {
     // Mark as fully initialized
     connected_device.initialized = true;
     ESP_LOGI(TAG, "ELM327 initialization complete - device ready for PID requests");
+    ESP_LOGI(TAG, "Final ELM327 state after initialization:");
+    
+    // Update debug display
+    ble_debug_elm327_connected("ELM327", "Initialized");
 }
 
 esp_err_t elm327_init(void) {
@@ -540,6 +557,11 @@ esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
     if (connected_device.write_char_handle == 0) {
         ESP_LOGE(TAG, "No write characteristic available");
         return ESP_ERR_INVALID_STATE;
+    }
+    
+    // TRACK THE COMMAND for state-aware parsing (only AT commands)
+    if (strncmp(cmd, "AT", 2) == 0) {
+        obd2_track_elm327_command(cmd);
     }
     
     esp_err_t ret = ble_write_characteristic(connected_device.conn_handle,

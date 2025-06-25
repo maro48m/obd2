@@ -23,6 +23,7 @@ esp_err_t ble_enable_notifications(uint16_t conn_handle, uint16_t char_handle);
 void start_gatt_discovery(uint16_t conn_handle);
 void test_next_device(void);
 void select_best_elm327_device(void);
+void restart_scan_sequence(void);
 
 // Event handlers
 int gap_event_handler(struct ble_gap_event *event, void *arg);
@@ -41,5 +42,13 @@ void nimble_host_task(void *param);
 
 // ELM327 specific functions (called by elm327.c)
 void ble_set_elm327_validated(uint16_t conn_handle, bool is_elm327);
+
+// Aggressive detection functions
+bool is_potential_elm327_device(const char* name, int8_t rssi);
+void extract_device_name(const uint8_t *data, uint8_t len, char *name, size_t name_size);
+bool has_elm327_service_uuid(const uint8_t *data, uint8_t len);
+
+// Discovery management
+void process_next_service_discovery(uint16_t conn_handle);
 
 #endif // BLE_H

@@ -14,12 +14,21 @@
 #include "esp_bt.h"
 #include "ble.h"
 #include "elm327.h"
+#include <ctype.h>
+#include <string.h>
 
 #define TAG "BLE"
 #define MAX_DISCOVERED_DEVICES 20
 #define GATT_SCAN_TIMEOUT_MS 5000
-#define SCAN_DURATION_MS 15000  // Scan for 15 seconds to find more devices
+#define SCAN_DURATION_MS 30000  // Extended to 30 seconds
 #define MAX_SERVICES 10
+
+// External debug functions from main.c
+extern void ble_debug_device_found(const char* name);
+extern void ble_debug_testing_device(int device_num, int total, const char* mac);
+extern void ble_debug_connecting(const char* details);
+extern void ble_debug_elm327_connected(const char* name, const char* mac);
+extern void ble_debug_error(const char* error);
 
 typedef enum {
     BLE_STATE_SCANNING,
@@ -36,6 +45,7 @@ typedef struct {
     bool is_elm327;
     uint16_t conn_handle;
     uint16_t service_handle;
+    char device_name[32];
     
     // Legacy interface for compatibility
     uint16_t write_char_handle;
@@ -79,17 +89,139 @@ static int service_queue_count = 0;
 static int current_service_discovery = 0;
 static bool all_services_found = false;
 
+// Enhanced scan parameters for real devices
 static struct ble_gap_disc_params scan_params = {
-    .itvl = BLE_GAP_SCAN_ITVL_MS(100),
-    .window = BLE_GAP_SCAN_WIN_MS(50),
+    .itvl = BLE_GAP_SCAN_ITVL_MS(50),        // Faster scanning
+    .window = BLE_GAP_SCAN_WIN_MS(40),       // Longer scan window  
     .filter_policy = BLE_HCI_SCAN_FILT_NO_WL,
     .limited = 0,
-    .passive = 0,
-    .filter_duplicates = 1,
+    .passive = 0,                            // Active scanning for more data
+    .filter_duplicates = 0,                  // Don't filter duplicates initially
+};
+
+// Enhanced connection parameters
+static struct ble_gap_conn_params conn_params = {
+    .scan_itvl = BLE_GAP_SCAN_ITVL_MS(100),
+    .scan_window = BLE_GAP_SCAN_WIN_MS(80),
+    .itvl_min = BLE_GAP_CONN_ITVL_MS(50),
+    .itvl_max = BLE_GAP_CONN_ITVL_MS(100),
+    .latency = 0,
+    .supervision_timeout = BLE_GAP_SUPERVISION_TIMEOUT_MS(5000),
+    .min_ce_len = 0,
+    .max_ce_len = 0,
 };
 
 // Forward declarations
 void process_next_service_discovery(uint16_t conn_handle);
+void restart_scan_sequence(void);
+
+// Aggressive device selection - check if device could be ELM327
+bool is_potential_elm327_device(const char* name, int8_t rssi) {
+    // Strategy 1: Known ELM327 names
+    if (name && strlen(name) > 0) {
+        // Convert to lowercase for comparison
+        char lowercase_name[32];
+        strncpy(lowercase_name, name, sizeof(lowercase_name) - 1);
+        lowercase_name[sizeof(lowercase_name) - 1] = '\0';
+        for (int i = 0; lowercase_name[i]; i++) {
+            lowercase_name[i] = tolower((unsigned char)lowercase_name[i]);
+        }
+        
+        // Check for ELM327 indicators
+        if (strstr(lowercase_name, "elm") || 
+            strstr(lowercase_name, "obd") || 
+            strstr(lowercase_name, "327") ||
+            strstr(lowercase_name, "obdii") ||
+            strstr(lowercase_name, "scan") ||
+            strstr(lowercase_name, "diag") ||
+            strstr(lowercase_name, "auto") ||
+            strstr(lowercase_name, "torque") ||
+            strstr(lowercase_name, "vgate") ||
+            strstr(lowercase_name, "konnwei")) {
+            ESP_LOGI(TAG, "Device '%s' matches ELM327 name pattern", name);
+            return true;
+        }
+    }
+    
+    // Strategy 2: Good signal strength (likely close device)
+    if (rssi > -60) {  // Strong signal = probably close by
+        ESP_LOGI(TAG, "Device has strong signal (%d dBm), worth testing", rssi);
+        return true;
+    }
+    
+    // Strategy 3: Reasonable signal for any unnamed device
+    if ((!name || strlen(name) == 0) && rssi > -75) {
+        ESP_LOGI(TAG, "Unnamed device with decent signal (%d dBm), might be ELM327", rssi);
+        return true;
+    }
+    
+    return false;
+}
+
+// Extract device name from advertising data
+void extract_device_name(const uint8_t *data, uint8_t len, char *name, size_t name_size) {
+    memset(name, 0, name_size);
+    
+    for (int i = 0; i < len; ) {
+        uint8_t field_len = data[i];
+        if (field_len == 0) break;
+        
+        if (i + field_len >= len) break;
+        
+        uint8_t field_type = data[i + 1];
+        
+        if (field_type == 0x08 || field_type == 0x09) { // Shortened or Complete Local Name
+            int copy_len = field_len - 1;
+            if (copy_len > name_size - 1) copy_len = name_size - 1;
+            memcpy(name, &data[i + 2], copy_len);
+            name[copy_len] = '\0';
+            return;
+        }
+        
+        i += field_len + 1;
+    }
+}
+
+// Check advertising data for ELM327 service UUIDs
+bool has_elm327_service_uuid(const uint8_t *data, uint8_t len) {
+    for (int i = 0; i < len; ) {
+        uint8_t field_len = data[i];
+        if (field_len == 0) break;
+        
+        if (i + field_len >= len) break;
+        
+        uint8_t field_type = data[i + 1];
+        
+        // Check 128-bit Service UUIDs
+        if (field_type == 0x06 || field_type == 0x07) {
+            for (int j = 2; j < field_len; j += 16) {
+                if (i + j + 15 < len) {
+                    // Check for common ELM327 service UUID (FFF0)
+                    if (data[i+j+13] == 0xFF && data[i+j+12] == 0xF0) {
+                        ESP_LOGI(TAG, "Found ELM327 service UUID (FFF0) in advertising data");
+                        return true;
+                    }
+                }
+            }
+        }
+        // Check 16-bit Service UUIDs  
+        else if (field_type == 0x02 || field_type == 0x03) {
+            for (int j = 2; j < field_len; j += 2) {
+                if (i + j + 1 < len) {
+                    uint16_t uuid = data[i + j] | (data[i + j + 1] << 8);
+                    // Some ELM327 devices advertise specific 16-bit UUIDs
+                    if (uuid == 0xFFF0) {
+                        ESP_LOGI(TAG, "Found ELM327 16-bit service UUID");
+                        return true;
+                    }
+                }
+            }
+        }
+        
+        i += field_len + 1;
+    }
+    return false;
+}
 
 // Sequential characteristic discovery processor
 void process_next_service_discovery(uint16_t conn_handle) {
@@ -160,7 +292,7 @@ void process_next_service_discovery(uint16_t conn_handle) {
     }
 }
 
-// UPDATED: Service-aware characteristic discovery
+// Enhanced characteristic discovery
 int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                      const struct ble_gatt_chr *chr, void *arg) {
     discovered_device_t *device = NULL;
@@ -188,7 +320,7 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
         bool is_from_main_service = (chr->val_handle >= device->main_service_start && 
                                     chr->val_handle <= device->main_service_end);
         
-        // Priority 1: Characteristics from the main service (likely ELM327/UART service)
+        // AGGRESSIVE STRATEGY: Accept ANY characteristic with the right properties
         if (is_from_main_service) {
             ESP_LOGI(TAG, "  >> FROM MAIN SERVICE - HIGH PRIORITY");
             
@@ -214,7 +346,7 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                 ESP_LOGI(TAG, "  *** PRIMARY READ: handle=%d ***", chr->val_handle);
             }
         } else {
-            ESP_LOGI(TAG, "  >> FROM GENERIC SERVICE - LOW PRIORITY");
+            ESP_LOGI(TAG, "  >> FROM OTHER SERVICE - LOW PRIORITY");
             
             // Priority 2: Fallback characteristics (only if primary not found)
             if ((chr->properties & BLE_GATT_CHR_PROP_WRITE_NO_RSP) && 
@@ -268,44 +400,58 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
     return 0;
 }
 
-// UPDATED: Service discovery with main service detection
+// Enhanced service discovery
 int gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                      const struct ble_gatt_svc *service, void *arg) {
     if (error->status == 0) {
         if (service_queue_count < MAX_SERVICES) {
             service_queue_t *svc_info = &service_queue[service_queue_count];
             
-            // Store service information - USE ORIGINAL HANDLE RANGE (NO LIMITATIONS!)
+            // Store service information
             svc_info->start_handle = service->start_handle;
-            svc_info->end_handle = service->end_handle;  // CRITICAL: No artificial range limits
+            svc_info->end_handle = service->end_handle;
             svc_info->discovered = false;
             svc_info->is_elm327_service = false;
             
             ble_uuid_to_str(&service->uuid.u, svc_info->uuid_str);
             
-            ESP_LOGI(TAG, "Found service: UUID=%s, handle=%d-%d", 
-                     svc_info->uuid_str, svc_info->start_handle, svc_info->end_handle);
+            ESP_LOGI(TAG, "=== SERVICE FOUND [%d] ===", service_queue_count + 1);
+            ESP_LOGI(TAG, "UUID: %s", svc_info->uuid_str);
+            ESP_LOGI(TAG, "Handle Range: %d-%d", svc_info->start_handle, svc_info->end_handle);
             
-            // Identify main service using HEURISTICS, not hardcoded UUIDs
+            // Enhanced service identification for real ELM327 devices
             bool is_main_service = false;
             
-            // Heuristic 1: Custom 128-bit UUID (likely ELM327/UART service)
-            if (strlen(svc_info->uuid_str) > 10) {  // 128-bit UUID
+            // Known ELM327 service UUIDs
+            if (strstr(svc_info->uuid_str, "fff0") != NULL ||
+                strstr(svc_info->uuid_str, "FFF0") != NULL) {
                 is_main_service = true;
-                ESP_LOGI(TAG, "  >> MAIN SERVICE (Custom 128-bit UUID)");
+                ESP_LOGI(TAG, "  *** ELM327 SERVICE (FFF0) - CONFIRMED ***");
             }
-            // Heuristic 2: Large handle range (lots of characteristics)
-            else if ((svc_info->end_handle - svc_info->start_handle) > 10) {
+            // Nordic UART Service (some ELM327 devices use this)
+            else if (strstr(svc_info->uuid_str, "6e400001") != NULL) {
                 is_main_service = true;
-                ESP_LOGI(TAG, "  >> MAIN SERVICE (Large handle range)");
+                ESP_LOGI(TAG, "  *** NORDIC UART SERVICE - POTENTIAL ELM327 ***");
             }
-            // Heuristic 3: Nordic UART service pattern
-            else if (strstr(svc_info->uuid_str, "6e40") != NULL) {
+            // Custom 128-bit UUIDs (likely device-specific services)
+            else if (strlen(svc_info->uuid_str) > 10) {
                 is_main_service = true;
-                ESP_LOGI(TAG, "  >> MAIN SERVICE (Nordic UART pattern)");
+                ESP_LOGI(TAG, "  *** CUSTOM 128-BIT SERVICE - POTENTIAL ELM327 ***");
             }
-            else {
-                ESP_LOGI(TAG, "  >> GENERIC SERVICE");
+            // Large handle range indicates main service
+            else if ((svc_info->end_handle - svc_info->start_handle) > 5) {
+                is_main_service = true;
+                ESP_LOGI(TAG, "  *** LARGE SERVICE RANGE - POTENTIAL ELM327 ***");
+            }
+            // Standard services
+            else if (strcmp(svc_info->uuid_str, "0x1800") == 0) {
+                ESP_LOGI(TAG, "  Generic Access Service");
+            } else if (strcmp(svc_info->uuid_str, "0x1801") == 0) {
+                ESP_LOGI(TAG, "  Generic Attribute Service");
+            } else if (strcmp(svc_info->uuid_str, "0x180a") == 0) {
+                ESP_LOGI(TAG, "  Device Information Service");
+            } else {
+                ESP_LOGI(TAG, "  Unknown/Other Service");
             }
             
             if (is_main_service) {
@@ -317,7 +463,7 @@ int gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                         discovered_devices[i].main_service_found = true;
                         discovered_devices[i].main_service_start = svc_info->start_handle;
                         discovered_devices[i].main_service_end = svc_info->end_handle;
-                        ESP_LOGI(TAG, "  >> Device %d: Main service range %d-%d", 
+                        ESP_LOGI(TAG, "  Device %d: Main service range %d-%d", 
                                  i, svc_info->start_handle, svc_info->end_handle);
                         break;
                     }
@@ -389,68 +535,161 @@ void test_next_device(void) {
     discovered_device_t *device = &discovered_devices[current_test_device];
     current_test_device++;
     
-    ESP_LOGI(TAG, "Connecting to device %d/%d for testing: %02x:%02x:%02x:%02x:%02x:%02x", 
-             current_test_device, discovered_count,
+    ESP_LOGI(TAG, "=== CONNECTING TO DEVICE %d/%d ===", current_test_device, discovered_count);
+    ESP_LOGI(TAG, "Address: %02x:%02x:%02x:%02x:%02x:%02x", 
+             device->addr.val[5], device->addr.val[4], device->addr.val[3],
+             device->addr.val[2], device->addr.val[1], device->addr.val[0]);
+    ESP_LOGI(TAG, "RSSI: %d dBm", device->rssi);
+    ESP_LOGI(TAG, "Name: %s", device->device_name[0] ? device->device_name : "Unknown");
+    
+    // Update debug display
+    char mac_str[18];
+    snprintf(mac_str, sizeof(mac_str), "%02x:%02x:%02x:%02x:%02x:%02x",
              device->addr.val[5], device->addr.val[4], device->addr.val[3],
              device->addr.val[2], device->addr.val[1], device->addr.val[0]);
     
+    ble_debug_testing_device(current_test_device, discovered_count, mac_str);
+    
     current_state = BLE_STATE_CONNECTING;
+    
     int rc = ble_gap_connect(BLE_OWN_ADDR_PUBLIC, &device->addr, 
-                            10000, NULL, gap_event_handler, NULL);
+                            30000, &conn_params, gap_event_handler, NULL);
     if (rc != 0) {
         ESP_LOGE(TAG, "Failed to connect to device: %d", rc);
-        test_next_device(); // Try next device
+        ble_debug_error("Connect failed");
+        
+        // Try next device immediately
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        test_next_device();
+    } else {
+        ESP_LOGI(TAG, "Connection attempt initiated...");
+        ble_debug_connecting("Attempting connection...");
     }
 }
 
+// Enhanced device selection - try anything that could be ELM327
 void select_best_elm327_device(void) {
     discovered_device_t *best_device = NULL;
-    int8_t best_rssi = -127; // Worst possible RSSI
+    int8_t best_rssi = -127;
+    int potential_devices = 0;
     
-    ESP_LOGI(TAG, "Selecting best ELM327 device from %d discovered devices", discovered_count);
+    ESP_LOGI(TAG, "=== AGGRESSIVE DEVICE SELECTION ===");
     
-    // Find ELM327 device with best signal strength
+    // Phase 1: Look for confirmed ELM327 devices
     for (int i = 0; i < discovered_count; i++) {
-        ESP_LOGI(TAG, "Device %d: ELM327=%s, RSSI=%d", i, 
-                 discovered_devices[i].is_elm327 ? "YES" : "NO", 
-                 discovered_devices[i].rssi);
+        if (discovered_devices[i].is_elm327) {
+            ESP_LOGI(TAG, "Found confirmed ELM327 device %d", i);
+            if (discovered_devices[i].rssi > best_rssi) {
+                best_device = &discovered_devices[i];
+                best_rssi = discovered_devices[i].rssi;
+            }
+            potential_devices++;
+        }
+    }
+    
+    // Phase 2: If no confirmed ELM327, try likely candidates
+    if (potential_devices == 0) {
+        ESP_LOGI(TAG, "No confirmed ELM327 found, checking potential devices...");
         
-        if (discovered_devices[i].is_elm327 && discovered_devices[i].rssi > best_rssi) {
-            best_device = &discovered_devices[i];
-            best_rssi = discovered_devices[i].rssi;
+        for (int i = 0; i < discovered_count; i++) {
+            if (is_potential_elm327_device(discovered_devices[i].device_name, discovered_devices[i].rssi)) {
+                ESP_LOGI(TAG, "Device %d (%s) might be ELM327", i, discovered_devices[i].device_name);
+                
+                if (discovered_devices[i].rssi > best_rssi) {
+                    best_device = &discovered_devices[i];
+                    best_rssi = discovered_devices[i].rssi;
+                }
+                potential_devices++;
+            }
+        }
+    }
+    
+    // Phase 3: Desperation mode - try ALL devices with reasonable signal
+    if (potential_devices == 0) {
+        ESP_LOGI(TAG, "Desperation mode: trying ALL devices with RSSI > -80...");
+        
+        for (int i = 0; i < discovered_count; i++) {
+            if (discovered_devices[i].rssi > -80) {  // Reasonable signal threshold
+                ESP_LOGI(TAG, "Device %d has acceptable signal (%d dBm)", i, discovered_devices[i].rssi);
+                
+                if (discovered_devices[i].rssi > best_rssi) {
+                    best_device = &discovered_devices[i];
+                    best_rssi = discovered_devices[i].rssi;
+                }
+                potential_devices++;
+            }
+        }
+    }
+    
+    // Phase 4: Last resort - try EVERYTHING
+    if (potential_devices == 0) {
+        ESP_LOGI(TAG, "Last resort: trying ALL discovered devices...");
+        
+        for (int i = 0; i < discovered_count; i++) {
+            if (discovered_devices[i].rssi > best_rssi) {
+                best_device = &discovered_devices[i];
+                best_rssi = discovered_devices[i].rssi;
+            }
+            potential_devices++;
         }
     }
     
     if (best_device) {
-        ESP_LOGI(TAG, "Selected ELM327 device with RSSI %d, waiting before final connection...", best_rssi);
+        ESP_LOGI(TAG, "Selected device '%s' with RSSI %d from %d candidates", 
+                 best_device->device_name[0] ? best_device->device_name : "Unknown",
+                 best_rssi, potential_devices);
         
-        // Wait a bit to ensure previous connection is fully cleaned up
+        // Update debug display
+        char mac_str[18];
+        snprintf(mac_str, sizeof(mac_str), "%02x:%02x:%02x:%02x:%02x:%02x",
+                best_device->addr.val[5], best_device->addr.val[4], best_device->addr.val[3],
+                best_device->addr.val[2], best_device->addr.val[1], best_device->addr.val[0]);
+        
+        ble_debug_connecting("Final connection...");
+        
         vTaskDelay(pdMS_TO_TICKS(2000));
         
         ESP_LOGI(TAG, "Connecting for final use...");
         current_state = BLE_STATE_CONNECTING;
         
         int rc = ble_gap_connect(BLE_OWN_ADDR_PUBLIC, &best_device->addr, 
-                                30000, NULL, gap_event_handler_final, NULL);  // Longer timeout
+                                30000, &conn_params, gap_event_handler_final, NULL);
         if (rc != 0) {
-            ESP_LOGE(TAG, "Failed to connect to best ELM327 device: %d", rc);
+            ESP_LOGE(TAG, "Failed to connect to selected device: %d", rc);
+            ble_debug_error("Final connection failed");
             current_state = BLE_STATE_IDLE;
+            
+            // Restart scanning after failure
+            vTaskDelay(pdMS_TO_TICKS(5000));
+            restart_scan_sequence();
         }
     } else {
-        ESP_LOGW(TAG, "No ELM327 devices found, restarting scan in 5 seconds...");
+        ESP_LOGW(TAG, "No suitable devices found");
+        ble_debug_error("No devices found");
         
-        // Wait a bit before restarting scan
+        // Restart scanning
         vTaskDelay(pdMS_TO_TICKS(5000));
-        
-        discovered_count = 0;
-        current_test_device = 0;
-        current_state = BLE_STATE_SCANNING;
-        ble_gap_disc(BLE_OWN_ADDR_PUBLIC, SCAN_DURATION_MS, &scan_params,
-                     gap_event_handler, NULL);
+        restart_scan_sequence();
     }
 }
 
-// GAP event handler (for scanning and testing)
+// Restart scanning sequence
+void restart_scan_sequence(void) {
+    ESP_LOGI(TAG, "Restarting scan sequence...");
+    
+    discovered_count = 0;
+    current_test_device = 0;
+    current_state = BLE_STATE_SCANNING;
+    
+    ble_debug_error("Restarting scan...");
+    
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    
+    ble_gap_disc(BLE_OWN_ADDR_PUBLIC, SCAN_DURATION_MS, &scan_params,
+                 gap_event_handler, NULL);
+}
+
+// Enhanced GAP event handler with aggressive device discovery
 int gap_event_handler(struct ble_gap_event *event, void *arg) {
     switch (event->type) {
     case BLE_GAP_EVENT_DISC:
@@ -478,12 +717,10 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
                 device->is_elm327 = false;
                 device->conn_handle = BLE_HS_CONN_HANDLE_NONE;
                 
-                // Initialize legacy interface
+                // Initialize all handles
                 device->write_char_handle = 0;
                 device->notify_char_handle = 0;
                 device->read_char_handle = 0;
-                
-                // Initialize new robust discovery fields
                 device->primary_write_handle = 0;
                 device->primary_notify_handle = 0;
                 device->primary_read_handle = 0;
@@ -494,53 +731,50 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
                 device->main_service_start = 0;
                 device->main_service_end = 0;
                 
+                // Extract device name
+                extract_device_name(event->disc.data, event->disc.length_data, 
+                                   device->device_name, sizeof(device->device_name));
+                
                 discovered_count++;
                 
-                ESP_LOGI(TAG, "Device found [%d]: %02x:%02x:%02x:%02x:%02x:%02x, RSSI: %d, Type: %d",
-                         discovered_count,
+                ESP_LOGI(TAG, "=== DEVICE DISCOVERED [%d] ===", discovered_count);
+                ESP_LOGI(TAG, "Address: %02x:%02x:%02x:%02x:%02x:%02x",
                          event->disc.addr.val[5], event->disc.addr.val[4],
                          event->disc.addr.val[3], event->disc.addr.val[2],
-                         event->disc.addr.val[1], event->disc.addr.val[0],
-                         event->disc.rssi, event->disc.addr.type);
+                         event->disc.addr.val[1], event->disc.addr.val[0]);
+                ESP_LOGI(TAG, "RSSI: %d dBm", event->disc.rssi);
+                ESP_LOGI(TAG, "Name: %s", device->device_name[0] ? device->device_name : "Unknown");
                 
-                // Print device name if available
-                if (event->disc.length_data > 0) {
-                    const uint8_t *data = event->disc.data;
-                    uint8_t len = event->disc.length_data;
-                    
-                    for (int i = 0; i < len; ) {
-                        uint8_t field_len = data[i];
-                        uint8_t field_type = data[i + 1];
-                        
-                        if (field_type == BLE_HS_ADV_TYPE_COMP_NAME || 
-                            field_type == BLE_HS_ADV_TYPE_INCOMP_NAME) {
-                            char name[32] = {0};
-                            int name_len = field_len - 1;
-                            if (name_len > 31) name_len = 31;
-                            memcpy(name, &data[i + 2], name_len);
-                            ESP_LOGI(TAG, "  Name: %s", name);
-                            break;
-                        }
-                        i += field_len + 1;
-                    }
+                // Check if this looks like an ELM327 device
+                bool has_elm327_uuid = has_elm327_service_uuid(event->disc.data, event->disc.length_data);
+                bool potential_elm327 = is_potential_elm327_device(device->device_name, device->rssi);
+                
+                if (has_elm327_uuid) {
+                    ESP_LOGI(TAG, "*** HAS ELM327 SERVICE UUID - HIGH PRIORITY ***");
                 }
+                if (potential_elm327) {
+                    ESP_LOGI(TAG, "*** POTENTIAL ELM327 DEVICE ***");
+                }
+                
+                // Update debug display
+                ble_debug_device_found(device->device_name[0] ? device->device_name : "Unknown");
             }
         }
         break;
 
     case BLE_GAP_EVENT_DISC_COMPLETE:
         if (current_state == BLE_STATE_SCANNING) {
-            ESP_LOGI(TAG, "Scan complete, found %d devices. Starting GATT discovery...", discovered_count);
+            ESP_LOGI(TAG, "=== SCAN COMPLETE ===");
+            ESP_LOGI(TAG, "Total devices found: %d", discovered_count);
+            
             if (discovered_count > 0) {
                 current_test_device = 0;
+                ESP_LOGI(TAG, "Starting device testing sequence...");
                 test_next_device();
             } else {
                 ESP_LOGW(TAG, "No devices found, restarting scan...");
-                discovered_count = 0;
-                current_test_device = 0;
-                current_state = BLE_STATE_SCANNING;
-                ble_gap_disc(BLE_OWN_ADDR_PUBLIC, SCAN_DURATION_MS, &scan_params,
-                             gap_event_handler, NULL);
+                ble_debug_error("No devices found");
+                restart_scan_sequence();
             }
         }
         break;
@@ -550,11 +784,10 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
             ESP_LOGI(TAG, "Connected to device, conn_handle=%d", event->connect.conn_handle);
             current_conn_handle = event->connect.conn_handle;
             
-            // Get connection descriptor to find the peer address
+            // Update device with connection handle
             struct ble_gap_conn_desc desc;
             int rc = ble_gap_conn_find(event->connect.conn_handle, &desc);
             if (rc == 0) {
-                // Update device with connection handle by finding matching address
                 for (int i = 0; i < discovered_count; i++) {
                     if (memcmp(&discovered_devices[i].addr.val, desc.peer_id_addr.val, 6) == 0 &&
                         discovered_devices[i].addr.type == desc.peer_id_addr.type) {
@@ -570,8 +803,12 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
             }
         } else {
             ESP_LOGE(TAG, "Connection failed, status=%d", event->connect.status);
+            ble_debug_error("Connection failed");
+            
             if (current_state == BLE_STATE_CONNECTING) {
-                test_next_device(); // Try next device
+                // Try next device
+                vTaskDelay(pdMS_TO_TICKS(500));
+                test_next_device();
             }
         }
         break;
@@ -584,15 +821,13 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
         if (current_state == BLE_STATE_TESTING_ELM327 || current_state == BLE_STATE_DISCOVERING_SERVICES) {
             // Continue testing next device
             ESP_LOGI(TAG, "Continuing to test next device...");
+            vTaskDelay(pdMS_TO_TICKS(500));
             test_next_device();
         } else if (current_state == BLE_STATE_CONNECTED) {
             // Lost connection to ELM327, restart scanning
             ESP_LOGW(TAG, "Lost connection to ELM327, restarting scan...");
-            discovered_count = 0;
-            current_test_device = 0;
-            current_state = BLE_STATE_SCANNING;
-            ble_gap_disc(BLE_OWN_ADDR_PUBLIC, SCAN_DURATION_MS, &scan_params,
-                         gap_event_handler, NULL);
+            ble_debug_error("Connection lost");
+            restart_scan_sequence();
         }
         break;
 
@@ -601,18 +836,10 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
                  event->notify_rx.conn_handle, event->notify_rx.attr_handle,
                  OS_MBUF_PKTLEN(event->notify_rx.om));
         
-        // Forward to ELM327 module first
+        // Forward to ELM327 module
         elm327_handle_notification(event->notify_rx.conn_handle, 
                                   event->notify_rx.attr_handle,
                                   event->notify_rx.om);
-        
-        // Check if ELM327 module validated the device via auto-notification
-        for (int i = 0; i < discovered_count; i++) {
-            if (discovered_devices[i].conn_handle == event->notify_rx.conn_handle) {
-                // ELM327 module may have updated the device status, check logs for validation
-                break;
-            }
-        }
         break;
 
     default:
@@ -642,7 +869,15 @@ int gap_event_handler_final(struct ble_gap_event *event, void *arg) {
                         discovered_devices[i].conn_handle = event->connect.conn_handle;
                         ESP_LOGI(TAG, "Final connection to ELM327 device %d established", i);
                         
-                        // Now initialize the ELM327 device for actual use
+                        char mac_str[18];
+                        snprintf(mac_str, sizeof(mac_str), "%02x:%02x:%02x:%02x:%02x:%02x",
+                                discovered_devices[i].addr.val[5], discovered_devices[i].addr.val[4], 
+                                discovered_devices[i].addr.val[3], discovered_devices[i].addr.val[2],
+                                discovered_devices[i].addr.val[1], discovered_devices[i].addr.val[0]);
+                        
+                        ble_debug_elm327_connected(discovered_devices[i].device_name, mac_str);
+                        
+                        // Initialize the ELM327 device for actual use
                         elm327_connect_final(&discovered_devices[i]);
                         break;
                     }
@@ -650,12 +885,9 @@ int gap_event_handler_final(struct ble_gap_event *event, void *arg) {
             }
         } else {
             ESP_LOGE(TAG, "Final connection failed, status=%d", event->connect.status);
+            ble_debug_error("Final connection failed");
             // Restart the whole process
-            discovered_count = 0;
-            current_test_device = 0;
-            current_state = BLE_STATE_SCANNING;
-            ble_gap_disc(BLE_OWN_ADDR_PUBLIC, SCAN_DURATION_MS, &scan_params,
-                         gap_event_handler, NULL);
+            restart_scan_sequence();
         }
         break;
 
@@ -664,13 +896,11 @@ int gap_event_handler_final(struct ble_gap_event *event, void *arg) {
         current_conn_handle = BLE_HS_CONN_HANDLE_NONE;
         current_state = BLE_STATE_SCANNING;
         
-        // Reset and restart scanning
-        discovered_count = 0;
-        current_test_device = 0;
-        elm327_disconnect();
+        ble_debug_error("ELM327 disconnected");
         
-        ble_gap_disc(BLE_OWN_ADDR_PUBLIC, SCAN_DURATION_MS, &scan_params,
-                     gap_event_handler, NULL);
+        // Reset and restart scanning
+        elm327_disconnect();
+        restart_scan_sequence();
         break;
 
     case BLE_GAP_EVENT_NOTIFY_RX:
@@ -688,7 +918,7 @@ int gap_event_handler_final(struct ble_gap_event *event, void *arg) {
 
 // BLE stack synchronization callback
 void on_ble_sync(void) {
-    ESP_LOGI(TAG, "BLE stack synchronized, starting scan...");
+    ESP_LOGI(TAG, "BLE stack synchronized, starting aggressive scan...");
     current_state = BLE_STATE_SCANNING;
     discovered_count = 0;
     current_test_device = 0;
@@ -697,10 +927,11 @@ void on_ble_sync(void) {
                           gap_event_handler, NULL);
     if (rc != 0) {
         ESP_LOGE(TAG, "Failed to start scanning, error: %d", rc);
+        ble_debug_error("Scan start failed");
         return;
     }
     
-    ESP_LOGI(TAG, "BLE scanning started for %d ms", SCAN_DURATION_MS);
+    ESP_LOGI(TAG, "BLE aggressive scanning started for %d ms", SCAN_DURATION_MS);
 }
 
 // BLE stack reset callback
@@ -708,6 +939,7 @@ void on_ble_reset(int reason) {
     ESP_LOGE(TAG, "BLE reset, reason: %d", reason);
     current_state = BLE_STATE_IDLE;
     current_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    ble_debug_error("BLE stack reset");
 }
 
 // NimBLE host task
@@ -757,7 +989,8 @@ esp_err_t ble_init(void) {
         return ESP_FAIL;
     }
     
-    // Start BLE host task
+    // Start BLE host task with increased stack size
+    ESP_LOGI(TAG, "Starting NimBLE host task with increased stack size");
     nimble_port_freertos_init(nimble_host_task);
     
     return ESP_OK;
@@ -817,7 +1050,9 @@ void ble_set_elm327_validated(uint16_t conn_handle, bool is_elm327) {
     for (int i = 0; i < discovered_count; i++) {
         if (discovered_devices[i].conn_handle == conn_handle) {
             discovered_devices[i].is_elm327 = is_elm327;
-            ESP_LOGI(TAG, "Device %d marked as ELM327: %s", i, is_elm327 ? "YES" : "NO");
+            ESP_LOGI(TAG, "Device %d (%s) marked as ELM327: %s", i, 
+                     discovered_devices[i].device_name[0] ? discovered_devices[i].device_name : "Unknown",
+                     is_elm327 ? "YES" : "NO");
             break;
         }
     }

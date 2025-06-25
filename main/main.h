@@ -11,7 +11,6 @@
 #define I2C_HOST   0
 //#define USE_GC9A01 1
 
-
 #define LCD_BK_LIGHT_ON_LEVEL  1
 #define LCD_BK_LIGHT_OFF_LEVEL !LCD_BK_LIGHT_ON_LEVEL
 
@@ -89,21 +88,48 @@
 #define MAX_HTTP_RECV_BUFFER 512
 #define MAX_HTTP_OUTPUT_BUFFER 2048
 
-
 #ifdef __cplusplus
 extern "C" {
 #endif
+
 extern int screen_off_time;
+
+// Display functions
 bool lcd_notify_flush_ready(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_io_event_data_t *edata, void *user_ctx);
 void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map);
 void lvgl_port_update_callback(lv_display_t *disp);
 void touch_lcd_cb(lv_indev_t * indev, lv_indev_data_t * data);
 void increase_lvgl_tick(void *arg);
 lv_display_t* init_display();
-
-void app_main(void);
 void screen_off(void *arg);
+
+// Main functions
+void app_main(void);
 void obd2_response_cb(const char *pid, const char *value);
+
+// WiFi functions
+esp_err_t app_wifi_init(void);
+esp_err_t app_wifi_deinit(void);
+
+// BLE Debug functions (called from BLE module)
+void ble_debug_device_found(const char* name);
+void ble_debug_testing_device(int device_num, int total, const char* mac);
+void ble_debug_connecting(const char* details);
+void ble_debug_elm327_connected(const char* name, const char* mac);
+void ble_debug_error(const char* error);
+void start_ble_debug_display(void);
+void toggle_debug_view(void);
+
+// Connection status types
+typedef enum {
+    STATUS_SCANNING,
+    STATUS_CONNECTING, 
+    STATUS_TESTING,
+    STATUS_CONNECTED,
+    STATUS_ERROR
+} connection_status_t;
+
+void update_simple_status_display(connection_status_t status, const char* details);
 
 #ifdef __cplusplus
 } /*extern "C"*/

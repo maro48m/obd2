@@ -39,6 +39,152 @@ static bool wifi_initialized = false;
 esp_lcd_touch_handle_t tp = NULL;
 int screen_off_time = SCREEN_OFF_TIMEOUT;
 
+// Debug state tracking for LCD display
+typedef struct {
+    int devices_found;
+    int devices_tested;
+    int connection_attempts;
+    bool elm327_found;
+    char last_error[64];
+    char current_status[64];
+    char device_name[32];
+    char device_mac[18];
+    bool show_debug;
+} debug_info_t;
+
+static debug_info_t debug_info = {0};
+
+static connection_status_t current_connection_status = STATUS_SCANNING;
+
+// Update LCD with BLE debugging info
+void update_debug_display(void) {
+    if (!debug_info.show_debug) return;
+    
+    char debug_text[200];
+    
+    if (debug_info.elm327_found) {
+        snprintf(debug_text, sizeof(debug_text), 
+                "ELM327 CONNECTED!\nDevice: %s\nMAC: %s\nReady for OBD2", 
+                debug_info.device_name[0] ? debug_info.device_name : "Unknown", 
+                debug_info.device_mac);
+    } else {
+        snprintf(debug_text, sizeof(debug_text), 
+                "BLE Status:\nFound: %d devices\nTested: %d devices\nAttempts: %d\nStatus: %s", 
+                debug_info.devices_found, debug_info.devices_tested, 
+                debug_info.connection_attempts, debug_info.current_status);
+    }
+    
+    lvgl_ui_update_pid("BLE Debug", debug_text);
+}
+
+void update_simple_status_display(connection_status_t status, const char* details) {
+    current_connection_status = status;
+    
+    char status_text[150];
+    switch (status) {
+        case STATUS_SCANNING:
+            snprintf(status_text, sizeof(status_text), "🔍 Scanning for ELM327...\n%s", details ? details : "Please wait...");
+            break;
+        case STATUS_CONNECTING:
+            snprintf(status_text, sizeof(status_text), "🔗 Connecting to device...\n%s", details ? details : "Establishing connection...");
+            break;
+        case STATUS_TESTING:
+            snprintf(status_text, sizeof(status_text), "🧪 Testing device...\n%s", details ? details : "Checking compatibility...");
+            break;
+        case STATUS_CONNECTED:
+            snprintf(status_text, sizeof(status_text), "✅ ELM327 Connected!\n%s", details ? details : "Ready for OBD2 data");
+            debug_info.show_debug = false; // Switch to normal display
+            break;
+        case STATUS_ERROR:
+            snprintf(status_text, sizeof(status_text), "❌ Connection Error\n%s", details ? details : "Will retry...");
+            break;
+    }
+    
+    lvgl_ui_update_pid("Connection Status", status_text);
+}
+
+// Called from BLE module
+void ble_debug_device_found(const char* name) {
+    debug_info.devices_found++;
+    snprintf(debug_info.current_status, sizeof(debug_info.current_status), 
+             "Found: %s", name ? name : "Unknown");
+    
+    char details[64];
+    snprintf(details, sizeof(details), "Found %d devices", debug_info.devices_found);
+    update_simple_status_display(STATUS_SCANNING, details);
+    update_debug_display();
+}
+
+void ble_debug_testing_device(int device_num, int total, const char* mac) {
+    debug_info.devices_tested = device_num;
+    debug_info.connection_attempts++;
+    snprintf(debug_info.current_status, sizeof(debug_info.current_status), 
+             "Testing %d/%d", device_num, total);
+    if (mac) {
+        strncpy(debug_info.device_mac, mac, sizeof(debug_info.device_mac) - 1);
+        debug_info.device_mac[sizeof(debug_info.device_mac) - 1] = '\0';
+    }
+    
+    char details[64];
+    snprintf(details, sizeof(details), "Testing device %d of %d", device_num, total);
+    update_simple_status_display(STATUS_TESTING, details);
+    update_debug_display();
+}
+
+void ble_debug_connecting(const char* details) {
+    snprintf(debug_info.current_status, sizeof(debug_info.current_status), 
+             "Connecting...");
+    update_simple_status_display(STATUS_CONNECTING, details);
+    update_debug_display();
+}
+
+void ble_debug_elm327_connected(const char* name, const char* mac) {
+    debug_info.elm327_found = true;
+    if (name) {
+        strncpy(debug_info.device_name, name, sizeof(debug_info.device_name) - 1);
+        debug_info.device_name[sizeof(debug_info.device_name) - 1] = '\0';
+    }
+    if (mac) {
+        strncpy(debug_info.device_mac, mac, sizeof(debug_info.device_mac) - 1);
+        debug_info.device_mac[sizeof(debug_info.device_mac) - 1] = '\0';
+    }
+    snprintf(debug_info.current_status, sizeof(debug_info.current_status), "Connected!");
+    
+    char details[64];
+    snprintf(details, sizeof(details), "Device: %s", name ? name : "ELM327");
+    update_simple_status_display(STATUS_CONNECTED, details);
+    update_debug_display();
+}
+
+void ble_debug_error(const char* error) {
+    strncpy(debug_info.last_error, error, sizeof(debug_info.last_error) - 1);
+    debug_info.last_error[sizeof(debug_info.last_error) - 1] = '\0';
+    snprintf(debug_info.current_status, sizeof(debug_info.current_status), "Error: %s", error);
+    update_simple_status_display(STATUS_ERROR, error);
+    update_debug_display();
+}
+
+void start_ble_debug_display(void) {
+    memset(&debug_info, 0, sizeof(debug_info));
+    debug_info.show_debug = true;
+    snprintf(debug_info.current_status, sizeof(debug_info.current_status), "Starting scan...");
+    update_simple_status_display(STATUS_SCANNING, "Initializing BLE...");
+    update_debug_display();
+}
+
+// Toggle between debug and normal view with touch
+void toggle_debug_view(void) {
+    debug_info.show_debug = !debug_info.show_debug;
+    if (debug_info.show_debug) {
+        update_debug_display();
+    } else {
+        // Return to normal status view
+        const char* details = debug_info.elm327_found ? "Ready" : "Searching...";
+        connection_status_t status = debug_info.elm327_found ? STATUS_CONNECTED : STATUS_SCANNING;
+        update_simple_status_display(status, details);
+    }
+}
+
 bool lcd_notify_flush_ready(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_io_event_data_t *event_data, void *user_data) {
     lv_display_t *disp = (lv_display_t *)user_data;
     lv_display_flush_ready(disp);
@@ -99,6 +245,15 @@ void touch_lcd_cb(lv_indev_t *indev, lv_indev_data_t *data) {
         data->point.y = y[0];
         ESP_LOGI(TAG, "Touch at: %d, %d", x[0], y[0]);
         data->state = LV_INDEV_STATE_PRESSED;
+        
+        // Toggle debug view on touch (useful for debugging)
+        static uint32_t last_touch = 0;
+        uint32_t now = esp_timer_get_time() / 1000;
+        if (now - last_touch > 1000) { // Debounce 1 second
+            toggle_debug_view();
+            last_touch = now;
+        }
+        
         if (screen_off_time == -9999) {
             screen_off_time = SCREEN_OFF_TIMEOUT;
             gpio_set_level(PIN_NUM_BK_LIGHT, LCD_BK_LIGHT_ON_LEVEL);
@@ -267,13 +422,7 @@ void obd2_task(void *arg) {
     // Get PID count from OBD2 module
     size_t total_pids = obd2_get_pid_count();
     
-    ESP_LOGI(TAG, "OBD2 task started - %zu PIDs available, waiting for ELM327 connection", total_pids);
-    
-    // Log all available PIDs
-    for (size_t i = 0; i < total_pids; i++) {
-        ESP_LOGI(TAG, "PID %zu: %s (%s)", i, 
-                 obd2_get_pid_name(i), obd2_get_pid_request(i));
-    }
+    ESP_LOGI(TAG, "OBD2 task started - %zu PIDs available", total_pids);
     
     while (true) {
         if (!elm327_is_connected()) {
@@ -281,7 +430,11 @@ void obd2_task(void *arg) {
             
             if (connection_check_count % 10 == 1) {  // Every 20 seconds
                 ESP_LOGW(TAG, "ELM327 not connected, waiting... (%d checks)", connection_check_count);
-                lvgl_ui_update_pid("Status", "Waiting for ELM327...");
+                
+                // Update display only if not showing debug info
+                if (!debug_info.show_debug && current_connection_status != STATUS_CONNECTED) {
+                    update_simple_status_display(STATUS_SCANNING, "Waiting for ELM327...");
+                }
             }
             
             vTaskDelay(pdMS_TO_TICKS(2000));
@@ -291,8 +444,10 @@ void obd2_task(void *arg) {
         // Reset connection check counter when connected
         if (connection_check_count > 0) {
             ESP_LOGI(TAG, "ELM327 connected! Starting PID requests");
-            lvgl_ui_update_pid("Status", "ELM327 Connected");
             connection_check_count = 0;
+            
+            // Update to connected status
+            ble_debug_elm327_connected("ELM327", "Active");
             
             // Wait a bit more to ensure ELM327 is fully initialized
             vTaskDelay(pdMS_TO_TICKS(2000));
@@ -311,30 +466,22 @@ void obd2_task(void *arg) {
         ESP_LOGI(TAG, "Sending PID request #%d: %s (%s)", 
                  successful_requests + failed_requests + 1, current_pid_request, current_pid_name);
         
-        // Send PID request using the new function
+        // Send PID request
         esp_err_t ret = obd2_send_pid_by_index(pid_index);
         if (ret != ESP_OK) {
             failed_requests++;
             ESP_LOGE(TAG, "Failed to send PID %s: %s (failures: %d)", 
                      current_pid_request, esp_err_to_name(ret), failed_requests);
-            
-            char status_msg[64];
-            snprintf(status_msg, sizeof(status_msg), "PID Error (%d/%d)", 
-                     successful_requests, failed_requests);
-            lvgl_ui_update_pid("Status", status_msg);
         } else {
             ESP_LOGI(TAG, "Successfully sent PID request: %s (%s)", current_pid_request, current_pid_name);
-            
-            char status_msg[64];
-            snprintf(status_msg, sizeof(status_msg), "Requesting %s...", current_pid_name);
-            lvgl_ui_update_pid("Status", status_msg);
+            successful_requests++;
         }
         
         // Move to next PID (cycle through all available PIDs)
-        pid_index = (pid_index + 1) % total_pids;
+        //pid_index = (pid_index + 1) % total_pids;
         
-        // Wait before next request - longer delay to ensure response is processed
-        vTaskDelay(pdMS_TO_TICKS(3000));  // Increased from 1500ms to 3000ms
+        // Wait before next request
+        vTaskDelay(pdMS_TO_TICKS(3000));
     }
 }
 
@@ -358,18 +505,7 @@ void app_main(void) {
     ESP_LOGI(TAG, "=== ESP32 OBD2 Scanner Starting ===");
     ESP_LOGI(TAG, "Free heap: %ld bytes", esp_get_free_heap_size());
 
-    // Initialize ELM327 module
-    ESP_LOGI(TAG, "Initializing ELM327 module...");
-    ESP_ERROR_CHECK(elm327_init());
-    
-    // Initialize OBD2 with response callback
-    ESP_LOGI(TAG, "Initializing OBD2 module...");
-    ESP_ERROR_CHECK(obd2_init(obd2_response_cb));
-
-    // Initialize BLE (this will start scanning automatically)
-    ESP_LOGI(TAG, "Initializing BLE module...");
-    ESP_ERROR_CHECK(ble_init());
-
+    // Initialize display first for visual feedback
     ESP_LOGI(TAG, "Initializing display...");
     lv_display_t *disp = init_display();
     if (!disp) {
@@ -388,7 +524,9 @@ void app_main(void) {
 
     ESP_LOGI(TAG, "Initializing UI");
     init_screen();
-    lvgl_ui_update_pid("Status", "Scanning for ELM327...");
+    
+    // Initialize LCD debugging EARLY for visual feedback
+    start_ble_debug_display();
 
     esp_timer_create_args_t screen_timer_args = {
         .callback = screen_off_timer,
@@ -397,6 +535,19 @@ void app_main(void) {
     esp_timer_handle_t screen_timer;
     ESP_ERROR_CHECK(esp_timer_create(&screen_timer_args, &screen_timer));
     ESP_ERROR_CHECK(esp_timer_start_periodic(screen_timer, 1000000));
+
+    // Initialize ELM327 module
+    ESP_LOGI(TAG, "Initializing ELM327 module...");
+    ESP_ERROR_CHECK(elm327_init());
+    
+    // Initialize OBD2 with response callback
+    ESP_LOGI(TAG, "Initializing OBD2 module...");
+    ESP_ERROR_CHECK(obd2_init(obd2_response_cb));
+
+    // Initialize BLE (this will start scanning automatically)
+    ESP_LOGI(TAG, "Initializing BLE module...");
+    update_simple_status_display(STATUS_SCANNING, "Starting BLE...");
+    ESP_ERROR_CHECK(ble_init());
 
     ESP_LOGI(TAG, "Creating OBD2 task...");
     xTaskCreate(obd2_task, "obd2_task", 4096, NULL, 4, NULL);
@@ -475,14 +626,7 @@ void obd2_response_cb(const char *pid_name, const char *value) {
     
     ESP_LOGI(TAG, "OBD2 Response #%d - PID: %s, Value: %s", response_count, pid_name, value);
     
-    // Update UI with the response
+    // Update UI with the response - this will override debug display when data flows
+    debug_info.show_debug = false; // Switch to normal OBD2 display
     lvgl_ui_update_pid(pid_name, value);
-    
-    // Also update status to show successful communication
-    char status_msg[64];
-    snprintf(status_msg, sizeof(status_msg), "Active (%d responses)", response_count);
-    
-    // Use a delay to show the status briefly
-    vTaskDelay(pdMS_TO_TICKS(100));
-    lvgl_ui_update_pid("Status", status_msg);
 }

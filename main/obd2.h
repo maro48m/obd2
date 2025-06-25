@@ -20,4 +20,7 @@ esp_err_t obd2_send_pid_by_index(size_t index);
 esp_err_t obd2_send_pid(const char *pid);
 void obd2_parse_response(const uint8_t *data, uint16_t len);
 
+// ELM327 command tracking for state-aware parsing
+void obd2_track_elm327_command(const char *command);
+
 #endif // OBD2_H
