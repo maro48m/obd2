@@ -254,7 +254,7 @@ void touch_lcd_cb(lv_indev_t *indev, lv_indev_data_t *data) {
             last_touch = now;
         }
         
-        if (screen_off_time == -9999) {
+        if (screen_off_time <= -9999) {
             screen_off_time = SCREEN_OFF_TIMEOUT;
             gpio_set_level(PIN_NUM_BK_LIGHT, LCD_BK_LIGHT_ON_LEVEL);
         } else {
@@ -487,7 +487,7 @@ void obd2_task(void *arg) {
 
 void screen_off_timer(void *arg) {
     screen_off_time--;
-    if (screen_off_time <= 0 && screen_off_time != -9999) {
+    if (screen_off_time <= 0 && screen_off_time > -9999) {
         ESP_LOGI(TAG, "Screen off");
         gpio_set_level(PIN_NUM_BK_LIGHT, LCD_BK_LIGHT_OFF_LEVEL);
         screen_off_time = -9999;

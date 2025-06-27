@@ -8,17 +8,15 @@
 #include "ble.h"
 #include "obd2.h"
 #include "elm327.h"
+#include <ctype.h>
 
 #define TAG "ELM327"
 #define ATI_CMD "ATI\r"
 #define ATZ_CMD "ATZ\r"
-#define RESPONSE_TIMEOUT_MS 3000
-#define MAX_ATI_RETRIES 2
+#define TEST_CMD_SIMPLE "AT\r"  // Simple AT command for testing
+#define RESPONSE_TIMEOUT_MS 5000  // Increased timeout for real devices
+#define MAX_ATI_RETRIES 3  // Try AT, ATI, and ATZ
 #define RESPONSE_BUFFER_SIZE 256
-
-// External debug functions
-extern void ble_debug_elm327_connected(const char* name, const char* mac);
-extern void ble_debug_error(const char* error);
 
 typedef struct {
     uint16_t conn_handle;
@@ -32,6 +30,35 @@ typedef struct {
     TaskHandle_t timeout_task;
     bool initialized;  // Track if ELM327 is properly initialized
 } elm327_device_t;
+
+// FIXED: Match the EXACT struct from ble.c
+typedef struct {
+    ble_addr_t addr;
+    int8_t rssi;
+    bool is_elm327;
+    uint16_t conn_handle;
+    uint16_t service_handle;
+    
+    // Legacy interface for compatibility
+    uint16_t write_char_handle;
+    uint16_t notify_char_handle;
+    uint16_t read_char_handle;
+    
+    // Primary characteristics (from main service)
+    uint16_t primary_write_handle;
+    uint16_t primary_notify_handle;
+    uint16_t primary_read_handle;
+    
+    // Fallback characteristics (from any service)
+    uint16_t fallback_write_handle;
+    uint16_t fallback_notify_handle;
+    uint16_t fallback_read_handle;
+    
+    // Service context tracking
+    bool main_service_found;
+    uint16_t main_service_start;
+    uint16_t main_service_end;
+} discovered_device_t;
 
 static elm327_device_t current_device;
 static elm327_device_t connected_device;
@@ -53,12 +80,38 @@ static void cleanup_timeout_task(void) {
 }
 
 static void timeout_task(void *param) {
-    // Wait for timeout period
-    vTaskDelay(pdMS_TO_TICKS(RESPONSE_TIMEOUT_MS));
+    int read_attempts = 0;
+    const int max_read_attempts = 3;
     
-    // Check if we're still waiting for response
+    // Try reading multiple times during the timeout period
+    while (current_device.waiting_for_response && read_attempts < max_read_attempts) {
+        // Wait between read attempts
+        vTaskDelay(pdMS_TO_TICKS(RESPONSE_TIMEOUT_MS / max_read_attempts));
+        
+        if (!current_device.waiting_for_response) break;
+        
+        // Try reading from read characteristic
+        if (current_device.read_char_handle != 0) {
+            read_attempts++;
+            ESP_LOGI(TAG, "Timeout task: attempting read %d/%d from read characteristic", 
+                     read_attempts, max_read_attempts);
+            
+            esp_err_t ret = ble_read_characteristic(current_device.conn_handle, 
+                                                  current_device.read_char_handle);
+            if (ret != ESP_OK) {
+                ESP_LOGW(TAG, "Timeout task: read attempt %d failed: %s", 
+                         read_attempts, esp_err_to_name(ret));
+            }
+        } else {
+            // No read characteristic, just wait for full timeout
+            vTaskDelay(pdMS_TO_TICKS(RESPONSE_TIMEOUT_MS));
+            break;
+        }
+    }
+    
+    // Check if we're still waiting for response after all attempts
     if (current_device.waiting_for_response) {
-        ESP_LOGW(TAG, "Response timeout - device not responding");
+        ESP_LOGW(TAG, "Response timeout - device not responding after %d read attempts", read_attempts);
         current_device.waiting_for_response = false;
         
         // Try next retry or fail
@@ -71,7 +124,7 @@ static void timeout_task(void *param) {
             current_device.timeout_task = NULL;
             
             // Wait before retry and send command from this task context
-            vTaskDelay(pdMS_TO_TICKS(500));
+            vTaskDelay(pdMS_TO_TICKS(1000));  // Longer delay for real device
             send_test_command();
         } else {
             ESP_LOGW(TAG, "Max retries reached - marking device as not ELM327");
@@ -98,20 +151,23 @@ static void send_test_command(void) {
     memset(response_buffer, 0, sizeof(response_buffer));
     response_length = 0;
     
-    // First try ATZ (reset), then ATI if that fails
-    const char *cmd = (current_device.retry_count == 0) ? ATZ_CMD : ATI_CMD;
+    // ALWAYS use ATI for connectivity testing - it's designed for this purpose
+    const char *cmd = ATI_CMD;
     int cmd_len = strlen(cmd);
+    
+    ESP_LOGI(TAG, "Sending ATI connectivity test (attempt %d/%d)", 
+             current_device.retry_count + 1, MAX_ATI_RETRIES + 1);
     
     esp_err_t ret = ble_write_characteristic(current_device.conn_handle, 
                                            current_device.write_char_handle,
                                            (const uint8_t *)cmd, cmd_len);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to send test command: %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG, "Failed to send ATI command: %s", esp_err_to_name(ret));
         ble_set_elm327_validated(current_device.conn_handle, false);
         return;
     }
     
-    ESP_LOGI(TAG, "Sent test command: %s", cmd);
+    ESP_LOGI(TAG, "Sent ATI command for connectivity test");
     current_device.waiting_for_response = true;
     
     // CRITICAL: If no notify characteristic, try reading response from read characteristic
@@ -167,25 +223,22 @@ static void setup_notifications(void) {
 }
 
 void elm327_test_device(uint16_t conn_handle, void *device_info) {
-    // Cast device_info to get characteristics
-    typedef struct {
-        ble_addr_t addr;
-        int8_t rssi;
-        bool is_elm327;
-        uint16_t conn_handle;
-        uint16_t service_handle;
-        char device_name[32];
-        uint16_t write_char_handle;
-        uint16_t notify_char_handle;
-        uint16_t read_char_handle;
-    } discovered_device_t;
-    
+    // FIXED: Cast to the correct struct that matches ble.c
     discovered_device_t *device = (discovered_device_t *)device_info;
     
-    ESP_LOGI(TAG, "Testing device '%s' for ELM327 compatibility", 
-             device->device_name[0] ? device->device_name : "Unknown");
+    ESP_LOGI(TAG, "Testing device for ELM327 compatibility");
     ESP_LOGI(TAG, "Device characteristics: write=%d, notify=%d, read=%d",
              device->write_char_handle, device->notify_char_handle, device->read_char_handle);
+    
+    // VALIDATION: Check if handles are valid
+    if (device->write_char_handle == 0) {
+        ESP_LOGE(TAG, "CRITICAL: BLE module passed invalid write handle!");
+        ESP_LOGE(TAG, "Expected handles from BLE logs: write=19, notify=16, read=21");
+        ESP_LOGE(TAG, "Received handles: write=%d, notify=%d, read=%d", 
+                 device->write_char_handle, device->notify_char_handle, device->read_char_handle);
+        ble_set_elm327_validated(conn_handle, false);
+        return;
+    }
     
     // Clean up any previous timeout task
     cleanup_timeout_task();
@@ -201,6 +254,11 @@ void elm327_test_device(uint16_t conn_handle, void *device_info) {
     current_device.waiting_for_response = false;
     current_device.timeout_task = NULL;
     current_device.initialized = false;
+    
+    ESP_LOGI(TAG, "Using handles: write=%d, notify=%d, read=%d", 
+             current_device.write_char_handle, 
+             current_device.notify_char_handle,
+             current_device.read_char_handle);
     
     // Setup notifications first
     setup_notifications();
@@ -227,6 +285,16 @@ void elm327_handle_notification(uint16_t conn_handle, uint16_t attr_handle,
     
     ESP_LOGI(TAG, "Received notification: '%s' (len=%d) on handle=%d", temp_buffer, len, attr_handle);
     
+    // Log hex dump for debugging real device responses
+    if (len > 0) {
+        char hex_str[256];
+        int hex_pos = 0;
+        for (int i = 0; i < len && hex_pos < sizeof(hex_str) - 3; i++) {
+            hex_pos += snprintf(hex_str + hex_pos, sizeof(hex_str) - hex_pos, "%02X ", temp_buffer[i]);
+        }
+        ESP_LOGI(TAG, "Notification hex: %s", hex_str);
+    }
+    
     // Handle based on current state
     if (is_elm327_connected && conn_handle == connected_device.conn_handle) {
         // Normal operation - forward to OBD2 parser
@@ -247,10 +315,15 @@ void elm327_handle_notification(uint16_t conn_handle, uint16_t attr_handle,
             response_buffer[response_length] = '\0';
         }
         
-        // Check if we have a complete response
+        // Check if we have a complete response (more robust detection)
         bool complete_response = (strchr(response_buffer, '>') != NULL) ||
                                (strstr(response_buffer, "ELM327") != NULL) ||
-                               (strstr(response_buffer, "OK") != NULL);
+                               (strstr(response_buffer, "ELM 327") != NULL) ||
+                               (strstr(response_buffer, "elm327") != NULL) ||
+                               (strstr(response_buffer, "OK") != NULL) ||
+                               (strstr(response_buffer, "NO DATA") != NULL) ||
+                               (strstr(response_buffer, "ERROR") != NULL) ||
+                               (strstr(response_buffer, "?") != NULL);
         
         if (complete_response && current_device.waiting_for_response) {
             ESP_LOGI(TAG, "Complete response received: '%s'", response_buffer);
@@ -284,6 +357,16 @@ int elm327_read_callback(uint16_t conn_handle, const struct ble_gatt_error *erro
     
     ESP_LOGI(TAG, "Read response: '%s' (len=%d)", temp_buffer, len);
     
+    // Log hex dump for debugging real device responses
+    if (len > 0) {
+        char hex_str[256];
+        int hex_pos = 0;
+        for (int i = 0; i < len && hex_pos < sizeof(hex_str) - 3; i++) {
+            hex_pos += snprintf(hex_str + hex_pos, sizeof(hex_str) - hex_pos, "%02X ", temp_buffer[i]);
+        }
+        ESP_LOGI(TAG, "Read response hex: %s", hex_str);
+    }
+    
     if (current_device.is_testing && conn_handle == current_device.conn_handle) {
         // Testing phase - process read response
         ESP_LOGI(TAG, "Processing read response during testing phase");
@@ -296,10 +379,15 @@ int elm327_read_callback(uint16_t conn_handle, const struct ble_gatt_error *erro
             response_buffer[response_length] = '\0';
         }
         
-        // Check if we have a complete response
+        // Check if we have a complete response (more robust detection)
         bool complete_response = (strchr(response_buffer, '>') != NULL) ||
                                (strstr(response_buffer, "ELM327") != NULL) ||
-                               (strstr(response_buffer, "OK") != NULL);
+                               (strstr(response_buffer, "ELM 327") != NULL) ||
+                               (strstr(response_buffer, "elm327") != NULL) ||
+                               (strstr(response_buffer, "OK") != NULL) ||
+                               (strstr(response_buffer, "NO DATA") != NULL) ||
+                               (strstr(response_buffer, "ERROR") != NULL) ||
+                               (strstr(response_buffer, "?") != NULL);
         
         if (complete_response && current_device.waiting_for_response) {
             ESP_LOGI(TAG, "Complete response received via read: '%s'", response_buffer);
@@ -357,15 +445,25 @@ bool elm327_validate_response(const uint8_t *data, uint16_t len) {
         end--;
     }
     
-    ESP_LOGI(TAG, "Validating response: '%s'", start);
+    ESP_LOGI(TAG, "Validating ATI response: '%s'", start);
     
-    // Check for ELM327 identification strings
-    bool is_elm327 = (strstr(start, "ELM327") != NULL) || 
-                     (strstr(start, "ELM 327") != NULL) ||
-                     (strstr(start, "elm327") != NULL);
+    // Check for ELM327 identification strings (case insensitive)
+    char upper_response[RESPONSE_BUFFER_SIZE];
+    for (int i = 0; start[i] && i < sizeof(upper_response) - 1; i++) {
+        upper_response[i] = toupper(start[i]);
+    }
+    upper_response[strlen(start)] = '\0';
     
-    if (is_elm327) {
-        ESP_LOGI(TAG, "ELM327 device validated successfully!");
+    bool is_elm327 = (strstr(upper_response, "ELM327") != NULL) || 
+                     (strstr(upper_response, "ELM 327") != NULL);
+    
+    // Also accept responses that look like version strings
+    bool looks_like_version = (strstr(upper_response, "V1.") != NULL) ||
+                             (strstr(upper_response, "V2.") != NULL) ||
+                             (strstr(upper_response, "VERSION") != NULL);
+    
+    if (is_elm327 || looks_like_version) {
+        ESP_LOGI(TAG, "✓ ELM327 device validated successfully with ATI response!");
         
         // Clean up timeout task
         cleanup_timeout_task();
@@ -388,7 +486,14 @@ bool elm327_validate_response(const uint8_t *data, uint16_t len) {
         
         return true;
     } else {
-        ESP_LOGW(TAG, "Response does not indicate ELM327 device: '%s'", start);
+        ESP_LOGW(TAG, "✗ Response does not indicate ELM327 device: '%s'", start);
+        
+        // Check for error responses
+        if (strstr(upper_response, "NO DATA") || strstr(upper_response, "ERROR") || 
+            strstr(upper_response, "UNABLE") || strstr(upper_response, "?")) {
+            ESP_LOGW(TAG, "Device returned error to ATI command - not ELM327 compatible");
+            return false;
+        }
         
         // If we haven't tried reading yet and have a read characteristic, try it
         if (current_device.read_char_handle != 0 && current_device.retry_count == 0) {
@@ -406,23 +511,10 @@ bool elm327_validate_response(const uint8_t *data, uint16_t len) {
 }
 
 void elm327_connect_final(void *device_info) {
-    // Cast device_info to get characteristics
-    typedef struct {
-        ble_addr_t addr;
-        int8_t rssi;
-        bool is_elm327;
-        uint16_t conn_handle;
-        uint16_t service_handle;
-        char device_name[32];
-        uint16_t write_char_handle;
-        uint16_t notify_char_handle;
-        uint16_t read_char_handle;
-    } discovered_device_t;
-    
+    // FIXED: Cast to the correct struct that matches ble.c  
     discovered_device_t *device = (discovered_device_t *)device_info;
     
-    ESP_LOGI(TAG, "Final connection to ELM327 device '%s' established", 
-             device->device_name[0] ? device->device_name : "Unknown");
+    ESP_LOGI(TAG, "Final connection to ELM327 device established");
     
     // Clean up any remaining timeout tasks
     cleanup_timeout_task();
@@ -438,7 +530,6 @@ void elm327_connect_final(void *device_info) {
     // Validate that we have the required handles
     if (write_handle == 0) {
         ESP_LOGE(TAG, "ERROR: No write characteristic discovered! Cannot communicate with ELM327");
-        ble_debug_error("No write handle");
         elm327_disconnect();
         return;
     }
@@ -485,22 +576,20 @@ void elm327_initialize_device(void) {
     ESP_LOGI(TAG, "Initializing ELM327 device with basic commands");
     
     // Send initialization commands with delays
+    // NOW we use ATZ for reset during initialization, not testing
     const char *init_commands[] = {
-        "ATZ\r",      // Reset - this will be tracked by OBD2 parser
-        "ATE0\r",     // Echo off - tracked
-        "ATL0\r",     // Line feeds off - tracked
-        "ATS0\r",     // Spaces off - tracked
-        "ATH1\r",     // Headers on - tracked (for better debugging)
-        "ATSP0\r"     // Auto protocol - tracked
+        "ATZ\r",      // Reset - now used for initialization only
+        "ATE0\r",     // Echo off - Important!
+        "ATL0\r",     // Line feeds off
+        "ATS0\r",     // Spaces off - Important! Responses will be like "410C1234" not "41 0C 12 34"
+        "ATH1\r",     // Headers on (optional, provides more info)
+        "ATSP0\r"     // Auto protocol
     };
     
     const int num_commands = sizeof(init_commands) / sizeof(init_commands[0]);
     
     for (int i = 0; i < num_commands; i++) {
         vTaskDelay(pdMS_TO_TICKS(800)); // Longer delay between commands
-        
-        // FIXED: Track the command before sending
-        obd2_track_elm327_command(init_commands[i]);
         
         esp_err_t ret = ble_write_characteristic(connected_device.conn_handle,
                                                connected_device.write_char_handle,
@@ -509,7 +598,6 @@ void elm327_initialize_device(void) {
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to send init command %d (%s): %s", 
                      i, init_commands[i], esp_err_to_name(ret));
-            ble_debug_error("Init command failed");
         } else {
             ESP_LOGI(TAG, "Sent init command %d: %s", i, init_commands[i]);
         }
@@ -524,10 +612,6 @@ void elm327_initialize_device(void) {
     // Mark as fully initialized
     connected_device.initialized = true;
     ESP_LOGI(TAG, "ELM327 initialization complete - device ready for PID requests");
-    ESP_LOGI(TAG, "Final ELM327 state after initialization:");
-    
-    // Update debug display
-    ble_debug_elm327_connected("ELM327", "Initialized");
 }
 
 esp_err_t elm327_init(void) {
@@ -557,11 +641,6 @@ esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
     if (connected_device.write_char_handle == 0) {
         ESP_LOGE(TAG, "No write characteristic available");
         return ESP_ERR_INVALID_STATE;
-    }
-    
-    // TRACK THE COMMAND for state-aware parsing (only AT commands)
-    if (strncmp(cmd, "AT", 2) == 0) {
-        obd2_track_elm327_command(cmd);
     }
     
     esp_err_t ret = ble_write_characteristic(connected_device.conn_handle,
