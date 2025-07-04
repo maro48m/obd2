@@ -1,21 +1,22 @@
-# ESP32 OBD2 Scanner - Optimized Configuration
-# Based on user's original config with improvements
+# ESP32 OBD2 Scanner - Stack Overflow Fix Configuration
 
 # =============================================================================
-# FREERTOS CONFIGURATION
+# FREERTOS CONFIGURATION - INCREASED STACK SIZES
 # =============================================================================
 CONFIG_FREERTOS_CHECK_STACKOVERFLOW_CANARY=y
 CONFIG_FREERTOS_HZ=1000
-CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=4096
 
-# Main task stack size (critical for BLE operations)
+# CRITICAL: Main task stack size (increased for BLE operations)
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 
 # System event task stack size  
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
 
+# Timer task stack size (increased)
+CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=6144
+
 # =============================================================================
-# BLUETOOTH CONFIGURATION  
+# BLUETOOTH CONFIGURATION - INCREASED STACK SIZES
 # =============================================================================
 CONFIG_BT_ENABLED=y
 CONFIG_BT_BLUEDROID_ENABLED=n
@@ -23,71 +24,39 @@ CONFIG_BT_NIMBLE_ENABLED=y
 
 # BLE Controller
 CONFIG_BT_CONTROLLER_ENABLED=y
-CONFIG_BT_LE_CONTROLLER_ENABLED=y
-CONFIG_BT_LE_COEX_ENABLED=y
+
+# NimBLE Stack Sizes (CRITICAL for stability)
+CONFIG_BT_NIMBLE_TASK_STACK_SIZE=8192
+CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=8192
 
 # NimBLE Configuration
 CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
-CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_DEFAULT=y
 CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=24
 CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=24
 
-# NimBLE Stack Sizes (critical for stability)
-CONFIG_BT_NIMBLE_TASK_STACK_SIZE=8192
-CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=5120
-CONFIG_BT_BTC_TASK_STACK_SIZE=4096
-
-# BLE Optimization (new additions)
-CONFIG_BT_NIMBLE_SCAN_FILTER_DUPLICATES=y
-CONFIG_BT_NIMBLE_SCAN_PASSIVE=n
+# BLE Optimization 
 CONFIG_BT_NIMBLE_GATT_MAX_PROCS=4
 
 # Logging level for BLE debugging  
-CONFIG_BT_NIMBLE_LOG_LEVEL=3
+CONFIG_BT_NIMBLE_LOG_LEVEL_DEBUG=y
 
 # =============================================================================
-# WIFI CONFIGURATION (if needed)
+# OTHER TASK STACK SIZES
 # =============================================================================
-CONFIG_ESP_WIFI_ENABLED=y
-CONFIG_ESP_WIFI_STA_ENABLED=y
-CONFIG_WIFI_AUTH_WPA2_PSK=y
+# LWIP task stack (if using network features)
+CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=4096
 
-# WiFi Memory optimizations
-CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=4
-CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=4
+# UART ISR stack (sometimes used by BLE)
+CONFIG_ESP_INT_WDT_TIMEOUT_MS=300
 
 # =============================================================================
 # MEMORY CONFIGURATION
 # =============================================================================
-CONFIG_SPIRAM=y
-CONFIG_SPIRAM_USE_CAPS_ALLOC=y
-
-# Additional memory optimizations
-CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
-CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
-
-# =============================================================================
-# LVGL DISPLAY CONFIGURATION
-# =============================================================================
-CONFIG_LVGL_ENABLED=y
-CONFIG_LV_COLOR_DEPTH_16=y
-CONFIG_LV_FONT_MONTSERRAT_14=y
-CONFIG_LV_FONT_MONTSERRAT_20=y
-
-# LVGL Memory optimization
-CONFIG_LV_MEM_SIZE=32768
-
-# =============================================================================
-# LOGGING CONFIGURATION
-# =============================================================================
-CONFIG_LOG_DEFAULT_LEVEL=3
-CONFIG_LOG_BUFFER_SIZE=2048
-
-# Component-specific log levels for debugging
-CONFIG_LOG_LEVEL_BLE=4
-CONFIG_LOG_LEVEL_ELM327=4
-CONFIG_LOG_LEVEL_OBD2=4
+# Additional memory optimizations if using PSRAM
+# CONFIG_SPIRAM=y
+# CONFIG_SPIRAM_USE_CAPS_ALLOC=y
 
 # =============================================================================
 # PERFORMANCE OPTIMIZATIONS
@@ -96,7 +65,6 @@ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ=240
 
 CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
-CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 
 # =============================================================================
 # COMPILER OPTIMIZATIONS
@@ -104,16 +72,18 @@ CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 # For development (better debugging)
 CONFIG_COMPILER_OPTIMIZATION_DEBUG=y
 
-# For production (uncomment these instead)
-# CONFIG_COMPILER_OPTIMIZATION_SIZE=y
-# CONFIG_COMPILER_OPTIMIZATION_PERF=y
+# =============================================================================
+# LOGGING CONFIGURATION
+# =============================================================================
+CONFIG_LOG_DEFAULT_LEVEL=3
+CONFIG_LOG_BUFFER_SIZE=2048
 
 # =============================================================================
-# ADDITIONAL STACK SIZES (if you encounter other stack issues)
+# LVGL DISPLAY CONFIGURATION
 # =============================================================================
-# LWIP task stack (if using network features)
-CONFIG_LWIP_TASK_STACK_SIZE=4096
+CONFIG_LV_COLOR_DEPTH_16=y
+CONFIG_LV_FONT_MONTSERRAT_14=y
+CONFIG_LV_FONT_MONTSERRAT_20=y
 
-# IRAM/DRAM optimizations
-CONFIG_ESP_WIFI_IRAM_OPT=y
-CONFIG_ESP_WIFI_RX_IRAM_OPT=y
+# LVGL Memory optimization
+CONFIG_LV_MEM_SIZE_KILOBYTES=64

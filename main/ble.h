@@ -6,6 +6,7 @@
 #include "host/ble_gatt.h"
 #include "host/ble_gap.h"
 
+
 // Forward declaration for mbuf
 struct os_mbuf;
 
@@ -43,12 +44,17 @@ void nimble_host_task(void *param);
 // ELM327 specific functions (called by elm327.c)
 void ble_set_elm327_validated(uint16_t conn_handle, bool is_elm327);
 
-// Aggressive detection functions
+// Smart device detection functions
 bool is_potential_elm327_device(const char* name, int8_t rssi);
 void extract_device_name(const uint8_t *data, uint8_t len, char *name, size_t name_size);
 bool has_elm327_service_uuid(const uint8_t *data, uint8_t len);
 
 // Discovery management
 void process_next_service_discovery(uint16_t conn_handle);
+
+void ble_extract_characteristics_for_elm327(uint16_t conn_handle, 
+                                           uint16_t* write_handles, int* write_count,
+                                           uint16_t* notify_handles, int* notify_count,
+                                           uint16_t* read_handles, int* read_count);
 
 #endif // BLE_H

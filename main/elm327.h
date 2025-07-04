@@ -34,6 +34,13 @@ void elm327_handle_notification(uint16_t conn_handle, uint16_t attr_handle,
 int elm327_read_callback(uint16_t conn_handle, const struct ble_gatt_error *error,
                         struct ble_gatt_attr *attr, void *arg);
 
+// ===== AUTO-RESPONSE HANDLING =====
+// New functions for handling ELM327 auto-responses when notifications are enabled
+
+void auto_response_timeout_task(void *param);
+void send_manual_ati_command(void);
+void manual_ati_timeout_task(void *param);
+
 // ===== PROTOCOL VALIDATION =====
 // Response validation and device initialization
 

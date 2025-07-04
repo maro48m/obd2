@@ -6,6 +6,7 @@
 #include "esp_http_client.h"
 #include "esp_lcd_panel_io.h"
 #include "driver/gpio.h"
+#include "lvgl.h"  // Add LVGL header include
 
 #define LCD_HOST  SPI2_HOST
 #define I2C_HOST   0
