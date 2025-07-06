@@ -6,7 +6,6 @@
 #include "host/ble_gatt.h"
 #include "host/ble_gap.h"
 
-
 // Forward declaration for mbuf
 struct os_mbuf;
 
@@ -52,9 +51,17 @@ bool has_elm327_service_uuid(const uint8_t *data, uint8_t len);
 // Discovery management
 void process_next_service_discovery(uint16_t conn_handle);
 
+// ENHANCED: Characteristic extraction functions
+// Legacy function for backward compatibility
 void ble_extract_characteristics_for_elm327(uint16_t conn_handle, 
                                            uint16_t* write_handles, int* write_count,
                                            uint16_t* notify_handles, int* notify_count,
                                            uint16_t* read_handles, int* read_count);
+
+// NEW: Enhanced function that finds ALL writable characteristics including write+notify combos
+void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle, 
+                                                        uint16_t* write_handles, int* write_count,
+                                                        uint16_t* notify_handles, int* notify_count,
+                                                        uint16_t* read_handles, int* read_count);
 
 #endif // BLE_H
