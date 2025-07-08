@@ -373,6 +373,31 @@ static void try_next_write_characteristic(void) {
     ESP_LOGI(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
     ble_set_elm327_validated(current_device.conn_handle, false);
 }
+static bool clean_elm327_response(char* response) {
+    if (!response) return false;
+    
+    int len = strlen(response);
+    ESP_LOGI(TAG, "🔧 Cleaning response: \"%s\" (length: %d)", response, len);
+    
+    // Remove trailing prompt '>' and any whitespace/control chars
+    while (len > 0) {
+        char c = response[len-1];
+        if (c == '>' || c == '\r' || c == '\n' || c == ' ' || c == '\t') {
+            response[len-1] = '\0';
+            len--;
+        } else {
+            break;
+        }
+    }
+    
+    ESP_LOGI(TAG, "  After cleaning: \"%s\" (length: %d)", response, len);
+    
+    // Return true if there's meaningful content left
+    bool has_content = (len > 0);
+    ESP_LOGI(TAG, "  Has content: %s", has_content ? "YES" : "NO");
+    
+    return has_content;
+}
 
 // NEW: Test characteristics with \r\n format
 static void try_next_write_characteristic_crlf(void) {
@@ -729,7 +754,7 @@ void elm327_handle_notification(uint16_t conn_handle, uint16_t attr_handle, stru
         response[copy_len] = '\0';
         
         // Filter out prompt-only responses
-        if (is_prompt_only_response(response)) {
+        if (!clean_elm327_response(response)) {
             ESP_LOGI(TAG, "  📝 Ignoring prompt-only response: \"%s\"", response);
             return;
         }
