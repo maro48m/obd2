@@ -71,246 +71,6 @@ static void log_debug_event(const char* event, const char* details) {
     ESP_LOGI(TAG, "   ELM327 found: %s", debug_info.elm327_found ? "YES" : "NO");
 }
 
-// Update LCD with BLE debugging info
-void update_debug_display(void) {
-    if (!debug_info.show_debug) return;
-    
-    char debug_text[300];
-    uint32_t current_time = esp_timer_get_time() / 1000;
-    uint32_t elapsed_time = current_time - debug_info.connection_start_time;
-    
-    if (debug_info.elm327_found) {
-        snprintf(debug_text, sizeof(debug_text), 
-                "🎉 ELM327 CONNECTED!\n"
-                "Device: %s\n"
-                "MAC: %s\n"
-                "Time: %lu.%03lu s\n"
-                "Ready for OBD2", 
-                debug_info.device_name[0] ? debug_info.device_name : "Unknown", 
-                debug_info.device_mac,
-                elapsed_time / 1000, elapsed_time % 1000);
-    } else {
-        snprintf(debug_text, sizeof(debug_text), 
-                "🔍 BLE DEBUG INFO\n"
-                "📱 Found: %d devices\n"
-                "🧪 Tested: %d devices\n"
-                "🔗 Attempts: %d\n"
-                "⏱️ Time: %lu.%03lu s\n"
-                "📊 Status: %s", 
-                debug_info.devices_found, 
-                debug_info.devices_tested, 
-                debug_info.connection_attempts,
-                elapsed_time / 1000, elapsed_time % 1000,
-                debug_info.current_status);
-    }
-    
-    //lvgl_ui_update_pid("BLE Debug", debug_text);
-    ESP_LOGD(TAG, "🖥️ Debug display updated: %s", debug_text);
-}
-
-void update_simple_status_display(connection_status_t status, const char* details) {
-    uint32_t current_time = esp_timer_get_time() / 1000;
-    
-    ESP_LOGI(TAG, "🖥️ STATUS UPDATE (BLE-safe)");
-    ESP_LOGI(TAG, "   Status: %d", status);
-    ESP_LOGI(TAG, "   Details: %s", details ? details : "none");
-    
-    current_connection_status = status;
-    debug_info.last_status_update = current_time;
-    
-    // Just log the update, don't call LVGL from BLE context
-    // The main loop will update the UI based on current_connection_status
-}
-
-void ble_debug_device_found(const char* name) {
-    debug_info.devices_found++;
-    
-    ESP_LOGI(TAG, "📱 BLE DEVICE FOUND (non-blocking)");
-    ESP_LOGI(TAG, "   Device name: %s", name ? name : "Unknown");
-    ESP_LOGI(TAG, "   Total devices found: %d", debug_info.devices_found);
-    
-    snprintf(debug_info.current_status, sizeof(debug_info.current_status), 
-             "Found: %s", name ? name : "Unknown");
-    
-    // Don't call UI updates directly - let main loop handle it
-}
-
-void ble_debug_testing_device(int device_num, int total, const char* mac) {
-    debug_info.devices_tested = device_num;
-    debug_info.connection_attempts++;
-    
-    ESP_LOGI(TAG, "🧪 BLE TESTING DEVICE (non-blocking)");
-    ESP_LOGI(TAG, "   Device: %d/%d", device_num, total);
-    ESP_LOGI(TAG, "   MAC: %s", mac ? mac : "unknown");
-    
-    snprintf(debug_info.current_status, sizeof(debug_info.current_status), 
-             "Testing %d/%d", device_num, total);
-    
-    if (mac) {
-        strncpy(debug_info.device_mac, mac, sizeof(debug_info.device_mac) - 1);
-        debug_info.device_mac[sizeof(debug_info.device_mac) - 1] = '\0';
-    }
-    
-    // Don't call UI updates directly
-}
-
-void ble_debug_connecting(const char* details) {
-    ESP_LOGI(TAG, "🔗 BLE CONNECTING (non-blocking)");
-    ESP_LOGI(TAG, "   Details: %s", details ? details : "none");
-    
-    snprintf(debug_info.current_status, sizeof(debug_info.current_status), 
-             "Connecting...");
-    
-    // Don't call UI updates directly
-}
-
-void ble_debug_elm327_connected(const char* name, const char* mac) {
-    debug_info.elm327_found = true;
-    
-    ESP_LOGI(TAG, "🎉 BLE ELM327 CONNECTED (non-blocking)");
-    ESP_LOGI(TAG, "   Device name: %s", name ? name : "Unknown");
-    ESP_LOGI(TAG, "   MAC address: %s", mac ? mac : "unknown");
-    
-    if (name) {
-        strncpy(debug_info.device_name, name, sizeof(debug_info.device_name) - 1);
-        debug_info.device_name[sizeof(debug_info.device_name) - 1] = '\0';
-    }
-    if (mac) {
-        strncpy(debug_info.device_mac, mac, sizeof(debug_info.device_mac) - 1);
-        debug_info.device_mac[sizeof(debug_info.device_mac) - 1] = '\0';
-    }
-    
-    snprintf(debug_info.current_status, sizeof(debug_info.current_status), "Connected!");
-    
-    // Don't call UI updates directly
-}
-
-void ble_debug_error(const char* error) {
-    ESP_LOGE(TAG, "❌ BLE ERROR (non-blocking)");
-    ESP_LOGE(TAG, "   Error: %s", error ? error : "Unknown error");
-    
-    strncpy(debug_info.last_error, error ? error : "Unknown", sizeof(debug_info.last_error) - 1);
-    debug_info.last_error[sizeof(debug_info.last_error) - 1] = '\0';
-    
-    snprintf(debug_info.current_status, sizeof(debug_info.current_status), "Error: %s", 
-             error ? error : "Unknown");
-    
-    // Don't call UI updates directly
-}
-
-void start_ble_debug_display(void) {
-    ESP_LOGI(TAG, "🚀 STARTING BLE DEBUG DISPLAY");
-    
-    memset(&debug_info, 0, sizeof(debug_info));
-    debug_info.show_debug = true;
-    debug_info.connection_start_time = esp_timer_get_time() / 1000;
-    debug_info.last_status_update = debug_info.connection_start_time;
-    
-    ESP_LOGI(TAG, "   Debug info initialized:");
-    ESP_LOGI(TAG, "      Start time: %lu ms", debug_info.connection_start_time);
-    ESP_LOGI(TAG, "      Show debug: %s", debug_info.show_debug ? "YES" : "NO");
-    
-    snprintf(debug_info.current_status, sizeof(debug_info.current_status), "Starting scan...");
-    
-    log_debug_event("DEBUG_DISPLAY_START", "BLE scanning initiated");
-    update_simple_status_display(STATUS_SCANNING, "Initializing BLE...");
-    update_debug_display();
-}
-
-// Toggle between debug and normal view with touch
-void toggle_debug_view(void) {
-    uint32_t current_time = esp_timer_get_time() / 1000;
-    
-    ESP_LOGI(TAG, "👆 TOGGLE DEBUG VIEW");
-    ESP_LOGI(TAG, "   Previous show_debug: %s", debug_info.show_debug ? "YES" : "NO");
-    ESP_LOGI(TAG, "   Time since last touch: %lu ms", current_time - debug_info.last_touch_time);
-    
-    debug_info.show_debug = !debug_info.show_debug;
-    debug_info.last_touch_time = current_time;
-    
-    ESP_LOGI(TAG, "   New show_debug: %s", debug_info.show_debug ? "YES" : "NO");
-    
-    if (debug_info.show_debug) {
-        ESP_LOGI(TAG, "   📊 Switching to debug view");
-        log_debug_event("DEBUG_VIEW_ON", "Showing detailed debug info");
-        update_debug_display();
-    } else {
-        ESP_LOGI(TAG, "   📱 Switching to normal view");
-        // Return to normal status view
-        const char* details = debug_info.elm327_found ? "Ready" : "Searching...";
-        connection_status_t status = debug_info.elm327_found ? STATUS_CONNECTED : STATUS_SCANNING;
-        log_debug_event("DEBUG_VIEW_OFF", "Showing normal status");
-        update_simple_status_display(status, details);
-    }
-}
-
-static void update_ui_from_main_loop(void) {
-    static uint32_t last_ui_update = 0;
-    uint32_t current_time = esp_timer_get_time() / 1000;
-    
-    // Update UI every 500ms to avoid overwhelming it
-    if (current_time - last_ui_update < 500) {
-        return;
-    }
-    last_ui_update = current_time;
-    
-    char status_text[200];
-    uint32_t elapsed_time = current_time - debug_info.connection_start_time;
-    
-    if (debug_info.elm327_found) {
-        snprintf(status_text, sizeof(status_text), 
-                "✅ ELM327 Connected!\n"
-                "Device: %s\n"
-                "⏱️ %lu.%03lu s", 
-                debug_info.device_name[0] ? debug_info.device_name : "ELM327",
-                elapsed_time / 1000, elapsed_time % 1000);
-    } else {
-        switch (current_connection_status) {
-            case STATUS_SCANNING:
-                snprintf(status_text, sizeof(status_text), 
-                        "🔍 Scanning...\n"
-                        "Found: %d devices\n"
-                        "⏱️ %lu.%03lu s", 
-                        debug_info.devices_found,
-                        elapsed_time / 1000, elapsed_time % 1000);
-                break;
-            case STATUS_CONNECTING:
-                snprintf(status_text, sizeof(status_text), 
-                        "🔗 Connecting...\n"
-                        "Testing: %d/%d\n"
-                        "⏱️ %lu.%03lu s", 
-                        debug_info.devices_tested, debug_info.devices_found,
-                        elapsed_time / 1000, elapsed_time % 1000);
-                break;
-            case STATUS_TESTING:
-                snprintf(status_text, sizeof(status_text), 
-                        "🧪 Testing device...\n"
-                        "Attempts: %d\n"
-                        "⏱️ %lu.%03lu s", 
-                        debug_info.connection_attempts,
-                        elapsed_time / 1000, elapsed_time % 1000);
-                break;
-            case STATUS_ERROR:
-                snprintf(status_text, sizeof(status_text), 
-                        "❌ Error\n"
-                        "%s\n"
-                        "⏱️ %lu.%03lu s", 
-                        debug_info.last_error,
-                        elapsed_time / 1000, elapsed_time % 1000);
-                break;
-            default:
-                snprintf(status_text, sizeof(status_text), 
-                        "🔄 Initializing...\n"
-                        "⏱️ %lu.%03lu s", 
-                        elapsed_time / 1000, elapsed_time % 1000);
-                break;
-        }
-    }
-    
-    // Safe to call LVGL from main task
-    //lvgl_ui_update_pid("BLE Status", status_text);
-}
-
 bool lcd_notify_flush_ready(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_io_event_data_t *event_data, void *user_data) {
     lv_display_t *disp = (lv_display_t *)user_data;
     lv_display_flush_ready(disp);
@@ -379,8 +139,8 @@ void touch_lcd_cb(lv_indev_t *indev, lv_indev_data_t *data) {
         
         // Toggle debug view on touch (useful for debugging)
         if (now - debug_info.last_touch_time > 1000) { // Debounce 1 second
-            ESP_LOGI(TAG, "   🔄 Toggling debug view (debounced)");
-            toggle_debug_view();
+            ESP_LOGI(TAG, "   🔄 Toggling view (debounced)");
+
         } else {
             ESP_LOGI(TAG, "   ⏸️ Touch ignored (debounce)");
         }
@@ -583,11 +343,6 @@ void obd2_task(void *arg) {
                 ESP_LOGW(TAG, "   Connection checks: %d", connection_check_count);
                 ESP_LOGW(TAG, "   Task runtime: %lu.%03lu s", task_runtime / 1000, task_runtime % 1000);
                 ESP_LOGW(TAG, "   Waiting for ELM327 connection...");
-                
-                // Update display only if not showing debug info
-                if (!debug_info.show_debug && current_connection_status != STATUS_CONNECTED) {
-                    update_simple_status_display(STATUS_SCANNING, "Waiting for ELM327...");
-                }
             }
             
             vTaskDelay(pdMS_TO_TICKS(2000));
@@ -602,9 +357,6 @@ void obd2_task(void *arg) {
             ESP_LOGI(TAG, "   Starting PID request sequence");
             
             connection_check_count = 0;
-            
-            // Update to connected status
-            ble_debug_elm327_connected("ELM327", "Active");
             
             // Wait a bit more to ensure ELM327 is fully initialized
             ESP_LOGI(TAG, "⏳ Waiting 2 seconds for ELM327 initialization");
@@ -717,10 +469,6 @@ void app_main(void) {
     init_screen();
     ESP_LOGI(TAG, "✅ User interface ready");
     
-    // Initialize LCD debugging EARLY for visual feedback
-    ESP_LOGI(TAG, "🐛 Starting debug display system");
-    start_ble_debug_display();
-
     // Install screen off timer
     ESP_LOGI(TAG, "💤 Installing screen off timer");
     esp_timer_create_args_t screen_timer_args = {
@@ -744,7 +492,6 @@ void app_main(void) {
 
     // Initialize BLE (this will start scanning automatically)
     ESP_LOGI(TAG, "📡 Initializing BLE module");
-    update_simple_status_display(STATUS_SCANNING, "Starting BLE...");
     ESP_ERROR_CHECK(ble_init());
     ESP_LOGI(TAG, "✅ BLE module ready and scanning started");
 
@@ -774,7 +521,6 @@ void app_main(void) {
     
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(10));
-        update_ui_from_main_loop();
         lv_timer_handler();
         loop_count++;
         

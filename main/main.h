@@ -10,7 +10,7 @@
 
 #define LCD_HOST  SPI2_HOST
 #define I2C_HOST   0
-//#define USE_GC9A01 1
+#define USE_GC9A01 1
 
 #define LCD_BK_LIGHT_ON_LEVEL  1
 #define LCD_BK_LIGHT_OFF_LEVEL !LCD_BK_LIGHT_ON_LEVEL
@@ -112,15 +112,6 @@ void obd2_response_cb(const char *pid, const char *value);
 esp_err_t app_wifi_init(void);
 esp_err_t app_wifi_deinit(void);
 
-// BLE Debug functions (called from BLE module)
-void ble_debug_device_found(const char* name);
-void ble_debug_testing_device(int device_num, int total, const char* mac);
-void ble_debug_connecting(const char* details);
-void ble_debug_elm327_connected(const char* name, const char* mac);
-void ble_debug_error(const char* error);
-void start_ble_debug_display(void);
-void toggle_debug_view(void);
-
 // Connection status types
 typedef enum {
     STATUS_SCANNING,
@@ -129,8 +120,6 @@ typedef enum {
     STATUS_CONNECTED,
     STATUS_ERROR
 } connection_status_t;
-
-void update_simple_status_display(connection_status_t status, const char* details);
 
 #ifdef __cplusplus
 } /*extern "C"*/

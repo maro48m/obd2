@@ -542,12 +542,10 @@ void process_next_service_discovery(uint16_t conn_handle) {
                 if (final_write > 0) {
                     ESP_LOGI(TAG, "[OK] Device has write capability - starting ELM327 test");
                     ESP_LOGI(TAG, "[TEST] STARTING ELM327 DEVICE TEST");
-                    ble_debug_testing_device(current_test_device, discovered_count, addr_str);
                     elm327_test_device(conn_handle, device);
                 } else {
                     ESP_LOGW(TAG, "[ERR] Device has no write characteristic - skipping");
                     ESP_LOGW(TAG, "  This device cannot be used for ELM327 communication");
-                    ble_debug_error("No write capability");
                     ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
                 }
                 break;
@@ -862,8 +860,6 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
                         
                         ESP_LOGI(TAG, "  ✅ Added to device list [%d/%d]", 
                                  discovered_count, MAX_DISCOVERED_DEVICES);
-                        
-                        ble_debug_device_found(device_name);
                     } else {
                         ESP_LOGW(TAG, "⚠️ Device list full, ignoring device");
                     }
@@ -926,7 +922,6 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
                 char addr_str[18];
                 if (current_test_device < discovered_count) {
                     addr_to_string(&discovered_devices[current_test_device].addr, addr_str, sizeof(addr_str));
-                    ble_debug_connecting(addr_str);
                 }
                 
                 start_gatt_discovery(current_conn_handle);
@@ -1079,8 +1074,7 @@ void test_next_device(void) {
     ESP_LOGI(TAG, "  Name: '%s'", device->name);
     ESP_LOGI(TAG, "  Address: %s", addr_str);
     ESP_LOGI(TAG, "  RSSI: %d dBm", device->rssi);
-    
-    ble_debug_testing_device(current_test_device + 1, discovered_count, addr_str);
+
     
     current_state = BLE_STATE_CONNECTING;
     
@@ -1110,9 +1104,7 @@ void select_best_elm327_device(void) {
             addr_to_string(&discovered_devices[i].addr, addr_str, sizeof(addr_str));
             ESP_LOGI(TAG, "  Address: %s", addr_str);
             
-            current_state = BLE_STATE_CONNECTED;
-            ble_debug_elm327_connected(discovered_devices[i].name, addr_str);
-            
+            current_state = BLE_STATE_CONNECTED;            
             // Initialize the ELM327 device
             elm327_connect_final(&discovered_devices[i]);
             return;
