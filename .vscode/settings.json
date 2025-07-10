@@ -6,13 +6,13 @@
     "OPENOCD_SCRIPTS": "C:\\Users\\Marek\\.espressif\\tools\\openocd-esp32\\v0.12.0-esp32-20240318/openocd-esp32/share/openocd/scripts",
     "IDF_CCACHE_ENABLE": "1",
     "ESP_ROM_ELF_DIR": "C:\\Users\\Marek\\.espressif\\tools\\esp-rom-elfs\\20230320/",
-    "IDF_TARGET": "esp32c3"
+    "IDF_TARGET": "esp32s3"
   },
   "idf.espIdfPathWin": "C:\\Users\\Marek\\esp\\v5.4.1\\esp-idf",
   "idf.openOcdConfigs": [
-    "board/esp32c3-builtin.cfg"
+    "board/esp32s3-builtin.cfg"
   ],
-  "idf.portWin": "COM4",
+  "idf.portWin": "COM12",
   "idf.pythonBinPathWin": "C:\\Users\\Marek\\.espressif\\python_env\\idf5.2_py3.11_env\\Scripts\\python.exe",
   "idf.toolsPathWin": "C:\\Users\\Marek\\.espressif",
   "idf.flashType": "UART",

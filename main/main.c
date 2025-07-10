@@ -615,6 +615,7 @@ esp_err_t app_wifi_deinit(void) {
     return ESP_OK;
 }
 
+
 void obd2_response_cb(const char *pid_name, const char *value) {
     static int response_count = 0;
     static uint32_t last_response_time = 0;

@@ -10,7 +10,7 @@
 
 #define LCD_HOST  SPI2_HOST
 #define I2C_HOST   0
-#define USE_GC9A01 1
+//#define USE_GC9A01 1
 
 #define LCD_BK_LIGHT_ON_LEVEL  1
 #define LCD_BK_LIGHT_OFF_LEVEL !LCD_BK_LIGHT_ON_LEVEL
