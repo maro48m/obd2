@@ -437,6 +437,11 @@ static void try_next_write_characteristic_crlf(void) {
                     char_info_t *read_ch = &current_device.characteristics[i];
                     if (read_ch->can_read) {
                         esp_err_t read_ret = ble_read_characteristic(current_device.conn_handle, read_ch->handle);
+                        if (read_ret == ESP_OK) {
+                            ESP_LOGI(TAG, "        ✅ Read initiated successfully");
+                        } else {
+                            ESP_LOGW(TAG, "        ⚠️ Read failed: %s", esp_err_to_name(read_ret));
+                        }
                         vTaskDelay(pdMS_TO_TICKS(50));
                     }
                 }
@@ -843,16 +848,70 @@ void elm327_test_device(uint16_t conn_handle, void *device_info) {
         return;
     }
     
+    // Cast to discovered_device_t to check if we have saved config
+    discovered_device_t *device = (discovered_device_t *)device_info;
+    
     // Initialize device structure
     memset(&current_device, 0, sizeof(current_device));
     current_device.conn_handle = conn_handle;
-    strcpy(current_device.name, "OBDII"); // From advertising data
+    strcpy(current_device.name, device->name);
     current_device.initialized = false; // Device not initialized yet
     
     ESP_LOGI(TAG, "📋 SMART TEST DETAILS:");
     ESP_LOGI(TAG, "  📱 Device: '%s'", current_device.name);
     ESP_LOGI(TAG, "  🔢 Connection handle: %d", current_device.conn_handle);
     ESP_LOGI(TAG, "  🔧 Device initialized: %s", current_device.initialized ? "YES" : "NO");
+    
+    // Check if this is a saved device with known working characteristics
+    bool has_saved_characteristics = (device->primary_write_handle > 0 && 
+                                     (device->primary_notify_handle > 0 || device->primary_read_handle > 0));
+    
+    if (has_saved_characteristics && ble_is_using_saved_device()) {
+        ESP_LOGI(TAG, "🎯 SAVED DEVICE WITH KNOWN CHARACTERISTICS DETECTED");
+        ESP_LOGI(TAG, "  Write handle: %d", device->primary_write_handle);
+        ESP_LOGI(TAG, "  Notify handle: %d", device->primary_notify_handle);
+        ESP_LOGI(TAG, "  Read handle: %d", device->primary_read_handle);
+        ESP_LOGI(TAG, "  💡 SKIPPING SMART DETECTION - USING SAVED CONFIG");
+        
+        // Copy the working characteristics directly
+        current_device.working_write_handle = device->primary_write_handle;
+        current_device.working_notify_handle = device->primary_notify_handle;
+        current_device.working_read_handle = device->primary_read_handle;
+        current_device.last_command_format = 0; // Default to \r format
+        current_device.detection_complete = true;
+        current_device.initialized = true; // Mark as using saved config
+        
+        // Update global device handles for ELM327 use
+        elm327_update_device_handles(conn_handle, 
+                                   current_device.working_write_handle,
+                                   current_device.working_notify_handle,
+                                   current_device.working_read_handle,
+                                   current_device.last_command_format);
+        
+        // Enable notifications if we have a notify handle
+        if (current_device.working_notify_handle > 0) {
+            ESP_LOGI(TAG, "📢 Enabling notifications on saved notify handle");
+            esp_err_t ret = ble_enable_notifications(conn_handle, current_device.working_notify_handle);
+            if (ret == ESP_OK) {
+                ESP_LOGI(TAG, "✅ Notifications enabled successfully");
+            } else {
+                ESP_LOGW(TAG, "⚠️ Failed to enable notifications, but continuing");
+            }
+        }
+        
+        // Skip smart detection and go directly to initialization
+        device_validated = true;
+        current_state = ELM327_STATE_READY;
+        ESP_LOGI(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
+        
+        ESP_LOGI(TAG, "🎉 SAVED DEVICE VALIDATED - READY FOR USE");
+        ble_set_elm327_validated(current_device.conn_handle, true);
+        
+        return;
+    }
+    
+    // Original smart detection path for unknown devices
+    ESP_LOGI(TAG, "🔍 UNKNOWN DEVICE - PROCEEDING WITH SMART DETECTION");
     
     // Extract all available characteristics
     if (!extract_characteristics_from_device_info(device_info)) {
@@ -907,14 +966,39 @@ bool elm327_is_connected(void) {
     bool is_ready = (current_state == ELM327_STATE_READY);
     bool device_validated_flag = device_validated;
     bool has_working_handles = (current_device.working_write_handle > 0);
+    // FIXED: Check connection handle properly
+    bool has_connection = (current_device.conn_handle != BLE_HS_CONN_HANDLE_NONE);
     
     ESP_LOGD(TAG, "🔍 ELM327 CONNECTION CHECK:");
     ESP_LOGD(TAG, "  State: %s", get_state_name(current_state));
     ESP_LOGD(TAG, "  Device validated: %s", device_validated_flag ? "YES" : "NO");
+    ESP_LOGD(TAG, "  Connection handle: %d (valid: %s)", current_device.conn_handle, has_connection ? "YES" : "NO");
     ESP_LOGD(TAG, "  Working write handle: %d", current_device.working_write_handle);
     ESP_LOGD(TAG, "  Has working handles: %s", has_working_handles ? "YES" : "NO");
     
-    return is_ready && device_validated_flag && has_working_handles;
+    return is_ready && device_validated_flag && has_working_handles && has_connection;
+}
+
+void elm327_update_device_handles(uint16_t conn_handle, uint16_t write_handle, 
+                                 uint16_t notify_handle, uint16_t read_handle, 
+                                 int command_format) {
+    ESP_LOGI(TAG, "📝 UPDATING GLOBAL DEVICE HANDLES");
+    ESP_LOGI(TAG, "   Connection: %d", conn_handle);
+    ESP_LOGI(TAG, "   Write: %d", write_handle);
+    ESP_LOGI(TAG, "   Notify: %d", notify_handle);
+    ESP_LOGI(TAG, "   Read: %d", read_handle);
+    ESP_LOGI(TAG, "   Command format: %s", command_format == 1 ? "\\r\\n" : "\\r");
+    
+    // Update global current_device structure
+    current_device.conn_handle = conn_handle;
+    current_device.working_write_handle = write_handle;
+    current_device.working_notify_handle = notify_handle;
+    current_device.working_read_handle = read_handle;
+    current_device.last_command_format = command_format;
+    current_device.detection_complete = true;
+    current_device.initialized = true;
+    
+    ESP_LOGI(TAG, "✅ Global device handles updated successfully");
 }
 
 void elm327_disconnect(void) {
@@ -939,12 +1023,20 @@ esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
         return ESP_ERR_INVALID_STATE;
     }
     
-    if (current_device.conn_handle == 0 || current_device.working_write_handle == 0) {
+    // FIXED: Correct handle validation - connection handle 0 is VALID!
+    if (current_device.conn_handle == BLE_HS_CONN_HANDLE_NONE || current_device.working_write_handle == 0) {
         ESP_LOGE(TAG, "❌ Invalid device handles");
-        ESP_LOGE(TAG, "  Connection handle: %d", current_device.conn_handle);
+        ESP_LOGE(TAG, "  Connection handle: %d (BLE_HS_CONN_HANDLE_NONE = %d)", 
+                 current_device.conn_handle, BLE_HS_CONN_HANDLE_NONE);
         ESP_LOGE(TAG, "  Write handle: %d", current_device.working_write_handle);
         return ESP_ERR_INVALID_STATE;
     }
+    
+    ESP_LOGI(TAG, "✅ Device handles validated:");
+    ESP_LOGI(TAG, "  Connection handle: %d", current_device.conn_handle);
+    ESP_LOGI(TAG, "  Write handle: %d", current_device.working_write_handle);
+    ESP_LOGI(TAG, "  Notify handle: %d", current_device.working_notify_handle);
+    ESP_LOGI(TAG, "  Read handle: %d", current_device.working_read_handle);
     
     // Use the line ending format that worked during detection, or default to \r
     char formatted_cmd[256];

@@ -23,6 +23,7 @@
 #include "ble.h"
 #include "obd2.h"
 #include "elm327.h"
+#include "config.h"
 #ifdef USE_GC9A01
 #include "esp_lcd_gc9a01.h"
 #else
@@ -35,9 +36,21 @@ static bool wifi_initialized = false;
 #define LVGL_TICK_RATE_MS 10
 #define SCREEN_OFF_TIMEOUT 60
 #define MIN_HEAP_THRESHOLD 100000 // 100KB
+#define LONG_PRESS_THRESHOLD_MS 3000 // 3 seconds for long press
 
 esp_lcd_touch_handle_t tp = NULL;
 int screen_off_time = SCREEN_OFF_TIMEOUT;
+
+// Long press detection state
+typedef struct {
+    bool is_pressed;
+    uint32_t press_start_time;
+    uint32_t last_touch_time;
+    bool long_press_triggered;
+    bool config_operation_pending;
+} touch_state_t;
+
+static touch_state_t touch_state = {0};
 
 // Debug state tracking for LCD display
 typedef struct {
@@ -57,6 +70,17 @@ typedef struct {
 
 static debug_info_t debug_info = {0};
 static connection_status_t current_connection_status = STATUS_SCANNING;
+
+// Global variables to track current device for config saving
+static char g_current_device_name[64] = {0};
+static char g_current_device_address[18] = {0};
+static bool g_current_device_validated = false;
+
+// Forward declarations
+static void init_configuration_system(void);
+static void handle_long_press_config_operation(void);
+static void save_current_device_to_config(void);
+static void clear_device_config(void);
 
 // Enhanced debug logging with timestamps
 static void log_debug_event(const char* event, const char* details) {
@@ -126,23 +150,40 @@ void touch_lcd_cb(lv_indev_t *indev, lv_indev_data_t *data) {
     esp_lcd_touch_read_data((esp_lcd_touch_handle_t)lv_indev_get_user_data(indev));
     bool pressed = esp_lcd_touch_get_coordinates((esp_lcd_touch_handle_t)lv_indev_get_user_data(indev), x, y, NULL, &count, 1);
 
+    uint32_t now = esp_timer_get_time() / 1000;
+
     if (pressed && count > 0) {
         data->point.x = x[0];
         data->point.y = y[0];
         data->state = LV_INDEV_STATE_PRESSED;
         
-        uint32_t now = esp_timer_get_time() / 1000;
-        
-        ESP_LOGI(TAG, "👆 TOUCH DETECTED");
-        ESP_LOGI(TAG, "   Position: (%d, %d)", x[0], y[0]);
-        ESP_LOGI(TAG, "   Time since last touch: %lu ms", now - debug_info.last_touch_time);
-        
-        // Toggle debug view on touch (useful for debugging)
-        if (now - debug_info.last_touch_time > 1000) { // Debounce 1 second
-            ESP_LOGI(TAG, "   🔄 Toggling view (debounced)");
-
+        // Handle long press detection
+        if (!touch_state.is_pressed) {
+            // Start of new press
+            touch_state.is_pressed = true;
+            touch_state.press_start_time = now;
+            touch_state.long_press_triggered = false;
+            touch_state.config_operation_pending = false;
+            
+            ESP_LOGI(TAG, "👆 TOUCH START");
+            ESP_LOGI(TAG, "   Position: (%d, %d)", x[0], y[0]);
+            ESP_LOGI(TAG, "   Starting long press detection...");
         } else {
-            ESP_LOGI(TAG, "   ⏸️ Touch ignored (debounce)");
+            // Continuing press - check for long press
+            uint32_t press_duration = now - touch_state.press_start_time;
+            
+            if (press_duration >= LONG_PRESS_THRESHOLD_MS && !touch_state.long_press_triggered) {
+                // Long press detected!
+                touch_state.long_press_triggered = true;
+                touch_state.config_operation_pending = true;
+                
+                ESP_LOGI(TAG, "🔥 LONG PRESS DETECTED!");
+                ESP_LOGI(TAG, "   Duration: %lu ms", press_duration);
+                ESP_LOGI(TAG, "   Will perform config operation on release");
+                
+                // Show visual feedback
+                lvgl_ui_update_pid("Long Press", "Config Operation");
+            }
         }
         
         // Screen wake-up logic
@@ -153,8 +194,35 @@ void touch_lcd_cb(lv_indev_t *indev, lv_indev_data_t *data) {
         } else {
             screen_off_time = SCREEN_OFF_TIMEOUT;
         }
+        
+        touch_state.last_touch_time = now;
+        
     } else {
         data->state = LV_INDEV_STATE_RELEASED;
+        
+        // Handle touch release
+        if (touch_state.is_pressed) {
+            uint32_t press_duration = now - touch_state.press_start_time;
+            
+            ESP_LOGI(TAG, "👆 TOUCH RELEASE");
+            ESP_LOGI(TAG, "   Total press duration: %lu ms", press_duration);
+            ESP_LOGI(TAG, "   Long press triggered: %s", touch_state.long_press_triggered ? "YES" : "NO");
+            
+            if (touch_state.config_operation_pending) {
+                // Perform config operation
+                ESP_LOGI(TAG, "⚙️ Executing config operation...");
+                handle_long_press_config_operation();
+            } else if (press_duration > 1000) {
+                // Regular long press but not config operation
+                ESP_LOGI(TAG, "🔄 Regular long press - toggling view");
+                debug_info.show_debug = !debug_info.show_debug;
+            }
+            
+            // Reset touch state
+            touch_state.is_pressed = false;
+            touch_state.long_press_triggered = false;
+            touch_state.config_operation_pending = false;
+        }
     }
 }
 
@@ -317,6 +385,166 @@ lv_display_t *init_display()
     return disp;
 }
 
+static void init_configuration_system(void) {
+    ESP_LOGI(TAG, "🔧 INITIALIZING CONFIGURATION SYSTEM");
+    
+    // Initialize configuration system
+    esp_err_t ret = config_init();
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "❌ Failed to initialize configuration system: %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG, "   System will continue with discovery mode");
+        return;
+    }
+    
+    // Load existing configuration
+    ret = config_load();
+    if (ret == ESP_ERR_NOT_FOUND) {
+        ESP_LOGI(TAG, "📄 No existing configuration found, using discovery mode");
+    } else if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "⚠️ Failed to load configuration: %s", esp_err_to_name(ret));
+        ESP_LOGW(TAG, "   Using discovery mode");
+    } else {
+        ESP_LOGI(TAG, "✅ Configuration loaded successfully");
+        
+        // Check if we have a valid device configuration
+        if (config_is_device_valid()) {
+            const device_config_t* device_config = config_get_device();
+            ESP_LOGI(TAG, "🎯 SAVED DEVICE CONFIGURATION FOUND:");
+            ESP_LOGI(TAG, "   Device: %s (%s)", device_config->device_name, device_config->device_address);
+            ESP_LOGI(TAG, "   Service: %s", device_config->service_uuid);
+            ESP_LOGI(TAG, "   Write: %s", device_config->write_char_uuid);
+            ESP_LOGI(TAG, "   Response: %s (%s)", device_config->response_char_uuid,
+                     config_response_method_to_string(device_config->response_method));
+            ESP_LOGI(TAG, "   📡 BLE will connect directly to this device");
+            ESP_LOGI(TAG, "   💡 Long press (3s) to clear config if connection fails");
+        } else {
+            ESP_LOGI(TAG, "📄 No valid device configuration stored");
+            ESP_LOGI(TAG, "   💡 System will scan for ELM327 devices");
+            ESP_LOGI(TAG, "   💡 Connect to device, then long press (3s) to save config");
+        }
+    }
+    
+    ESP_LOGI(TAG, "✅ Configuration system ready");
+    ESP_LOGI(TAG, "   🖱️ TOUCH CONTROLS:");
+    ESP_LOGI(TAG, "   - Long press (3s): Save current device OR clear config");
+}
+
+static void handle_long_press_config_operation(void) {
+    ESP_LOGI(TAG, "⚙️ HANDLING LONG PRESS CONFIG OPERATION");
+    
+    // Check if we have a valid device configuration stored
+    bool has_stored_config = config_is_device_valid();
+    
+    if (has_stored_config) {
+        // Clear existing configuration
+        ESP_LOGI(TAG, "🗑️ Stored configuration found - CLEARING CONFIG");
+        clear_device_config();
+    } else {
+        // Save current device
+        ESP_LOGI(TAG, "💾 No stored configuration - SAVING CURRENT DEVICE");
+        save_current_device_to_config();
+    }
+}
+
+static void save_current_device_to_config(void) {
+    ESP_LOGI(TAG, "💾 SAVING CURRENT DEVICE TO CONFIG");
+    
+    // Check if we have current device info and it's validated
+    if (!g_current_device_validated) {
+        ESP_LOGW(TAG, "⚠️ No validated ELM327 device to save");
+        ESP_LOGW(TAG, "   Connect to an ELM327 device first, then try again");
+        lvgl_ui_update_pid("Config", "No device to save");
+        return;
+    }
+    
+    if (strlen(g_current_device_name) == 0 || strlen(g_current_device_address) == 0) {
+        ESP_LOGW(TAG, "⚠️ Current device info is incomplete");
+        ESP_LOGW(TAG, "   Name: '%s', Address: '%s'", g_current_device_name, g_current_device_address);
+        lvgl_ui_update_pid("Config", "Device info incomplete");
+        return;
+    }
+    
+    ESP_LOGI(TAG, "📱 Current device info:");
+    ESP_LOGI(TAG, "   Name: %s", g_current_device_name);
+    ESP_LOGI(TAG, "   Address: %s", g_current_device_address);
+    ESP_LOGI(TAG, "   Validated: %s", g_current_device_validated ? "YES" : "NO");
+    
+    // Update configuration with current device
+    // Using common ELM327 UUIDs as examples - in real use these would come from actual discovery
+    esp_err_t ret = config_update_discovered_device(
+        g_current_device_name,
+        g_current_device_address,
+        "0000fff0-0000-1000-8000-00805f9b34fb",  // Common ELM327 service UUID
+        "0000fff1-0000-1000-8000-00805f9b34fb",  // Common ELM327 write char UUID
+        "0000fff1-0000-1000-8000-00805f9b34fb",  // Common ELM327 response char UUID (same for write+notify)
+        CONFIG_RESPONSE_METHOD_NOTIFY
+    );
+    
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "❌ Failed to update configuration: %s", esp_err_to_name(ret));
+        lvgl_ui_update_pid("Config", "Update failed");
+        return;
+    }
+    
+    // Save to persistent storage
+    ret = config_save();
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "✅ Current device saved successfully");
+        ESP_LOGI(TAG, "   File size: %zu bytes", config_get_file_size());
+        ESP_LOGI(TAG, "   Device will be remembered on next startup");
+        lvgl_ui_update_pid("Config", "Device saved!");
+    } else {
+        ESP_LOGE(TAG, "❌ Failed to save configuration: %s", esp_err_to_name(ret));
+        lvgl_ui_update_pid("Config", "Save failed");
+    }
+}
+
+static void clear_device_config(void) {
+    ESP_LOGI(TAG, "🗑️ CLEARING DEVICE CONFIGURATION");
+    
+    esp_err_t ret = config_clear();
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "✅ Configuration cleared successfully");
+        ESP_LOGI(TAG, "   All stored device information removed");
+        ESP_LOGI(TAG, "   Next startup will perform fresh discovery");
+        lvgl_ui_update_pid("Config", "Config cleared!");
+    } else {
+        ESP_LOGE(TAG, "❌ Failed to clear configuration: %s", esp_err_to_name(ret));
+        lvgl_ui_update_pid("Config", "Clear failed");
+    }
+}
+
+// Function to update current device info (call this when device is discovered/validated)
+void update_current_device_info(const char* name, const char* address) {
+    ESP_LOGI(TAG, "📝 UPDATING CURRENT DEVICE INFO");
+    ESP_LOGI(TAG, "   Name: %s", name ? name : "NULL");
+    ESP_LOGI(TAG, "   Address: %s", address ? address : "NULL");
+    
+    if (name) {
+        strncpy(g_current_device_name, name, sizeof(g_current_device_name) - 1);
+        g_current_device_name[sizeof(g_current_device_name) - 1] = '\0';
+    }
+    
+    if (address) {
+        strncpy(g_current_device_address, address, sizeof(g_current_device_address) - 1);
+        g_current_device_address[sizeof(g_current_device_address) - 1] = '\0';
+    }
+    
+    ESP_LOGI(TAG, "✅ Current device info updated");
+}
+
+// Function to mark current device as validated (call this when ELM327 validation succeeds)
+void mark_current_device_validated(bool validated) {
+    ESP_LOGI(TAG, "✅ MARKING CURRENT DEVICE AS VALIDATED: %s", validated ? "YES" : "NO");
+    g_current_device_validated = validated;
+    
+    if (validated) {
+        ESP_LOGI(TAG, "🎉 Device validation successful!");
+        ESP_LOGI(TAG, "   Device: %s (%s)", g_current_device_name, g_current_device_address);
+        ESP_LOGI(TAG, "   💡 Long press (3s) to save this device configuration");
+    }
+}
+
 void obd2_task(void *arg) {
     int pid_index = 0;
     int connection_check_count = 0;
@@ -443,6 +671,9 @@ void app_main(void) {
     ESP_ERROR_CHECK(ret);
     ESP_LOGI(TAG, "✅ NVS Flash initialized");
 
+    // CONFIGURATION SYSTEM - Initialize early to load device settings
+    init_configuration_system();
+
     // Initialize display first for visual feedback
     ESP_LOGI(TAG, "🖥️ Initializing display system");
     lv_display_t *disp = init_display();
@@ -511,6 +742,8 @@ void app_main(void) {
     ESP_LOGI(TAG, "=== STARTUP SUMMARY ===");
     ESP_LOGI(TAG, "   Initialization time: %lu.%03lu seconds", init_duration / 1000, init_duration % 1000);
     ESP_LOGI(TAG, "   Free heap after init: %ld bytes", esp_get_free_heap_size());
+    ESP_LOGI(TAG, "   Configuration system: %s", config_is_device_valid() ? "Device configured" : "Discovery mode");
+    ESP_LOGI(TAG, "   🖱️ Touch controls: Long press (3s) for config operations");
     ESP_LOGI(TAG, "   Entering main loop...");
     ESP_LOGI(TAG, "=======================");
 
@@ -552,7 +785,11 @@ void app_main(void) {
             ESP_LOGI(TAG, "   Connection status: %d", current_connection_status);
             ESP_LOGI(TAG, "   ELM327 connected: %s", elm327_is_connected() ? "YES" : "NO");
             ESP_LOGI(TAG, "   BLE connected: %s", ble_is_connected() ? "YES" : "NO");
-            ESP_LOGI(TAG, "   Debug display: %s", debug_info.show_debug ? "ON" : "OFF");
+            ESP_LOGI(TAG, "   Configuration: %s", config_is_device_valid() ? "Device configured" : "Discovery mode");
+            ESP_LOGI(TAG, "   Config file size: %zu bytes", config_get_file_size());
+            ESP_LOGI(TAG, "   Current device: %s (%s) - %s", 
+                     g_current_device_name, g_current_device_address,
+                     g_current_device_validated ? "Validated" : "Not validated");
             
             last_status_log = current_time;
         }
@@ -615,6 +852,29 @@ esp_err_t app_wifi_deinit(void) {
     return ESP_OK;
 }
 
+// Function to get current device info (for config saving)
+void get_current_device_info(char* name_out, size_t name_size, 
+                            char* address_out, size_t address_size, 
+                            bool* is_validated_out) {
+    if (name_out && name_size > 0) {
+        strncpy(name_out, g_current_device_name, name_size - 1);
+        name_out[name_size - 1] = '\0';
+    }
+    
+    if (address_out && address_size > 0) {
+        strncpy(address_out, g_current_device_address, address_size - 1);
+        address_out[address_size - 1] = '\0';
+    }
+    
+    if (is_validated_out) {
+        *is_validated_out = g_current_device_validated;
+    }
+    
+    ESP_LOGI(TAG, "📋 Current device info requested:");
+    ESP_LOGI(TAG, "   Name: '%s'", g_current_device_name);
+    ESP_LOGI(TAG, "   Address: '%s'", g_current_device_address);
+    ESP_LOGI(TAG, "   Validated: %s", g_current_device_validated ? "YES" : "NO");
+}
 
 void obd2_response_cb(const char *pid_name, const char *value) {
     static int response_count = 0;

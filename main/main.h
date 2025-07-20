@@ -7,6 +7,7 @@
 #include "esp_lcd_panel_io.h"
 #include "driver/gpio.h"
 #include "lvgl.h"  // Add LVGL header include
+#include "config.h" // Add configuration system
 
 #define LCD_HOST  SPI2_HOST
 #define I2C_HOST   0
@@ -107,6 +108,13 @@ void screen_off(void *arg);
 // Main functions
 void app_main(void);
 void obd2_response_cb(const char *pid, const char *value);
+
+// Configuration tracking functions (called by BLE module)
+void mark_current_device_validated(bool validated);
+void update_current_device_info(const char* name, const char* address);
+void get_current_device_info(char* name_out, size_t name_size, 
+                            char* address_out, size_t address_size, 
+                            bool* is_validated_out);
 
 // WiFi functions
 esp_err_t app_wifi_init(void);

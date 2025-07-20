@@ -46,6 +46,9 @@ void manual_ati_timeout_task(void *param);
 
 bool elm327_validate_response(const uint8_t *data, uint16_t len);
 void elm327_initialize_device(void);
+void elm327_update_device_handles(uint16_t conn_handle, uint16_t write_handle, 
+                                 uint16_t notify_handle, uint16_t read_handle, 
+                                 int command_format);
 
 // ===== DATA CALLBACKS =====
 // Data processing callback (forwards to obd2.c)
