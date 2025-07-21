@@ -65,8 +65,14 @@ static const char* connection_status_to_string(connection_status_t status);
 void init_screen() {
     ESP_LOGI(LVGL_TAG, "Initializing LVGL UI system");
     
-    // Initialize with connection info screen
+    // FIXED: Force creation of connection screen on startup
+    cleanup_current_screen();
+    create_connection_screen();
+    
+    // Set initial status
     show_connection_info_screen(STATUS_SCANNING, NULL, "Starting up...");
+    
+    ESP_LOGI(LVGL_TAG, "UI initialized with connection screen");
 }
 
 void cleanup_current_screen(void) {
@@ -211,7 +217,7 @@ static void create_pid_gauge_screen(void) {
     
     // Configure scale properties
     lv_scale_set_mode(gauge_scale, LV_SCALE_MODE_ROUND_OUTER);
-    lv_scale_set_range(gauge_scale, 0, 100);
+    lv_scale_set_range(gauge_scale, 0, 6000);
     lv_scale_set_total_tick_count(gauge_scale, 11);
     lv_scale_set_major_tick_every(gauge_scale, 5);
     
@@ -226,7 +232,7 @@ static void create_pid_gauge_screen(void) {
     gauge_needle = lv_arc_create(gauge_scale);
     lv_obj_set_size(gauge_needle, 160, 160);
     lv_obj_center(gauge_needle);
-    lv_arc_set_range(gauge_needle, 0, 100);
+    lv_arc_set_range(gauge_needle, 0, 6000);
     lv_arc_set_value(gauge_needle, 0);
     lv_arc_set_bg_angles(gauge_needle, 135, 45);  // 270 degree range
     lv_obj_set_style_arc_width(gauge_needle, 8, LV_PART_INDICATOR);
@@ -454,7 +460,7 @@ void update_pid_bar(const char *pid_name, const char *value, float min_val, floa
 void lvgl_ui_update_pid(const char *pid_name, const char *value) {
     switch (current_pid_display_type) {
         case PID_DISPLAY_GAUGE:
-            update_pid_gauge(pid_name, value, 0.0f, 100.0f);
+            update_pid_gauge(pid_name, value, 0.0f, 6000.0f);
             break;
         case PID_DISPLAY_NUMERIC:
             update_pid_numeric(pid_name, value, NULL);

@@ -84,7 +84,7 @@
 #define LCD_CMD_BITS           8
 #define LCD_PARAM_BITS         8
 
-#define SCREEN_OFF_TIMEOUT   60
+#define SCREEN_OFF_TIMEOUT   600
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT      BIT1
 #define MAX_HTTP_RECV_BUFFER 512

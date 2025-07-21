@@ -34,7 +34,6 @@ static const char *TAG = "MAIN";
 static bool wifi_initialized = false;
 
 #define LVGL_TICK_RATE_MS 10
-#define SCREEN_OFF_TIMEOUT 60
 #define MIN_HEAP_THRESHOLD 100000 // 100KB
 #define LONG_PRESS_THRESHOLD_MS 3000 // 3 seconds for long press
 
@@ -385,6 +384,7 @@ lv_display_t *init_display()
     return disp;
 }
 
+
 static void init_configuration_system(void) {
     ESP_LOGI(TAG, "🔧 INITIALIZING CONFIGURATION SYSTEM");
     
@@ -542,6 +542,36 @@ void mark_current_device_validated(bool validated) {
         ESP_LOGI(TAG, "🎉 Device validation successful!");
         ESP_LOGI(TAG, "   Device: %s (%s)", g_current_device_name, g_current_device_address);
         ESP_LOGI(TAG, "   💡 Long press (3s) to save this device configuration");
+    }
+}
+
+static void update_connection_status(connection_status_t status) {
+    if (current_connection_status != status) {
+        ESP_LOGI(TAG, "🔄 CONNECTION STATUS CHANGE: %d -> %d", current_connection_status, status);
+        current_connection_status = status;
+        
+        // Update UI based on new status
+        switch (status) {
+            case STATUS_SCANNING:
+                show_connection_info_screen(STATUS_SCANNING, NULL, "Scanning for devices...");
+                break;
+            case STATUS_CONNECTING:
+                show_connection_info_screen(STATUS_CONNECTING, g_current_device_name, "Connecting...");
+                break;
+            case STATUS_TESTING:
+                show_connection_info_screen(STATUS_TESTING, g_current_device_name, "Testing ELM327...");
+                break;
+            case STATUS_CONNECTED:
+                ESP_LOGI(TAG, "✅ Status: CONNECTED - Transitioning to PID gauge screen");
+                show_connection_info_screen(STATUS_CONNECTED, g_current_device_name, "Connected! Switching to gauge...");
+                // Wait a moment, then switch to gauge
+                vTaskDelay(pdMS_TO_TICKS(1000));
+                show_pid_display_screen(PID_DISPLAY_GAUGE);
+                break;
+            case STATUS_ERROR:
+                show_no_device_screen("Connection failed. Touch to retry.");
+                break;
+        }
     }
 }
 
@@ -878,28 +908,19 @@ void get_current_device_info(char* name_out, size_t name_size,
 
 void obd2_response_cb(const char *pid_name, const char *value) {
     static int response_count = 0;
-    static uint32_t last_response_time = 0;
-    
     response_count++;
-    uint32_t current_time = esp_timer_get_time() / 1000;
-    uint32_t time_since_last = current_time - last_response_time;
     
-    ESP_LOGI(TAG, "📈 OBD2 RESPONSE RECEIVED");
-    ESP_LOGI(TAG, "   Response #%d", response_count);
-    ESP_LOGI(TAG, "   PID: %s", pid_name ? pid_name : "unknown");
-    ESP_LOGI(TAG, "   Value: %s", value ? value : "null");
-    ESP_LOGI(TAG, "   Time since last response: %lu ms", time_since_last);
-    ESP_LOGI(TAG, "   Response rate: %.2f responses/min", 
-             (response_count > 1 && current_time > 0) ? (response_count * 60000.0 / current_time) : 0.0);
+    ESP_LOGI(TAG, "📈 OBD2 RESPONSE #%d: %s = %s", response_count, 
+             pid_name ? pid_name : "unknown", value ? value : "null");
     
-    last_response_time = current_time;
+    // FIXED: Ensure we're connected and switch to PID display
+    if (current_connection_status != STATUS_CONNECTED) {
+        update_connection_status(STATUS_CONNECTED);
+    }
     
-    // Update UI with the response - this will override debug display when data flows
+    // Update UI with the response
     if (pid_name && value) {
         ESP_LOGI(TAG, "🖥️ Updating UI display");
-        debug_info.show_debug = false; // Switch to normal OBD2 display
         lvgl_ui_update_pid(pid_name, value);
-    } else {
-        ESP_LOGW(TAG, "⚠️ Invalid response data, not updating UI");
     }
 }
