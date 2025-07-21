@@ -45,7 +45,9 @@
     "stdio.h": "c",
     "esp_system.h": "c",
     "nimble_port.h": "c",
-    "ble_gatt.h": "c"
+    "ble_gatt.h": "c",
+    "config_web.h": "c",
+    "string.h": "c"
   },
   "idf.gitPathWin": "C:\\Users\\Marek\\.espressif\\tools\\idf-git\\2.39.2\\cmd\\git.exe"
 }
