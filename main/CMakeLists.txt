@@ -23,6 +23,7 @@ idf_component_register(
         spi_flash
         lvgl
         bt
+        spiffs
         nvs_flash
         esp_wifi              # Required for WiFi AP mode
         esp_http_server       # Required for configuration web server

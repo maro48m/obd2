@@ -7,6 +7,7 @@
 #include "esp_spiffs.h"
 #include "cJSON.h"
 #include "config.h"
+#include <ctype.h>
 
 #define TAG "CONFIG"
 #define CONFIG_FILE_PATH "/spiffs/device_config.json"
@@ -67,27 +68,19 @@ esp_err_t config_load(void) {
     // Check if config file exists
     struct stat st;
     if (stat(g_config_manager.config_file_path, &st) != 0) {
-        ESP_LOGW(TAG, "📄 Configuration file not found, using defaults");
+        ESP_LOGW(TAG, "📄 No existing config file found - using defaults");
         init_default_config(&g_config_manager.device);
         return ESP_ERR_NOT_FOUND;
     }
     
-    ESP_LOGI(TAG, "  📁 Config file found, size: %ld bytes", st.st_size);
+    ESP_LOGI(TAG, "  📄 Config file exists (%ld bytes)", st.st_size);
     
     // Read configuration from file
     esp_err_t ret = read_config_from_file(&g_config_manager.device);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "❌ Failed to read config file: %s", esp_err_to_name(ret));
-        ESP_LOGW(TAG, "🔄 Falling back to default configuration");
+        ESP_LOGE(TAG, "❌ Failed to read config file - using defaults");
         init_default_config(&g_config_manager.device);
         return ret;
-    }
-    
-    // Validate loaded configuration
-    if (!validate_device_config(&g_config_manager.device)) {
-        ESP_LOGW(TAG, "⚠️ Loaded configuration is invalid, using defaults");
-        init_default_config(&g_config_manager.device);
-        return ESP_ERR_INVALID_SIZE;
     }
     
     ESP_LOGI(TAG, "✅ Configuration loaded successfully");
@@ -104,12 +97,6 @@ esp_err_t config_save(void) {
         return ESP_ERR_INVALID_STATE;
     }
     
-    // Validate configuration before saving
-    if (!validate_device_config(&g_config_manager.device)) {
-        ESP_LOGE(TAG, "❌ Invalid configuration, cannot save");
-        return ESP_ERR_INVALID_ARG;
-    }
-    
     // Update timestamp
     g_config_manager.device.last_updated = esp_timer_get_time() / 1000;
     
@@ -120,9 +107,6 @@ esp_err_t config_save(void) {
     }
     
     ESP_LOGI(TAG, "✅ Configuration saved successfully");
-    ESP_LOGI(TAG, "  📁 File: %s", g_config_manager.config_file_path);
-    ESP_LOGI(TAG, "  📊 Size: %zu bytes", config_get_file_size());
-    
     return ESP_OK;
 }
 
@@ -136,9 +120,9 @@ esp_err_t config_clear(void) {
     
     // Delete config file
     if (unlink(g_config_manager.config_file_path) != 0) {
-        ESP_LOGW(TAG, "⚠️ Failed to delete config file (may not exist)");
+        ESP_LOGW(TAG, "⚠️ Could not delete config file (may not exist)");
     } else {
-        ESP_LOGI(TAG, "🗑️ Configuration file deleted");
+        ESP_LOGI(TAG, "  🗑️ Config file deleted");
     }
     
     // Reset to default configuration
@@ -159,17 +143,17 @@ const device_config_t* config_get_device(void) {
 }
 
 esp_err_t config_set_device(const device_config_t* device_config) {
-    ESP_LOGI(TAG, "⚙️ SETTING DEVICE CONFIGURATION");
-    
     if (!g_config_manager.initialized) {
         ESP_LOGE(TAG, "❌ Configuration not initialized");
         return ESP_ERR_INVALID_STATE;
     }
     
     if (!device_config) {
-        ESP_LOGE(TAG, "❌ Device configuration is NULL");
+        ESP_LOGE(TAG, "❌ Device config is NULL");
         return ESP_ERR_INVALID_ARG;
     }
+    
+    ESP_LOGI(TAG, "📝 Setting device configuration");
     
     // Copy configuration
     memcpy(&g_config_manager.device, device_config, sizeof(device_config_t));
@@ -188,50 +172,55 @@ esp_err_t config_update_discovered_device(const char* device_name,
                                          const char* write_char_uuid,
                                          const char* response_char_uuid,
                                          config_response_method_t response_method) {
-    ESP_LOGI(TAG, "🔄 UPDATING CONFIGURATION WITH DISCOVERED DEVICE");
     
     if (!g_config_manager.initialized) {
         ESP_LOGE(TAG, "❌ Configuration not initialized");
         return ESP_ERR_INVALID_STATE;
     }
     
-    // Validate input parameters
-    if (!device_name || !device_address || !service_uuid || 
-        !write_char_uuid || !response_char_uuid) {
-        ESP_LOGE(TAG, "❌ Invalid parameters (NULL pointers)");
-        return ESP_ERR_INVALID_ARG;
-    }
+    ESP_LOGI(TAG, "🔧 UPDATING CONFIGURATION WITH DISCOVERED DEVICE");
+    ESP_LOGI(TAG, "  📱 Device Name: %s", device_name ? device_name : "NULL");
+    ESP_LOGI(TAG, "  📍 Device Address: %s", device_address ? device_address : "NULL");
+    ESP_LOGI(TAG, "  🔧 Service UUID: %s", service_uuid ? service_uuid : "NULL");
+    ESP_LOGI(TAG, "  ✍️ Write Char UUID: %s", write_char_uuid ? write_char_uuid : "NULL");
+    ESP_LOGI(TAG, "  📨 Response Char UUID: %s", response_char_uuid ? response_char_uuid : "NULL");
+    ESP_LOGI(TAG, "  📡 Response Method: %s", config_response_method_to_string(response_method));
     
-    ESP_LOGI(TAG, "  📱 Device: %s", device_name);
-    ESP_LOGI(TAG, "  📍 Address: %s", device_address);
-    ESP_LOGI(TAG, "  🔧 Service UUID: %s", service_uuid);
-    ESP_LOGI(TAG, "  ✍️ Write UUID: %s", write_char_uuid);
-    ESP_LOGI(TAG, "  📨 Response UUID: %s", response_char_uuid);
-    ESP_LOGI(TAG, "  📡 Response method: %s", config_response_method_to_string(response_method));
-    
-    // Update configuration
     device_config_t* config = &g_config_manager.device;
     
-    strncpy(config->device_name, device_name, CONFIG_MAX_DEVICE_NAME_LEN - 1);
-    config->device_name[CONFIG_MAX_DEVICE_NAME_LEN - 1] = '\0';
+    // Update device configuration
+    if (device_name) {
+        strncpy(config->device_name, device_name, sizeof(config->device_name) - 1);
+        config->device_name[sizeof(config->device_name) - 1] = '\0';
+    }
     
-    strncpy(config->device_address, device_address, CONFIG_MAX_DEVICE_ADDR_LEN - 1);
-    config->device_address[CONFIG_MAX_DEVICE_ADDR_LEN - 1] = '\0';
+    if (device_address) {
+        strncpy(config->device_address, device_address, sizeof(config->device_address) - 1);
+        config->device_address[sizeof(config->device_address) - 1] = '\0';
+    }
     
-    strncpy(config->service_uuid, service_uuid, CONFIG_MAX_UUID_LEN - 1);
-    config->service_uuid[CONFIG_MAX_UUID_LEN - 1] = '\0';
+    if (service_uuid) {
+        strncpy(config->service_uuid, service_uuid, sizeof(config->service_uuid) - 1);
+        config->service_uuid[sizeof(config->service_uuid) - 1] = '\0';
+    }
     
-    strncpy(config->write_char_uuid, write_char_uuid, CONFIG_MAX_UUID_LEN - 1);
-    config->write_char_uuid[CONFIG_MAX_UUID_LEN - 1] = '\0';
+    if (write_char_uuid) {
+        strncpy(config->write_char_uuid, write_char_uuid, sizeof(config->write_char_uuid) - 1);
+        config->write_char_uuid[sizeof(config->write_char_uuid) - 1] = '\0';
+    }
     
-    strncpy(config->response_char_uuid, response_char_uuid, CONFIG_MAX_UUID_LEN - 1);
-    config->response_char_uuid[CONFIG_MAX_UUID_LEN - 1] = '\0';
+    if (response_char_uuid) {
+        strncpy(config->response_char_uuid, response_char_uuid, sizeof(config->response_char_uuid) - 1);
+        config->response_char_uuid[sizeof(config->response_char_uuid) - 1] = '\0';
+    }
     
     config->response_method = response_method;
-    config->valid = true;
     config->last_updated = esp_timer_get_time() / 1000;
     
-    ESP_LOGI(TAG, "✅ Configuration updated with discovered device");
+    // Validate the updated configuration
+    config->valid = validate_device_config(config);
+    
+    ESP_LOGI(TAG, "  ✅ Configuration updated (valid: %s)", config->valid ? "YES" : "NO");
     
     return ESP_OK;
 }
@@ -241,7 +230,7 @@ bool config_is_device_valid(void) {
         return false;
     }
     
-    return validate_device_config(&g_config_manager.device);
+    return g_config_manager.device.valid;
 }
 
 size_t config_get_file_size(void) {
@@ -260,7 +249,7 @@ void config_print_current(void) {
     
     const device_config_t* config = &g_config_manager.device;
     
-    ESP_LOGI(TAG, "📋 CURRENT DEVICE CONFIGURATION:");
+    ESP_LOGI(TAG, "📋 CURRENT CONFIGURATION:");
     ESP_LOGI(TAG, "  ✅ Valid: %s", config->valid ? "YES" : "NO");
     ESP_LOGI(TAG, "  📱 Device Name: '%s'", config->device_name);
     ESP_LOGI(TAG, "  📍 Device Address: '%s'", config->device_address);
@@ -301,7 +290,7 @@ static esp_err_t ensure_spiffs_mounted(void) {
     
     esp_vfs_spiffs_conf_t conf = {
         .base_path = "/spiffs",
-        .partition_label = NULL,
+        .partition_label = NULL,  // Will use first SPIFFS partition found
         .max_files = 5,
         .format_if_mount_failed = true
     };
@@ -322,8 +311,10 @@ static esp_err_t ensure_spiffs_mounted(void) {
     size_t total = 0, used = 0;
     ret = esp_spiffs_info(NULL, &total, &used);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "❌ Failed to get SPIFFS partition information (%s)", esp_err_to_name(ret));
+        ESP_LOGW(TAG, "⚠️ Could not get SPIFFS partition information (%s)", esp_err_to_name(ret));
+        ESP_LOGI(TAG, "✅ SPIFFS mounted successfully (size info unavailable)");
     } else {
+        ESP_LOGI(TAG, "✅ SPIFFS mounted successfully");
         ESP_LOGI(TAG, "📊 SPIFFS: %d KB total, %d KB used", total / 1024, used / 1024);
     }
     
@@ -459,57 +450,73 @@ static esp_err_t device_config_from_json(const cJSON* json, device_config_t* con
         return ESP_ERR_INVALID_ARG;
     }
     
-    // Initialize config
+    // Initialize with defaults first
     init_default_config(config);
     
-    // Parse JSON fields
-    cJSON* valid = cJSON_GetObjectItem(json, "valid");
+    // Extract JSON values
+    const cJSON* valid = cJSON_GetObjectItem(json, "valid");
+    const cJSON* device_name = cJSON_GetObjectItem(json, "device_name");
+    const cJSON* device_address = cJSON_GetObjectItem(json, "device_address");
+    const cJSON* service_uuid = cJSON_GetObjectItem(json, "service_uuid");
+    const cJSON* write_char_uuid = cJSON_GetObjectItem(json, "write_char_uuid");
+    const cJSON* response_char_uuid = cJSON_GetObjectItem(json, "response_char_uuid");
+    const cJSON* response_method = cJSON_GetObjectItem(json, "response_method");
+    const cJSON* last_updated = cJSON_GetObjectItem(json, "last_updated");
+    
+    // Update configuration from JSON
     if (cJSON_IsBool(valid)) {
         config->valid = cJSON_IsTrue(valid);
     }
     
-    cJSON* device_name = cJSON_GetObjectItem(json, "device_name");
-    if (cJSON_IsString(device_name)) {
-        strncpy(config->device_name, device_name->valuestring, CONFIG_MAX_DEVICE_NAME_LEN - 1);
+    if (cJSON_IsString(device_name) && device_name->valuestring) {
+        strncpy(config->device_name, device_name->valuestring, sizeof(config->device_name) - 1);
+        config->device_name[sizeof(config->device_name) - 1] = '\0';
     }
     
-    cJSON* device_address = cJSON_GetObjectItem(json, "device_address");
-    if (cJSON_IsString(device_address)) {
-        strncpy(config->device_address, device_address->valuestring, CONFIG_MAX_DEVICE_ADDR_LEN - 1);
+    if (cJSON_IsString(device_address) && device_address->valuestring) {
+        strncpy(config->device_address, device_address->valuestring, sizeof(config->device_address) - 1);
+        config->device_address[sizeof(config->device_address) - 1] = '\0';
     }
     
-    cJSON* service_uuid = cJSON_GetObjectItem(json, "service_uuid");
-    if (cJSON_IsString(service_uuid)) {
-        strncpy(config->service_uuid, service_uuid->valuestring, CONFIG_MAX_UUID_LEN - 1);
+    if (cJSON_IsString(service_uuid) && service_uuid->valuestring) {
+        strncpy(config->service_uuid, service_uuid->valuestring, sizeof(config->service_uuid) - 1);
+        config->service_uuid[sizeof(config->service_uuid) - 1] = '\0';
     }
     
-    cJSON* write_char_uuid = cJSON_GetObjectItem(json, "write_char_uuid");
-    if (cJSON_IsString(write_char_uuid)) {
-        strncpy(config->write_char_uuid, write_char_uuid->valuestring, CONFIG_MAX_UUID_LEN - 1);
+    if (cJSON_IsString(write_char_uuid) && write_char_uuid->valuestring) {
+        strncpy(config->write_char_uuid, write_char_uuid->valuestring, sizeof(config->write_char_uuid) - 1);
+        config->write_char_uuid[sizeof(config->write_char_uuid) - 1] = '\0';
     }
     
-    cJSON* response_char_uuid = cJSON_GetObjectItem(json, "response_char_uuid");
-    if (cJSON_IsString(response_char_uuid)) {
-        strncpy(config->response_char_uuid, response_char_uuid->valuestring, CONFIG_MAX_UUID_LEN - 1);
+    if (cJSON_IsString(response_char_uuid) && response_char_uuid->valuestring) {
+        strncpy(config->response_char_uuid, response_char_uuid->valuestring, sizeof(config->response_char_uuid) - 1);
+        config->response_char_uuid[sizeof(config->response_char_uuid) - 1] = '\0';
     }
     
-    cJSON* response_method = cJSON_GetObjectItem(json, "response_method");
-    if (cJSON_IsString(response_method)) {
+    if (cJSON_IsString(response_method) && response_method->valuestring) {
         config->response_method = config_response_method_from_string(response_method->valuestring);
     }
     
-    cJSON* last_updated = cJSON_GetObjectItem(json, "last_updated");
     if (cJSON_IsNumber(last_updated)) {
         config->last_updated = (uint32_t)last_updated->valuedouble;
     }
+    
+    // Re-validate configuration after loading
+    config->valid = validate_device_config(config);
     
     return ESP_OK;
 }
 
 static void init_default_config(device_config_t* config) {
     memset(config, 0, sizeof(device_config_t));
+    
     config->valid = false;
-    config->response_method = CONFIG_RESPONSE_METHOD_NOTIFY;  // Default to notify
+    strcpy(config->device_name, "");
+    strcpy(config->device_address, "");
+    strcpy(config->service_uuid, "");
+    strcpy(config->write_char_uuid, "");
+    strcpy(config->response_char_uuid, "");
+    config->response_method = CONFIG_RESPONSE_METHOD_READ;
     config->last_updated = 0;
 }
 
@@ -518,12 +525,7 @@ static bool validate_device_config(const device_config_t* config) {
         return false;
     }
     
-    // Check if configuration is marked as valid
-    if (!config->valid) {
-        return false;
-    }
-    
-    // Check required string fields are not empty
+    // Check if all required fields are present
     if (strlen(config->device_name) == 0 ||
         strlen(config->device_address) == 0 ||
         strlen(config->service_uuid) == 0 ||
@@ -552,18 +554,11 @@ static bool is_valid_mac_address(const char* mac) {
         return false;
     }
     
-    // Check format XX:XX:XX:XX:XX:XX
     for (int i = 0; i < 17; i++) {
         if (i % 3 == 2) {
-            if (mac[i] != ':') {
-                return false;
-            }
+            if (mac[i] != ':') return false;
         } else {
-            if (!((mac[i] >= '0' && mac[i] <= '9') ||
-                  (mac[i] >= 'A' && mac[i] <= 'F') ||
-                  (mac[i] >= 'a' && mac[i] <= 'f'))) {
-                return false;
-            }
+            if (!isxdigit((unsigned char)mac[i])) return false;
         }
     }
     
@@ -575,42 +570,34 @@ static bool is_valid_uuid(const char* uuid) {
         return false;
     }
     
-    int len = strlen(uuid);
+    size_t len = strlen(uuid);
     
-    // Support both 4-character short UUIDs (like "fff0") and full UUIDs
+    // Support both short UUIDs (4 chars) and full UUIDs (36 chars with dashes)
+    if (len != 4 && len != 36) {
+        return false;
+    }
+    
+    // For 4-character short UUIDs, just check if all are hex digits
     if (len == 4) {
-        // Short UUID - just check hex characters
         for (int i = 0; i < 4; i++) {
-            if (!((uuid[i] >= '0' && uuid[i] <= '9') ||
-                  (uuid[i] >= 'A' && uuid[i] <= 'F') ||
-                  (uuid[i] >= 'a' && uuid[i] <= 'f'))) {
+            if (!isxdigit((unsigned char)uuid[i])) {
                 return false;
             }
         }
         return true;
     }
     
-    // Full UUID format: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
-    if (len != 36) {
-        return false;
-    }
-    
-    // Check dashes at correct positions
-    if (uuid[8] != '-' || uuid[13] != '-' || uuid[18] != '-' || uuid[23] != '-') {
-        return false;
-    }
-    
-    // Check hex characters
-    for (int i = 0; i < 36; i++) {
-        if (i == 8 || i == 13 || i == 18 || i == 23) {
-            continue;  // Skip dashes
+    // For 36-character full UUIDs, check format: XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX
+    if (len == 36) {
+        for (int i = 0; i < 36; i++) {
+            if (i == 8 || i == 13 || i == 18 || i == 23) {
+                if (uuid[i] != '-') return false;
+            } else {
+                if (!isxdigit((unsigned char)uuid[i])) return false;
+            }
         }
-        if (!((uuid[i] >= '0' && uuid[i] <= '9') ||
-              (uuid[i] >= 'A' && uuid[i] <= 'F') ||
-              (uuid[i] >= 'a' && uuid[i] <= 'f'))) {
-            return false;
-        }
+        return true;
     }
     
-    return true;
+    return false;
 }
