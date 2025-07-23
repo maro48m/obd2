@@ -203,50 +203,60 @@ static void create_pid_gauge_screen(void) {
     current_screen = pid_gauge_screen;
     lv_obj_set_style_bg_color(pid_gauge_screen, lv_color_hex(0x000000), 0);
     
+    // Scale (gauge) widget - LVGL v9
+    gauge_scale = lv_scale_create(pid_gauge_screen);
+    lv_obj_set_size(gauge_scale, LCD_H_RES, LCD_V_RES);
+    lv_obj_align(gauge_scale, LV_ALIGN_CENTER, 0, 0);
+    
+    // Configure scale properties
+    lv_scale_set_mode(gauge_scale, LV_SCALE_MODE_ROUND_INNER);
+    lv_scale_set_range(gauge_scale, 0, 8000);
+    lv_scale_set_total_tick_count(gauge_scale, 9);
+
+    lv_scale_set_major_tick_every(gauge_scale, 1);
+    lv_obj_set_style_translate_x(gauge_scale, 10, LV_PART_INDICATOR);
+    
+    // Style the scale - using correct LVGL v9 parts
+    lv_obj_set_style_arc_color(gauge_scale, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_arc_width(gauge_scale, 8, LV_PART_MAIN);
+    lv_obj_set_style_text_color(gauge_scale, lv_color_hex(0xFFFFFF), LV_PART_ITEMS);
+    
+    // Create a needle indicator
+    gauge_needle = lv_line_create(gauge_scale);
+    lv_obj_set_style_line_width(gauge_needle, 6, LV_PART_MAIN);
+    lv_obj_set_style_line_color(gauge_needle, lv_palette_main(LV_PALETTE_RED), 0);
+    lv_obj_set_style_line_rounded(gauge_needle, true, LV_PART_MAIN);
+    
+
     // Title
     gauge_title_label = lv_label_create(pid_gauge_screen);
     lv_obj_set_style_text_color(gauge_title_label, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_text_font(gauge_title_label, &lv_font_montserrat_16, 0);
-    lv_obj_align(gauge_title_label, LV_ALIGN_TOP_MID, 0, 10);
+    lv_obj_align(gauge_title_label, LV_ALIGN_CENTER, 0, 30);
     lv_label_set_text(gauge_title_label, "PID Data");
-    
-    // Scale (gauge) widget - LVGL v9
-    gauge_scale = lv_scale_create(pid_gauge_screen);
-    lv_obj_set_size(gauge_scale, 200, 200);
-    lv_obj_align(gauge_scale, LV_ALIGN_CENTER, 0, -20);
-    
-    // Configure scale properties
-    lv_scale_set_mode(gauge_scale, LV_SCALE_MODE_ROUND_OUTER);
-    lv_scale_set_range(gauge_scale, 0, 6000);
-    lv_scale_set_total_tick_count(gauge_scale, 11);
-    lv_scale_set_major_tick_every(gauge_scale, 5);
-    
-    // Style the scale - using correct LVGL v9 parts
-    lv_obj_set_style_arc_color(gauge_scale, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_arc_width(gauge_scale, 4, LV_PART_MAIN);
-    lv_obj_set_style_text_color(gauge_scale, lv_color_hex(0xFFFFFF), LV_PART_ITEMS);
-    lv_obj_set_style_line_color(gauge_scale, lv_color_hex(0x00A8FF), LV_PART_INDICATOR);
-    lv_obj_set_style_line_width(gauge_scale, 6, LV_PART_INDICATOR);
-    
-    // Create a simple arc as needle indicator
-    gauge_needle = lv_arc_create(gauge_scale);
-    lv_obj_set_size(gauge_needle, 160, 160);
-    lv_obj_center(gauge_needle);
-    lv_arc_set_range(gauge_needle, 0, 6000);
-    lv_arc_set_value(gauge_needle, 0);
-    lv_arc_set_bg_angles(gauge_needle, 135, 45);  // 270 degree range
-    lv_obj_set_style_arc_width(gauge_needle, 8, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(gauge_needle, lv_color_hex(0xFF0000), LV_PART_INDICATOR);
-    lv_obj_set_style_arc_width(gauge_needle, 0, LV_PART_MAIN);  // Hide background arc
-    
+
     // Value label
     gauge_value_label = lv_label_create(pid_gauge_screen);
     lv_obj_set_style_text_color(gauge_value_label, lv_color_hex(0x00A8FF), 0);
     lv_obj_set_style_text_font(gauge_value_label, &lv_font_montserrat_24, 0);
-    lv_obj_align(gauge_value_label, LV_ALIGN_CENTER, 0, 60);
+    lv_obj_align(gauge_value_label, LV_ALIGN_BOTTOM_MID, 0, -60);
     lv_label_set_text(gauge_value_label, "-- --");
     
     lv_scr_load(pid_gauge_screen);
+}
+
+
+// PID update functions
+void update_pid_gauge(const char *pid_name, const char *value, float min_val, float max_val) {
+    if (!gauge_title_label || !gauge_value_label || !gauge_scale || !gauge_needle) return;
+    
+    lv_label_set_text(gauge_title_label, pid_name);
+    lv_label_set_text(gauge_value_label, value);
+    
+    // Update gauge needle position
+    float numeric_value = atof(value);
+    // Update the arc needle position
+    lv_scale_set_line_needle_value(gauge_scale,gauge_needle,LCD_V_RES/2-30, (int32_t)numeric_value);
 }
 
 static void create_pid_numeric_screen(void) {
@@ -415,22 +425,7 @@ void show_settings_screen(void) {
     }
 }
 
-// PID update functions
-void update_pid_gauge(const char *pid_name, const char *value, float min_val, float max_val) {
-    if (!gauge_title_label || !gauge_value_label || !gauge_scale || !gauge_needle) return;
-    
-    lv_label_set_text(gauge_title_label, pid_name);
-    lv_label_set_text(gauge_value_label, value);
-    
-    // Update gauge needle position
-    float numeric_value = atof(value);
-    float percentage = ((numeric_value - min_val) / (max_val - min_val)) * 100.0f;
-    if (percentage < 0) percentage = 0;
-    if (percentage > 100) percentage = 100;
-    
-    // Update the arc needle position
-    lv_arc_set_value(gauge_needle, (int32_t)percentage);
-}
+
 
 void update_pid_numeric(const char *pid_name, const char *value, const char *unit) {
     if (!numeric_title_label || !numeric_value_label || !numeric_unit_label) return;

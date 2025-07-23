@@ -360,16 +360,63 @@ lv_display_t *init_display()
     ESP_ERROR_CHECK(esp_lcd_touch_new_i2c_cst816s(tp_io_handle, &tp_cfg, &tp));
 
     ESP_LOGI(TAG, "🎨 Configure LVGL buffers");
-    size_t draw_buffer_sz = LCD_H_RES * 20 * sizeof(lv_color_t);
-    void *buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
-    assert(buf1);
-    void *buf2 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
-    assert(buf2);
-    ESP_LOGI(TAG, "✅ Draw buffers allocated (%zu bytes each)", draw_buffer_sz);
 
-    lv_display_set_buffers(disp, buf1, buf2, draw_buffer_sz, LV_DISPLAY_RENDER_MODE_PARTIAL);
+// Check available memory first
+ESP_LOGI(TAG, "📊 Available memory: %ld bytes, largest block: %d bytes", 
+         esp_get_free_heap_size(), 
+         heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
+
+// Use conservative buffer size (your original working size, just slightly larger)
+size_t draw_buffer_sz = LCD_H_RES * 30 * sizeof(lv_color_t); // Was 20, now 30 for slightly better quality
+ESP_LOGI(TAG, "🎨 Trying to allocate %zu bytes per buffer", draw_buffer_sz);
+
+// Try DMA memory first for better performance
+void *buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
+void *buf2 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
+
+if (!buf1 || !buf2) {
+    ESP_LOGW(TAG, "⚠️ DMA allocation failed, trying internal memory");
+    if (buf1) { heap_caps_free(buf1); buf1 = NULL; }
+    if (buf2) { heap_caps_free(buf2); buf2 = NULL; }
+    
+    // Fallback to internal memory
+    buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_INTERNAL);
+    buf2 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_INTERNAL);
+    
+    if (!buf1 || !buf2) {
+        ESP_LOGW(TAG, "⚠️ Double buffer failed, using original single buffer");
+        if (buf1) { heap_caps_free(buf1); buf1 = NULL; }
+        if (buf2) { heap_caps_free(buf2); buf2 = NULL; }
+        
+        // Use your original working size as absolute fallback
+        draw_buffer_sz = LCD_H_RES * 20 * sizeof(lv_color_t);
+        buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
+        if (!buf1) {
+            buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_INTERNAL);
+        }
+        assert(buf1); // This should work - it's your original size
+        buf2 = NULL;
+        ESP_LOGI(TAG, "✅ Single buffer allocated (%zu bytes)", draw_buffer_sz);
+    } else {
+        ESP_LOGI(TAG, "✅ Double buffers allocated in internal memory (%zu bytes each)", draw_buffer_sz);
+    }
+} else {
+    ESP_LOGI(TAG, "✅ Double buffers allocated in DMA memory (%zu bytes each)", draw_buffer_sz);
+}
+
+// Setup buffers
+if (buf2) {
+    lv_display_set_buffers(disp, buf1, buf2, draw_buffer_sz / sizeof(lv_color_t), LV_DISPLAY_RENDER_MODE_PARTIAL);
+} else {
+    lv_display_set_buffers(disp, buf1, NULL, draw_buffer_sz / sizeof(lv_color_t), LV_DISPLAY_RENDER_MODE_PARTIAL);
+}
     lv_display_set_flush_cb(disp, lvgl_flush_cb);
     lv_display_set_user_data(disp, panel_handle);
+
+    // QUALITY IMPROVEMENT: Configure display properties
+    lv_obj_t *scr = lv_disp_get_scr_act(disp);
+    lv_obj_set_style_bg_color(scr, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
 
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
