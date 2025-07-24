@@ -1050,6 +1050,7 @@ void ble_set_elm327_validated(uint16_t conn_handle, bool is_elm327) {
                 // Update main module with current device info and mark as validated
                 update_current_device_info(discovered_devices[i].name, addr_str);
                 mark_current_device_validated(true);
+                
             }
             
             device_found = true;
@@ -1065,7 +1066,7 @@ void ble_set_elm327_validated(uint16_t conn_handle, bool is_elm327) {
     if (is_elm327) {
         ESP_LOGI(TAG, "🎉 ELM327 DEVICE VALIDATED");
         current_state = BLE_STATE_CONNECTED;
-        
+        update_connection_status(STATUS_CONNECTED);
         if (using_saved_device) {
             ESP_LOGI(TAG, "✅ SAVED DEVICE VALIDATION COMPLETE - PROCEEDING TO INITIALIZATION");
             elm327_connect_final(&discovered_devices[0]);
@@ -1075,6 +1076,7 @@ void ble_set_elm327_validated(uint16_t conn_handle, bool is_elm327) {
         }
     } else {
         ESP_LOGW(TAG, "❌ Device failed ELM327 validation");
+        update_connection_status(STATUS_ERROR);
         
         if (using_saved_device) {
             ESP_LOGE(TAG, "❌ SAVED DEVICE FAILED ELM327 VALIDATION!");
@@ -1363,9 +1365,11 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
             ESP_LOGI(TAG, "  Status: %d", event->connect.status);
             ESP_LOGI(TAG, "  Connection handle: %d", event->connect.conn_handle);
             ESP_LOGI(TAG, "  Using saved device: %s", using_saved_device ? "YES" : "NO");
+
             
             if (event->connect.status == 0) {
                 current_conn_handle = event->connect.conn_handle;
+                update_connection_status(STATUS_TESTING);
                 
                 if (using_saved_device) {
                     ESP_LOGI(TAG, "✅ DIRECT CONNECTION SUCCESSFUL");
@@ -1392,6 +1396,7 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
                 }
             } else {
                 ESP_LOGE(TAG, "❌ Connection failed: %d", event->connect.status);
+                update_connection_status(STATUS_ERROR);
                 
                 if (using_saved_device) {
                     ESP_LOGE(TAG, "❌ Direct connection to saved device failed");
@@ -1415,6 +1420,7 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
             
             current_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             current_state = BLE_STATE_IDLE;
+            update_connection_status(STATUS_ERROR);
             
             // Mark device as not validated when disconnected
             ESP_LOGI(TAG, "📝 Marking device as not validated due to disconnection");
@@ -1507,6 +1513,7 @@ void on_ble_sync(void) {
     // Check for saved device configuration first
     if (ble_connect_to_saved_device()) {
         ESP_LOGI(TAG, "🎯 Using saved device configuration - skipping discovery");
+        update_connection_status(STATUS_CONNECTING);
         return;
     }
     
@@ -1551,9 +1558,11 @@ static void start_ble_scanning(void) {
     if (rc != 0) {
         ESP_LOGE(TAG, "❌ Failed to start scanning: %d", rc);
         current_state = BLE_STATE_IDLE;
+        update_connection_status(STATUS_ERROR);
     } else {
         ESP_LOGI(TAG, "✅ BLE scanning started successfully");
         ESP_LOGI(TAG, "🔍 Looking for potential ELM327 devices...");
+        update_connection_status(STATUS_SCANNING);
     }
 }
 
@@ -1581,7 +1590,8 @@ void test_next_device(void) {
 
     
     current_state = BLE_STATE_CONNECTING;
-    
+    update_connection_status(STATUS_CONNECTING);
+
     int rc = ble_gap_connect(BLE_OWN_ADDR_PUBLIC, &device->addr, 
                             CONNECTION_TIMEOUT_MS, NULL, 
                             gap_event_handler, NULL);
@@ -1589,6 +1599,7 @@ void test_next_device(void) {
     if (rc != 0) {
         ESP_LOGE(TAG, "❌ Failed to initiate connection: %d", rc);
         current_test_device++;
+        update_connection_status(STATUS_ERROR);
         test_next_device();
     } else {
         ESP_LOGI(TAG, "✅ Connection attempt initiated");

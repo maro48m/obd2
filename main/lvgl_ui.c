@@ -121,14 +121,14 @@ void transition_to_screen(screen_type_t screen_type) {
 static void create_connection_screen(void) {
     connection_screen = lv_obj_create(NULL);
     current_screen = connection_screen;
-    lv_obj_set_style_bg_color(connection_screen, lv_color_hex(0x1E1E1E), 0);
+    lv_obj_set_style_bg_color(connection_screen, lv_color_hex(0x000000), 0);
     
     // Title
     lv_obj_t *title = lv_label_create(connection_screen);
     lv_label_set_text(title, "OBD2 Scanner");
     lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_text_font(title, &lv_font_montserrat_24, 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 20);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 40);
     
     // Spinner for activity indication
     connection_spinner = lv_spinner_create(connection_screen);
@@ -141,7 +141,7 @@ static void create_connection_screen(void) {
     lv_obj_set_style_text_color(connection_status_label, lv_color_hex(0x00A8FF), 0);
     lv_obj_set_style_text_font(connection_status_label, &lv_font_montserrat_18, 0);
     lv_obj_align(connection_status_label, LV_ALIGN_CENTER, 0, 20);
-    lv_label_set_text(connection_status_label, "Initializing...");
+    lv_label_set_text(connection_status_label, "Inicjalizacja...");
     
     // Device label
     connection_device_label = lv_label_create(connection_screen);
@@ -154,7 +154,7 @@ static void create_connection_screen(void) {
     connection_details_label = lv_label_create(connection_screen);
     lv_obj_set_style_text_color(connection_details_label, lv_color_hex(0xAAAAAA), 0);
     lv_obj_set_style_text_font(connection_details_label, &lv_font_montserrat_12, 0);
-    lv_obj_align(connection_details_label, LV_ALIGN_BOTTOM_MID, 0, -20);
+    lv_obj_align(connection_details_label, LV_ALIGN_CENTER, 0, 80);
     lv_label_set_text(connection_details_label, "");
     
     lv_scr_load(connection_screen);
@@ -163,7 +163,7 @@ static void create_connection_screen(void) {
 static void create_no_device_screen(void) {
     no_device_screen = lv_obj_create(NULL);
     current_screen = no_device_screen;
-    lv_obj_set_style_bg_color(no_device_screen, lv_color_hex(0x2D1B1B), 0);
+    lv_obj_set_style_bg_color(no_device_screen, lv_color_hex(0x000000), 0);
     
     // Error icon (using text)
     lv_obj_t *error_icon = lv_label_create(no_device_screen);
@@ -174,7 +174,7 @@ static void create_no_device_screen(void) {
     
     // Title
     no_device_title_label = lv_label_create(no_device_screen);
-    lv_label_set_text(no_device_title_label, "No Device Found");
+    lv_label_set_text(no_device_title_label, "BRAK URZADZENIA");
     lv_obj_set_style_text_color(no_device_title_label, lv_color_hex(0xFF4444), 0);
     lv_obj_set_style_text_font(no_device_title_label, &lv_font_montserrat_20, 0);
     lv_obj_align(no_device_title_label, LV_ALIGN_CENTER, 0, -10);
@@ -190,7 +190,7 @@ static void create_no_device_screen(void) {
     
     // Retry instruction
     no_device_retry_label = lv_label_create(no_device_screen);
-    lv_label_set_text(no_device_retry_label, "Touch to retry scan");
+    lv_label_set_text(no_device_retry_label, "Dotknij, aby skanowac ponownie");
     lv_obj_set_style_text_color(no_device_retry_label, lv_color_hex(0x00A8FF), 0);
     lv_obj_set_style_text_font(no_device_retry_label, &lv_font_montserrat_12, 0);
     lv_obj_align(no_device_retry_label, LV_ALIGN_BOTTOM_MID, 0, -20);
@@ -212,9 +212,9 @@ static void create_pid_gauge_screen(void) {
     lv_scale_set_mode(gauge_scale, LV_SCALE_MODE_ROUND_INNER);
     lv_scale_set_range(gauge_scale, 0, 8000);
     lv_scale_set_total_tick_count(gauge_scale, 9);
-
     lv_scale_set_major_tick_every(gauge_scale, 1);
-    lv_obj_set_style_translate_x(gauge_scale, 10, LV_PART_INDICATOR);
+    lv_obj_set_style_length(gauge_scale, 14, LV_PART_INDICATOR);
+    lv_obj_set_style_line_width(gauge_scale, 0, LV_PART_INDICATOR);
     
     // Style the scale - using correct LVGL v9 parts
     lv_obj_set_style_arc_color(gauge_scale, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
@@ -224,22 +224,28 @@ static void create_pid_gauge_screen(void) {
     // Create a needle indicator
     gauge_needle = lv_line_create(gauge_scale);
     lv_obj_set_style_line_width(gauge_needle, 6, LV_PART_MAIN);
-    lv_obj_set_style_line_color(gauge_needle, lv_palette_main(LV_PALETTE_RED), 0);
+    lv_obj_set_style_line_color(gauge_needle, lv_color_hex(0xFA0000), LV_PART_MAIN);
     lv_obj_set_style_line_rounded(gauge_needle, true, LV_PART_MAIN);
+
+     static lv_style_t main_line_style;
+    lv_style_init(&main_line_style);
+    /* Main line properties */
+    lv_style_set_pad_gap(&main_line_style, 10);
+    lv_obj_add_style(gauge_scale, &main_line_style, LV_PART_INDICATOR);
     
 
     // Title
     gauge_title_label = lv_label_create(pid_gauge_screen);
     lv_obj_set_style_text_color(gauge_title_label, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_text_font(gauge_title_label, &lv_font_montserrat_16, 0);
-    lv_obj_align(gauge_title_label, LV_ALIGN_CENTER, 0, 30);
-    lv_label_set_text(gauge_title_label, "PID Data");
+    lv_obj_align(gauge_title_label, LV_ALIGN_CENTER, 0, -80);
+    lv_label_set_text(gauge_title_label, "Dane PID");
 
     // Value label
     gauge_value_label = lv_label_create(pid_gauge_screen);
     lv_obj_set_style_text_color(gauge_value_label, lv_color_hex(0x00A8FF), 0);
-    lv_obj_set_style_text_font(gauge_value_label, &lv_font_montserrat_24, 0);
-    lv_obj_align(gauge_value_label, LV_ALIGN_BOTTOM_MID, 0, -60);
+    lv_obj_set_style_text_font(gauge_value_label, &lv_font_montserrat_32, 0);
+    lv_obj_align(gauge_value_label, LV_ALIGN_BOTTOM_MID, 0, LCD_V_RES/4);
     lv_label_set_text(gauge_value_label, "-- --");
     
     lv_scr_load(pid_gauge_screen);
@@ -256,7 +262,7 @@ void update_pid_gauge(const char *pid_name, const char *value, float min_val, fl
     // Update gauge needle position
     float numeric_value = atof(value);
     // Update the arc needle position
-    lv_scale_set_line_needle_value(gauge_scale,gauge_needle,LCD_V_RES/2-30, (int32_t)numeric_value);
+    lv_scale_set_line_needle_value(gauge_scale,gauge_needle,-30, (int32_t)numeric_value);
 }
 
 static void create_pid_numeric_screen(void) {
@@ -291,7 +297,7 @@ static void create_pid_numeric_screen(void) {
 static void create_pid_bar_screen(void) {
     pid_bar_screen = lv_obj_create(NULL);
     current_screen = pid_bar_screen;
-    lv_obj_set_style_bg_color(pid_bar_screen, lv_color_hex(0x0F1419), 0);
+    lv_obj_set_style_bg_color(pid_bar_screen, lv_color_hex(0x000000), 0);
     
     // Title
     bar_title_label = lv_label_create(pid_bar_screen);
@@ -329,7 +335,7 @@ static void create_pid_bar_screen(void) {
 static void create_settings_screen(void) {
     settings_screen = lv_obj_create(NULL);
     current_screen = settings_screen;
-    lv_obj_set_style_bg_color(settings_screen, lv_color_hex(0x2A1A4A), 0);
+    lv_obj_set_style_bg_color(settings_screen, lv_color_hex(0x000000), 0);
     
     // Title
     settings_title_label = lv_label_create(settings_screen);
@@ -469,12 +475,12 @@ void lvgl_ui_update_pid(const char *pid_name, const char *value) {
 // Helper functions
 static const char* connection_status_to_string(connection_status_t status) {
     switch (status) {
-        case STATUS_SCANNING: return "Scanning for devices...";
-        case STATUS_CONNECTING: return "Connecting to device...";
-        case STATUS_TESTING: return "Testing connection...";
-        case STATUS_CONNECTED: return "Connected";
-        case STATUS_ERROR: return "Connection failed";
-        default: return "Unknown status";
+        case STATUS_SCANNING: return "Szukanie OBD2...";
+        case STATUS_CONNECTING: return "Laczenie...";
+        case STATUS_TESTING: return "Sprawdzanie polaczenia...";
+        case STATUS_CONNECTED: return "Polaczone";
+        case STATUS_ERROR: return "Blad polaczenia";
+        default: return "Nieznany status";
     }
 }
 

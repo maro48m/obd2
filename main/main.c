@@ -581,7 +581,7 @@ void mark_current_device_validated(bool validated) {
     }
 }
 
-static void update_connection_status(connection_status_t status) {
+void update_connection_status(connection_status_t status) {
     if (current_connection_status != status) {
         ESP_LOGI(TAG, "🔄 CONNECTION STATUS CHANGE: %d -> %d", current_connection_status, status);
         current_connection_status = status;

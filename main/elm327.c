@@ -1094,7 +1094,7 @@ static void start_elm327_initialization(void) {
     ESP_LOGI(TAG, "  📤 Write handle: %d", current_device.working_write_handle);
     ESP_LOGI(TAG, "  📢 Notify handle: %d", current_device.working_notify_handle);
     ESP_LOGI(TAG, "  📖 Read handle: %d", current_device.working_read_handle);
-    
+    update_connection_status(STATUS_TESTING);
     send_next_init_command();
 }
 

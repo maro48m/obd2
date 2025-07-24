@@ -129,6 +129,8 @@ typedef enum {
     STATUS_ERROR
 } connection_status_t;
 
+void update_connection_status(connection_status_t status);
+
 #ifdef __cplusplus
 } /*extern "C"*/
 #endif
