@@ -1,0 +1,273 @@
+[0;32mI (802) MAIN: 📡 Install panel IO for ST77916[0m
+[0;32mI (807) MAIN: 🖥️ Install ST77916 panel driver[0m
+[0;32mI (811) gpio: GPIO[47]| InputEn: 0| OutputEn: 1| OpenDrain: 0| Pullup: 0| Pulldown: 0| Intr:0 [0m
+[0;32mI (819) st77916: LCD panel create success, version: 1.0.1[0m
+[0;32mI (824) MAIN: 🔄 Initializing LCD panel[0m
+[0;32mI (1105) MAIN: ✅ LCD panel initialized and turned on[0m
+[0;32mI (1105) MAIN: 👆 Initialize touch controller[0m
+[0;32mI (1105) MAIN: 🚌 Initialize I2C master bus for touch[0m
+[0;32mI (1108) MAIN: 👆 Initialize touch controller CST816S[0m
+[0;32mI (1113) gpio: GPIO[41]| InputEn: 1| OutputEn: 0| OpenDrain: 0| Pullup: 0| Pulldown: 0| Intr:2 [0m
+[0;32mI (1121) gpio: GPIO[40]| InputEn: 0| OutputEn: 1| OpenDrain: 0| Pullup: 0| Pulldown: 0| Intr:0 [0m
+[0;32mI (1530) CST816S: IC id: 182[0m
+[0;32mI (1531) MAIN: 🎨 Configure LVGL buffers[0m
+[0;32mI (1531) MAIN: 📊 Available memory: 165440 bytes, largest block: 102400 bytes[0m
+[0;32mI (1533) MAIN: 🎨 Trying to allocate 0 bytes per buffer[0m
+[0;32mI (1538) MAIN: 🎨 Trying to allocate 32400 bytes per buffer[0m
+[0;32mI (1544) MAIN: ✅ Touch input device configured[0m
+[0;32mI (1548) MAIN: 💡 Turn on LCD backlight[0m
+[0;32mI (1551) MAIN: 🎉 Display initialization complete[0m
+[0;32mI (1556) MAIN: ✅ Display system ready[0m
+[0;32mI (1560) MAIN: ⏰ Installing LVGL tick timer[0m
+[0;32mI (1564) MAIN: ✅ LVGL tick timer running (10 ms period)[0m
+[0;32mI (1569) MAIN: 🎨 Initializing user interface[0m
+[0;32mI (1573) LVGL_UI: Initializing LVGL UI system[0m
+[0;32mI (1584) LVGL_UI: UI initialized with connection screen[0m
+[0;32mI (1584) MAIN: ✅ User interface ready[0m
+[0;32mI (1586) MAIN: 💤 Installing screen off timer[0m
+[0;32mI (1590) MAIN: ✅ Screen off timer running (60000 second timeout)[0m
+[0;32mI (1596) MAIN: 🔧 Initializing ELM327 module[0m
+[0;32mI (1600) ELM327: 🔧 INITIALIZING ELM327 MODULE[0m
+[0;32mI (1604) ELM327: ✅ ELM327 module initialized successfully[0m
+[0;32mI (1610) MAIN: ✅ ELM327 module ready[0m
+[0;32mI (1613) MAIN: 🚗 Initializing OBD2 module[0m
+[0;32mI (1617) OBD2: 🚀 INITIALIZING OBD2 MODULE[0m
+[0;32mI (1621) OBD2:   Initialization start time: 1208 ms[0m
+[0;32mI (1626) OBD2:   Callback function: 0x4200d0b8[0m
+0x4200d0b8: obd2_response_cb at D:/projekty/zegarek_obd2/main/main.c:945
+[0;32mI (1630) OBD2:   📊 ELM327 state initialized:[0m
+[0;32mI (1634) OBD2:     Echo: ON[0m
+[0;32mI (1637) OBD2:     Line feeds: ON[0m
+[0;32mI (1640) OBD2:     Spaces: ON[0m
+[0;32mI (1642) OBD2:     Headers: OFF[0m
+[0;32mI (1645) OBD2:     Protocol: 0 (auto)[0m
+[0;32mI (1649) OBD2:   📋 Available PIDs:[0m
+[0;32mI (1652) OBD2:     0: RPM (010C -> 410C) [rpm][0m
+[0;32mI (1656) OBD2:     1: Speed (010D -> 410D) [km/h][0m
+[0;32mI (1661) OBD2:     2: Coolant Temp (0105 -> 4105) [°C][0m
+[0;32mI (1666) OBD2:     3: Throttle Position (0111 -> 4111) [%][0m
+[0;32mI (1671) OBD2:     4: Engine Load (0104 -> 4104) [%][0m
+[0;32mI (1675) OBD2:     5: Intake Air Temp (010F -> 410F) [°C][0m
+[0;32mI (1681) OBD2:     6: Fuel Pressure (010A -> 410A) [kPa][0m
+[0;32mI (1686) OBD2: ✅ OBD2 MODULE INITIALIZATION COMPLETE[0m
+[0;32mI (1691) OBD2:   Initialization duration: 68 ms[0m
+[0;32mI (1695) OBD2:   Total PIDs available: 7[0m
+[0;32mI (1698) OBD2:   State-aware parser enabled[0m
+[0;32mI (1702) MAIN: ✅ OBD2 module ready[0m
+[0;32mI (1706) MAIN: 📡 Initializing BLE module[0m
+[0;32mI (1710) BLE: 🔧 INITIALIZING BLE MODULE[0m
+[0;32mI (1713) BLE_INIT: BT controller compile version [d74042a][0m
+[0;32mI (1720) BLE_INIT: Bluetooth MAC: 98:3d:ae:e9:f9:3e[0m
+[0;32mI (1724) phy_init: phy_version 700,8582a7fd,Feb 10 2025,20:13:11[0m
+[0;32mI (1763) NimBLE: GAP procedure initiated: stop advertising.[0m
+
+[0;32mI (1764) NimBLE: Failed to restore IRKs from store; status=8[0m
+
+[0;32mI (1765) BLE: 📡 BLE stack synchronized[0m
+[0;32mI (1767) BLE: 🔍 CHECKING FOR SAVED DEVICE CONFIGURATION[0m
+[0;33mW (1772) BLE: ❌ Saved device configuration is invalid[0m
+[0;32mI (1777) CONFIG: 📋 CURRENT CONFIGURATION:[0m
+[0;32mI (1781) CONFIG:   ✅ Valid: NO[0m
+[0;32mI (1784) CONFIG:   📱 Device Name: ''[0m
+[0;32mI (1788) CONFIG:   📍 Device Address: ''[0m
+[0;32mI (1791) CONFIG:   🔧 Service UUID: ''[0m
+[0;32mI (1795) CONFIG:   ✍️ Write Char UUID: ''[0m
+[0;32mI (1799) CONFIG:   📨 Response Char UUID: ''[0m
+[0;32mI (1803) CONFIG:   📡 Response Method: READ[0m
+[0;32mI (1807) CONFIG:   🕐 Last Updated: 0 ms[0m
+[0;32mI (1811) BLE: 🔍 No saved device found - starting discovery scanning[0m
+[0;32mI (1818) BLE: 🔍 STARTING BLE SCANNING FOR ELM327 DEVICES[0m
+[0;32mI (1823) BLE: 📋 SCAN CONFIGURATION:[0m
+[0;32mI (1826) BLE:   Scan interval: 30.00 ms[0m
+[0;32mI (1830) BLE:   Scan window: 30.00 ms[0m
+[0;32mI (1833) BLE:   Scan duration: 10000 ms[0m
+[0;32mI (1837) BLE:   Filter duplicates: YES[0m
+[0;32mI (1840) BLE:   RSSI filtering: DISABLED (for debugging weak signals)[0m
+[0;32mI (1846) BLE: 📊 RSSI Reference:[0m
+[0;32mI (1849) BLE:   -30 to -50 dBm: Excellent (very close)[0m
+[0;32mI (1854) BLE:   -50 to -70 dBm: Good (normal operating range)[0m
+[0;32mI (1860) BLE:   -70 to -85 dBm: Weak (usable but concerning)[0m
+[0;32mI (1865) BLE:   -85 to -100 dBm: Very weak (poor quality/distant)[0m
+[0;32mI (1871) NimBLE: GAP procedure initiated: discovery; [0m
+[0;32mI (1876) NimBLE: own_addr_type=0 filter_policy=0 passive=0 limited=0 filter_duplicates=1 [0m
+[0;32mI (1884) NimBLE: duration=10000ms[0m
+[0;32mI (1887) NimBLE: [0m
+
+[0;32mI (1889) BLE: ✅ BLE scanning started successfully[0m
+[0;32mI (1893) BLE: 🔍 Looking for potential ELM327 devices...[0m
+[0;32mI (1899) BLE: ✅ BLE module initialized successfully[0m
+[0;32mI (1903) MAIN: ✅ BLE module ready and scanning started[0m
+[0;32mI (1908) MAIN: 🔧 Creating OBD2 task[0m
+[0;32mI (1912) MAIN: 🚗 OBD2 TASK STARTED[0m
+[0;32mI (1915) MAIN:    Available PIDs: 7[0m
+[0;32mI (1918) MAIN:    Task start time: 1502 ms[0m
+[0;33mW (1922) MAIN: ⚠️ ELM327 NOT CONNECTED[0m
+[0;33mW (1926) MAIN:    Connection checks: 1[0m
+[0;33mW (1929) MAIN:    Task runtime: 0.011 s[0m
+[0;33mW (1933) MAIN:    Waiting for ELM327 connection...[0m
+[0;32mI (1937) MAIN: ✅ OBD2 task created successfully[0m
+[0;32mI (1942) MAIN: 🎉 INITIALIZATION COMPLETE[0m
+[0;32mI (1946) MAIN: === STARTUP SUMMARY ===[0m
+[0;32mI (1949) MAIN:    Initialization time: 1.499 seconds[0m
+[0;32mI (1954) MAIN:    Free heap after init: 27760 bytes[0m
+[0;32mI (1958) MAIN:    Configuration system: Discovery mode[0m
+[0;32mI (1963) MAIN:    🖱️ Touch controls: Long press (3s) for config operations[0m
+[0;32mI (1970) MAIN:    Entering main loop...[0m
+[0;32mI (1974) MAIN: =======================[0m
+[0;32mI (3569) BLE: 📱 DEVICE DISCOVERED[0m
+[0;32mI (3570) BLE:   Address: cc:ba:97:15:43:3e[0m
+[0;32mI (3570) BLE:   RSSI: -73 dBm[0m
+[0;32mI (3570) BLE:   Data length: 10 bytes[0m
+[0;32mI (3571) BLE:   📛 Extracted name: 'OBDII'[0m
+[0;32mI (3575) BLE:   Name: 'OBDII'[0m
+[0;32mI (3578) BLE: 🔍 Evaluating device: 'OBDII' (RSSI: -73)[0m
+[0;32mI (3583) BLE:   Name match: YES, RSSI check: DISABLED (actual RSSI: -73 dBm)[0m
+[0;33mW (3590) BLE:   ⚠️ WARNING: Very weak signal (-73 dBm) - this is unusual at close range![0m
+[0;33mW (3598) BLE:      Normal BLE at 50cm should be -50 to -65 dBm[0m
+[0;33mW (3604) BLE:      Possible causes: weak ELM327 radio, interference, or ESP32 BLE issue[0m
+[0;32mI (3612) BLE:   🎯 Final decision: ACCEPT[0m
+[0;32mI (3615) BLE:   Potential ELM327: YES[0m
+[0;32mI (3619) BLE: 🎯 POTENTIAL ELM327 DEVICE FOUND![0m
+[0;32mI (3623) BLE: 📝 Updating main module with discovered device[0m
+[0;32mI (3629) MAIN: 📝 UPDATING CURRENT DEVICE INFO[0m
+[0;32mI (3633) MAIN:    Name: OBDII[0m
+[0;32mI (3636) MAIN:    Address: cc:ba:97:15:43:3e[0m
+[0;32mI (3640) MAIN: ✅ Current device info updated[0m
+[0;32mI (3644) BLE:   ✅ Added to device list [1/10][0m
+[0;32mI (3648) BLE: 📱 DEVICE DISCOVERED[0m
+[0;32mI (3651) BLE:   Address: cc:ba:97:15:43:3e[0m
+[0;32mI (3655) BLE:   RSSI: -70 dBm[0m
+[0;32mI (3658) BLE:   Data length: 0 bytes[0m
+[0;32mI (3661) BLE:   Name: 'Unknown'[0m
+[0;32mI (3664) BLE: 🔍 Evaluating device: 'Unknown' (RSSI: -70)[0m
+[0;32mI (3669) BLE:   Name match: NO, RSSI check: DISABLED (actual RSSI: -70 dBm)[0m
+[0;32mI (3676) BLE:   🎯 Final decision: REJECT[0m
+[0;32mI (3680) BLE:   Potential ELM327: NO[0m
+[0;33mW (10409) MAIN: ⚠️ LOW HEAP WARNING[0m
+[0;33mW (10409) MAIN:    Current free heap: 27760 bytes[0m
+[0;33mW (10410) MAIN:    Minimum reached: 27760 bytes[0m
+[0;33mW (10411) MAIN:    Threshold: 100000 bytes[0m
+[0;32mI (11890) BLE: 🔍 SCANNING COMPLETE[0m
+[0;32mI (11891) BLE:   Total devices found: 1[0m
+[0;32mI (11891) BLE: 📋 DISCOVERED DEVICE LIST:[0m
+[0;32mI (11891) BLE:   Device 1: 'OBDII' (cc:ba:97:15:43:3e) RSSI: -73 dBm[0m
+[0;32mI (11897) BLE: 🔗 Starting connection attempts...[0m
+[0;32mI (11901) BLE: 🔄 TEST NEXT DEVICE[0m
+[0;32mI (11904) BLE:   Current device: 1/1[0m
+[0;32mI (11908) BLE: 🔗 Connecting to device 1:[0m
+[0;32mI (11912) BLE:   Name: 'OBDII'[0m
+[0;32mI (11914) BLE:   Address: cc:ba:97:15:43:3e[0m
+[0;32mI (11918) BLE:   RSSI: -73 dBm[0m
+[0;32mI (11921) MAIN: 🔄 CONNECTION STATUS CHANGE: 0 -> 1[0m
+[0;32mI (11927) NimBLE: GAP procedure initiated: connect; [0m
+[0;32mI (11931) NimBLE: peer_addr_type=0 peer_addr=[0m
+[0;32mI (11935) NimBLE: cc:ba:97:15:43:3e[0m
+[0;32mI (11938) NimBLE:  scan_itvl=16 scan_window=16 itvl_min=24 itvl_max=40 latency=0 supervision_timeout=256 min_ce_len=0 max_ce_len=0 own_addr_type=0[0m
+[0;32mI (11951) NimBLE: [0m
+
+[0;32mI (11953) BLE: ✅ Connection attempt initiated[0m
+[0;32mI (11998) BLE: 🔗 CONNECTION EVENT[0m
+[0;32mI (11999) BLE:   Status: 0[0m
+[0;32mI (11999) BLE:   Connection handle: 1[0m
+[0;32mI (11999) BLE:   Using saved device: NO[0m
+[0;32mI (12000) MAIN: 🔄 CONNECTION STATUS CHANGE: 1 -> 2[0m
+[1;31mE (16996) task_wdt: Task watchdog got triggered. The following tasks/users did not reset the watchdog in time:[0m
+[1;31mE (16996) task_wdt:  - IDLE0 (CPU 0)[0m
+[1;31mE (16996) task_wdt: Tasks currently running:[0m
+[1;31mE (16996) task_wdt: CPU 0: nimble_host[0m
+[1;31mE (16996) task_wdt: CPU 1: IDLE1[0m
+[1;31mE (16996) task_wdt: Print CPU 0 (current core) backtrace[0m
+
+
+Backtrace: 0x42073EEE:0x3FC9DD40 0x42074308:0x3FC9DD60 0x4037BC55:0x3FC9DD90 0x420458F2:0x3FCF1E50 0x4204116A:0x3FCF1E90 0x420411A1:0x3FCF1EC0 0x42058DF5:0x3FCF1EF0 0x42017A45:0x3FCF1F10 0x4200D071:0x3FCF1F30 0x42010D54:0x3FCF1F60 0x4201A559:0x3FCF1FD0 0x4201A7E3:0x3FCF1FF0 0x4201B87D:0x3FCF2020 0x42026819:0x3FCF2080 0x42026376:0x3FCF20C0 0x4202695B:0x3FCF20E0 0x42025D3D:0x3FCF2100 0x420A45A7:0x3FCF2120 0x403773F2:0x3FCF2140 0x4200DEA6:0x3FCF2160 0x40382BA5:0x3FCF2180
+0x42073eee: task_wdt_timeout_handling at C:/Users/Marek/esp/v5.4.1/esp-idf/components/esp_system/task_wdt/task_wdt.c:434
+0x42074308: task_wdt_isr at C:/Users/Marek/esp/v5.4.1/esp-idf/components/esp_system/task_wdt/task_wdt.c:507
+0x4037bc55: _xt_lowint1 at C:/Users/Marek/esp/v5.4.1/esp-idf/components/xtensa/xtensa_vectors.S:1240
+0x420458f2: lv_inv_area at D:/projekty/zegarek_obd2/managed_components/lvgl__lvgl/src/core/lv_refr.c:274
+0x4204116a: lv_obj_invalidate_area at D:/projekty/zegarek_obd2/managed_components/lvgl__lvgl/src/core/lv_obj_pos.c:838 (discriminator 1)
+0x420411a1: lv_obj_invalidate at D:/projekty/zegarek_obd2/managed_components/lvgl__lvgl/src/core/lv_obj_pos.c:854
+0x42058df5: lv_label_set_text at D:/projekty/zegarek_obd2/managed_components/lvgl__lvgl/src/widgets/label/lv_label.c:140
+0x42017a45: show_connection_info_screen at D:/projekty/zegarek_obd2/main/lvgl_ui.c:384 (discriminator 1)
+0x4200d071: update_connection_status at D:/projekty/zegarek_obd2/main/main.c:598
+0x42010d54: gap_event_handler at D:/projekty/zegarek_obd2/main/ble.c:1372
+0x4201a559: ble_gap_call_event_cb at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_gap.c:934
+0x4201a7e3: ble_gap_call_conn_event_cb at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_gap.c:960
+0x4201b87d: ble_gap_rx_conn_complete at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_gap.c:2735
+0x42026819: ble_hs_hci_evt_le_enh_conn_complete at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_hs_hci_evt.c:540
+0x42026376: ble_hs_hci_evt_le_meta at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_hs_hci_evt.c:467
+0x4202695b: ble_hs_hci_evt_process at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_hs_hci_evt.c:1341
+0x42025d3d: ble_hs_event_rx_hci_ev at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_hs.c:546
+0x420a45a7: npl_freertos_event_run at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/porting/npl/freertos/src/npl_os_freertos.c:451
+0x403773f2: ble_npl_event_run at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/porting/npl/freertos/include/nimble/nimble_npl_os.h:185
+ (inlined by) nimble_port_run at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/porting/nimble/src/nimble_port.c:309
+0x4200dea6: nimble_host_task at D:/projekty/zegarek_obd2/main/ble.c:1530
+0x40382ba5: vPortTaskWrapper at C:/Users/Marek/esp/v5.4.1/esp-idf/components/freertos/FreeRTOS-Kernel/portable/xtensa/port.c:139
+
+[0;33mW (21937) MAIN: ⚠️ ELM327 NOT CONNECTED[0m
+[0;33mW (21937) MAIN:    Connection checks: 11[0m
+[0;33mW (21937) MAIN:    Task runtime: 20.026 s[0m
+[0;33mW (21938) MAIN:    Waiting for ELM327 connection...[0m
+[1;31mE (21996) task_wdt: Task watchdog got triggered. The following tasks/users did not reset the watchdog in time:[0m
+[1;31mE (21996) task_wdt:  - IDLE0 (CPU 0)[0m
+[1;31mE (21996) task_wdt: Tasks currently running:[0m
+[1;31mE (21996) task_wdt: CPU 0: nimble_host[0m
+[1;31mE (21996) task_wdt: CPU 1: IDLE1[0m
+[1;31mE (21996) task_wdt: Print CPU 0 (current core) backtrace[0m
+
+
+Backtrace: 0x42073EEE:0x3FC9DD40 0x42074308:0x3FC9DD60 0x4037BC55:0x3FC9DD90 0x420458F2:0x3FCF1E50 0x4204116A:0x3FCF1E90 0x420411A1:0x3FCF1EC0 0x42058DF5:0x3FCF1EF0 0x42017A45:0x3FCF1F10 0x4200D071:0x3FCF1F30 0x42010D54:0x3FCF1F60 0x4201A559:0x3FCF1FD0 0x4201A7E3:0x3FCF1FF0 0x4201B87D:0x3FCF2020 0x42026819:0x3FCF2080 0x42026376:0x3FCF20C0 0x4202695B:0x3FCF20E0 0x42025D3D:0x3FCF2100 0x420A45A7:0x3FCF2120 0x403773F2:0x3FCF2140 0x4200DEA6:0x3FCF2160 0x40382BA5:0x3FCF2180
+0x42073eee: task_wdt_timeout_handling at C:/Users/Marek/esp/v5.4.1/esp-idf/components/esp_system/task_wdt/task_wdt.c:434
+0x42074308: task_wdt_isr at C:/Users/Marek/esp/v5.4.1/esp-idf/components/esp_system/task_wdt/task_wdt.c:507
+0x4037bc55: _xt_lowint1 at C:/Users/Marek/esp/v5.4.1/esp-idf/components/xtensa/xtensa_vectors.S:1240
+0x420458f2: lv_inv_area at D:/projekty/zegarek_obd2/managed_components/lvgl__lvgl/src/core/lv_refr.c:274
+0x4204116a: lv_obj_invalidate_area at D:/projekty/zegarek_obd2/managed_components/lvgl__lvgl/src/core/lv_obj_pos.c:838 (discriminator 1)
+0x420411a1: lv_obj_invalidate at D:/projekty/zegarek_obd2/managed_components/lvgl__lvgl/src/core/lv_obj_pos.c:854
+0x42058df5: lv_label_set_text at D:/projekty/zegarek_obd2/managed_components/lvgl__lvgl/src/widgets/label/lv_label.c:140
+0x42017a45: show_connection_info_screen at D:/projekty/zegarek_obd2/main/lvgl_ui.c:384 (discriminator 1)
+0x4200d071: update_connection_status at D:/projekty/zegarek_obd2/main/main.c:598
+0x42010d54: gap_event_handler at D:/projekty/zegarek_obd2/main/ble.c:1372
+0x4201a559: ble_gap_call_event_cb at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_gap.c:934
+0x4201a7e3: ble_gap_call_conn_event_cb at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_gap.c:960
+0x4201b87d: ble_gap_rx_conn_complete at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_gap.c:2735
+0x42026819: ble_hs_hci_evt_le_enh_conn_complete at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_hs_hci_evt.c:540
+0x42026376: ble_hs_hci_evt_le_meta at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_hs_hci_evt.c:467
+0x4202695b: ble_hs_hci_evt_process at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_hs_hci_evt.c:1341
+0x42025d3d: ble_hs_event_rx_hci_ev at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_hs.c:546
+0x420a45a7: npl_freertos_event_run at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/porting/npl/freertos/src/npl_os_freertos.c:451
+0x403773f2: ble_npl_event_run at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/porting/npl/freertos/include/nimble/nimble_npl_os.h:185
+ (inlined by) nimble_port_run at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/porting/nimble/src/nimble_port.c:309
+0x4200dea6: nimble_host_task at D:/projekty/zegarek_obd2/main/ble.c:1530
+0x40382ba5: vPortTaskWrapper at C:/Users/Marek/esp/v5.4.1/esp-idf/components/freertos/FreeRTOS-Kernel/portable/xtensa/port.c:139
+
+[1;31mE (26996) task_wdt: Task watchdog got triggered. The following tasks/users did not reset the watchdog in time:[0m
+[1;31mE (26996) task_wdt:  - IDLE0 (CPU 0)[0m
+[1;31mE (26996) task_wdt: Tasks currently running:[0m
+[1;31mE (26996) task_wdt: CPU 0: nimble_host[0m
+[1;31mE (26996) task_wdt: CPU 1: IDLE1[0m
+[1;31mE (26996) task_wdt: Print CPU 0 (current core) backtrace[0m
+
+
+Backtrace: 0x42073EEE:0x3FC9DD40 0x42074308:0x3FC9DD60 0x4037BC55:0x3FC9DD90 0x420458F2:0x3FCF1E50 0x4204116A:0x3FCF1E90 0x420411A1:0x3FCF1EC0 0x42058DF5:0x3FCF1EF0 0x42017A45:0x3FCF1F10 0x4200D071:0x3FCF1F30 0x42010D54:0x3FCF1F60 0x4201A559:0x3FCF1FD0 0x4201A7E3:0x3FCF1FF0 0x4201B87D:0x3FCF2020 0x42026819:0x3FCF2080 0x42026376:0x3FCF20C0 0x4202695B:0x3FCF20E0 0x42025D3D:0x3FCF2100 0x420A45A7:0x3FCF2120 0x403773F2:0x3FCF2140 0x4200DEA6:0x3FCF2160 0x40382BA5:0x3FCF2180
+0x42073eee: task_wdt_timeout_handling at C:/Users/Marek/esp/v5.4.1/esp-idf/components/esp_system/task_wdt/task_wdt.c:434
+0x42074308: task_wdt_isr at C:/Users/Marek/esp/v5.4.1/esp-idf/components/esp_system/task_wdt/task_wdt.c:507
+0x4037bc55: _xt_lowint1 at C:/Users/Marek/esp/v5.4.1/esp-idf/components/xtensa/xtensa_vectors.S:1240
+0x420458f2: lv_inv_area at D:/projekty/zegarek_obd2/managed_components/lvgl__lvgl/src/core/lv_refr.c:274
+0x4204116a: lv_obj_invalidate_area at D:/projekty/zegarek_obd2/managed_components/lvgl__lvgl/src/core/lv_obj_pos.c:838 (discriminator 1)
+0x420411a1: lv_obj_invalidate at D:/projekty/zegarek_obd2/managed_components/lvgl__lvgl/src/core/lv_obj_pos.c:854
+0x42058df5: lv_label_set_text at D:/projekty/zegarek_obd2/managed_components/lvgl__lvgl/src/widgets/label/lv_label.c:140
+0x42017a45: show_connection_info_screen at D:/projekty/zegarek_obd2/main/lvgl_ui.c:384 (discriminator 1)
+0x4200d071: update_connection_status at D:/projekty/zegarek_obd2/main/main.c:598
+0x42010d54: gap_event_handler at D:/projekty/zegarek_obd2/main/ble.c:1372
+0x4201a559: ble_gap_call_event_cb at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_gap.c:934
+0x4201a7e3: ble_gap_call_conn_event_cb at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_gap.c:960
+0x4201b87d: ble_gap_rx_conn_complete at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_gap.c:2735
+0x42026819: ble_hs_hci_evt_le_enh_conn_complete at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_hs_hci_evt.c:540
+0x42026376: ble_hs_hci_evt_le_meta at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_hs_hci_evt.c:467
+0x4202695b: ble_hs_hci_evt_process at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_hs_hci_evt.c:1341
+0x42025d3d: ble_hs_event_rx_hci_ev at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/nimble/host/src/ble_hs.c:546
+0x420a45a7: npl_freertos_event_run at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/porting/npl/freertos/src/npl_os_freertos.c:451
+0x403773f2: ble_npl_event_run at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/porting/npl/freertos/include/nimble/nimble_npl_os.h:185
+ (inlined by) nimble_port_run at C:/Users/Marek/esp/v5.4.1/esp-idf/components/bt/host/nimble/nimble/porting/nimble/src/nimble_port.c:309
+0x4200dea6: nimble_host_task at D:/projekty/zegarek_obd2/main/ble.c:1530
+0x40382ba5: vPortTaskWrapper at C:/Users/Marek/esp/v5.4.1/esp-idf/components/freertos/FreeRTOS-Kernel/portable/xtensa/port.c:139
+
