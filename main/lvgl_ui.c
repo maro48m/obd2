@@ -77,7 +77,7 @@ void init_screen() {
 
 void cleanup_current_screen(void) {
     if (current_screen != NULL) {
-        lv_obj_del(current_screen);
+        lv_obj_clean(current_screen);
         current_screen = NULL;
     }
     
@@ -88,6 +88,36 @@ void cleanup_current_screen(void) {
     pid_numeric_screen = NULL;
     pid_bar_screen = NULL;
     settings_screen = NULL;
+
+    current_screen = NULL;
+connection_screen = NULL;
+no_device_screen = NULL;
+pid_gauge_screen = NULL;
+pid_numeric_screen = NULL;
+pid_bar_screen = NULL;
+settings_screen = NULL;
+connection_status_label = NULL;
+connection_device_label = NULL;
+connection_details_label = NULL;
+connection_spinner = NULL;
+no_device_title_label = NULL;
+no_device_message_label = NULL;
+no_device_retry_label = NULL;
+gauge_title_label = NULL;
+gauge_scale = NULL;
+gauge_value_label = NULL;
+gauge_needle = NULL;
+numeric_title_label = NULL;
+numeric_value_label = NULL;
+numeric_unit_label = NULL;
+bar_title_label = NULL;
+bar_widget = NULL;
+bar_value_label = NULL;
+bar_range_label = NULL;
+settings_title_label = NULL;
+settings_qr_label = NULL;
+settings_instructions_label = NULL;
+    
 }
 
 void transition_to_screen(screen_type_t screen_type) {
@@ -245,7 +275,7 @@ static void create_pid_gauge_screen(void) {
     gauge_value_label = lv_label_create(pid_gauge_screen);
     lv_obj_set_style_text_color(gauge_value_label, lv_color_hex(0x00A8FF), 0);
     lv_obj_set_style_text_font(gauge_value_label, &lv_font_montserrat_32, 0);
-    lv_obj_align(gauge_value_label, LV_ALIGN_BOTTOM_MID, 0, LCD_V_RES/4);
+    lv_obj_align(gauge_value_label, LV_ALIGN_BOTTOM_MID, 0, -LCD_V_RES/4);
     lv_label_set_text(gauge_value_label, "-- --");
     
     lv_scr_load(pid_gauge_screen);
@@ -474,10 +504,11 @@ void lvgl_ui_update_pid(const char *pid_name, const char *value) {
 
 // Helper functions
 static const char* connection_status_to_string(connection_status_t status) {
+    ESP_LOGI(LVGL_TAG, "status: %d", status);
     switch (status) {
         case STATUS_SCANNING: return "Szukanie OBD2...";
         case STATUS_CONNECTING: return "Laczenie...";
-        case STATUS_TESTING: return "Sprawdzanie polaczenia...";
+        case STATUS_TESTING: return "Testowania...";
         case STATUS_CONNECTED: return "Polaczone";
         case STATUS_ERROR: return "Blad polaczenia";
         default: return "Nieznany status";

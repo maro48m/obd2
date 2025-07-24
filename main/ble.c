@@ -1369,7 +1369,7 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
             
             if (event->connect.status == 0) {
                 current_conn_handle = event->connect.conn_handle;
-                update_connection_status(STATUS_TESTING);
+                //update_connection_status(STATUS_TESTING);
                 
                 if (using_saved_device) {
                     ESP_LOGI(TAG, "✅ DIRECT CONNECTION SUCCESSFUL");

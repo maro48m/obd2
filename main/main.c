@@ -654,7 +654,7 @@ void obd2_task(void *arg) {
             
             // Wait a bit more to ensure ELM327 is fully initialized
             ESP_LOGI(TAG, "⏳ Waiting 2 seconds for ELM327 initialization");
-            vTaskDelay(pdMS_TO_TICKS(2000));
+            vTaskDelay(pdMS_TO_TICKS(500));
         }
         
         // Get current PID info
@@ -701,7 +701,7 @@ void obd2_task(void *arg) {
         
         // Wait before next request
         ESP_LOGI(TAG, "⏳ Waiting 3 seconds before next request");
-        vTaskDelay(pdMS_TO_TICKS(3000));
+        vTaskDelay(pdMS_TO_TICKS(500));
     }
 }
 
