@@ -361,55 +361,44 @@ lv_display_t *init_display()
 
     ESP_LOGI(TAG, "🎨 Configure LVGL buffers");
 
-// Check available memory first
-ESP_LOGI(TAG, "📊 Available memory: %ld bytes, largest block: %d bytes", 
-         esp_get_free_heap_size(), 
-         heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
+    // Check available memory first
+    ESP_LOGI(TAG, "📊 Available memory: %ld bytes, largest block: %d bytes", 
+            esp_get_free_heap_size(), 
+            heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
 
-// Use conservative buffer size (your original working size, just slightly larger)
-size_t draw_buffer_sz = LCD_H_RES * 30 * sizeof(lv_color_t); // Was 20, now 30 for slightly better quality
-ESP_LOGI(TAG, "🎨 Trying to allocate %zu bytes per buffer", draw_buffer_sz);
+    // Use conservative buffer size (your original working size, just slightly larger)
+    size_t draw_buffer_sz = 0;
+    ESP_LOGI(TAG, "🎨 Trying to allocate %zu bytes per buffer", draw_buffer_sz);
 
-// Try DMA memory first for better performance
-void *buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
-void *buf2 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
-
-if (!buf1 || !buf2) {
-    ESP_LOGW(TAG, "⚠️ DMA allocation failed, trying internal memory");
-    if (buf1) { heap_caps_free(buf1); buf1 = NULL; }
-    if (buf2) { heap_caps_free(buf2); buf2 = NULL; }
-    
-    // Fallback to internal memory
-    buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_INTERNAL);
-    buf2 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_INTERNAL);
-    
-    if (!buf1 || !buf2) {
-        ESP_LOGW(TAG, "⚠️ Double buffer failed, using original single buffer");
-        if (buf1) { heap_caps_free(buf1); buf1 = NULL; }
-        if (buf2) { heap_caps_free(buf2); buf2 = NULL; }
-        
-        // Use your original working size as absolute fallback
-        draw_buffer_sz = LCD_H_RES * 20 * sizeof(lv_color_t);
+    void *buf1 = NULL;
+    void *buf2 = NULL;
+    int lines_multiply = 3;
+    do{
+        size_t total_lines = lines_multiply * 10;
+        draw_buffer_sz =  LCD_H_RES * total_lines * sizeof(lv_color_t); // Was 20, now 30 for slightly better quality
+        ESP_LOGI(TAG, "🎨 Trying to allocate %zu bytes per buffer", draw_buffer_sz);
         buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
-        if (!buf1) {
+        buf2 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
+        if (!buf1 || !buf2) {
+            ESP_LOGW(TAG, "⚠️ DMA allocation failed, trying internal memory");
+            if (buf1) { heap_caps_free(buf1); buf1 = NULL; }
+            if (buf2) { heap_caps_free(buf2); buf2 = NULL; }
+            
+            // Fallback to internal memory
             buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_INTERNAL);
+            buf2 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_INTERNAL);
+            if (!buf1 || !buf2) {
+                ESP_LOGW(TAG, "⚠️ INTERNAL allocation failed, lowering buffer");
+                if (buf1) { heap_caps_free(buf1); buf1 = NULL; }
+                if (buf2) { heap_caps_free(buf2); buf2 = NULL; }
+                lines_multiply--;
+            }
         }
-        assert(buf1); // This should work - it's your original size
-        buf2 = NULL;
-        ESP_LOGI(TAG, "✅ Single buffer allocated (%zu bytes)", draw_buffer_sz);
-    } else {
-        ESP_LOGI(TAG, "✅ Double buffers allocated in internal memory (%zu bytes each)", draw_buffer_sz);
-    }
-} else {
-    ESP_LOGI(TAG, "✅ Double buffers allocated in DMA memory (%zu bytes each)", draw_buffer_sz);
-}
+    }while ((!buf1 || !buf2) && lines_multiply > 0);
 
-// Setup buffers
-if (buf2) {
+    // Setup buffers
     lv_display_set_buffers(disp, buf1, buf2, draw_buffer_sz / sizeof(lv_color_t), LV_DISPLAY_RENDER_MODE_PARTIAL);
-} else {
-    lv_display_set_buffers(disp, buf1, NULL, draw_buffer_sz / sizeof(lv_color_t), LV_DISPLAY_RENDER_MODE_PARTIAL);
-}
+
     lv_display_set_flush_cb(disp, lvgl_flush_cb);
     lv_display_set_user_data(disp, panel_handle);
 

@@ -40,7 +40,7 @@
     #define TOUCH_PIN_NUM_RST -1
 
 #else
-    #define LCD_PIXEL_CLOCK_HZ     (40 * 1000 * 1000)
+    #define LCD_PIXEL_CLOCK_HZ     (20 * 1000 * 1000)
 
     #define PIN_NUM_BK_LIGHT 15
 
