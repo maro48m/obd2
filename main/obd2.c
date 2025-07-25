@@ -6,22 +6,12 @@
 #include "esp_timer.h"
 #include "obd2.h"
 #include "elm327.h"
+#include "types.h"
+
 
 #define TAG "OBD2"
 
 static obd2_response_cb_t response_callback = NULL;
-
-// ELM327 configuration state tracking
-typedef struct {
-    bool echo_enabled;          // ATE0/ATE1 - Echo commands back
-    bool linefeeds_enabled;     // ATL0/ATL1 - Add line feeds to responses
-    bool spaces_enabled;        // ATS0/ATS1 - Add spaces between hex bytes
-    bool headers_enabled;       // ATH0/ATH1 - Include CAN headers in responses
-    uint8_t protocol;           // ATSP0-9 - OBD protocol selection
-    bool initialized;           // Track if we know the state
-    uint32_t last_update_time;  // When state was last updated
-    int commands_tracked;       // Number of commands tracked
-} elm327_config_t;
 
 // Default ELM327 settings (after ATZ reset)
 static elm327_config_t elm327_state = {
@@ -35,18 +25,6 @@ static elm327_config_t elm327_state = {
     .commands_tracked = 0
 };
 
-// Response parsing statistics
-typedef struct {
-    int total_responses;
-    int successful_parses;
-    int failed_parses;
-    int unknown_pids;
-    int error_responses;
-    uint32_t last_response_time;
-    char last_successful_pid[8];
-    char last_failed_response[64];
-} parse_stats_t;
-
 static parse_stats_t parse_stats = {0};
 
 // Static buffers to avoid stack overflow
@@ -56,18 +34,6 @@ static char g_data_part[256];
 
 // PID parsing function type
 typedef void (*pid_parse_fn_t)(const char *value, char *output, size_t output_size);
-
-// PID metadata structure
-typedef struct {
-    const char *name;        // e.g., "RPM"
-    const char *request_pid;  // e.g., "010C" (what to send to ELM327)
-    const char *response_pid; // e.g., "410C" (what to expect in response)
-    const char *unit;        // e.g., "rpm"
-    pid_parse_fn_t parse_fn; // Parsing function
-    int request_count;       // How many times this PID has been requested
-    int success_count;       // How many times it was successfully parsed
-    uint32_t last_request_time; // When it was last requested
-} pid_info_t;
 
 // Helper function to log hex data
 static void log_hex_data(const char* prefix, const uint8_t *data, uint16_t len) {

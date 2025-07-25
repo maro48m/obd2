@@ -1,0 +1,75 @@
+#ifndef UI_TYPES_H
+#define UI_TYPES_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include "types.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// =============================================================================
+// UI SCREEN TYPES
+// =============================================================================
+
+// Screen types
+typedef enum {
+    SCREEN_CONNECTION_INFO,
+    SCREEN_NO_DEVICE,
+    SCREEN_PID_GAUGE,
+    SCREEN_PID_NUMERIC,
+    SCREEN_PID_BAR,
+    SCREEN_SETTINGS
+} screen_type_t;
+
+// PID display types
+typedef enum {
+    PID_DISPLAY_GAUGE,
+    PID_DISPLAY_NUMERIC,
+    PID_DISPLAY_BAR
+} pid_display_type_t;
+
+// =============================================================================
+// TOUCH AND INPUT STRUCTURES
+// =============================================================================
+
+// Long press detection state
+typedef struct {
+    bool is_pressed;
+    uint32_t press_start_time;
+    uint32_t last_touch_time;
+    bool long_press_triggered;
+    bool config_operation_pending;
+} touch_state_t;
+
+// Debug state tracking for LCD display
+typedef struct {
+    int devices_found;
+    int devices_tested;
+    int connection_attempts;
+    bool elm327_found;
+    char last_error[64];
+    char current_status[64];
+    char device_name[32];
+    char device_mac[18];
+    bool show_debug;
+    uint32_t last_status_update;
+    uint32_t connection_start_time;
+    uint32_t last_touch_time;
+} debug_info_t;
+
+// =============================================================================
+// UI CONFIGURATION CONSTANTS
+// =============================================================================
+
+#define SCREEN_OFF_TIMEOUT 60000        // 60 seconds
+#define LONG_PRESS_THRESHOLD_MS 3000    // 3 seconds for long press
+#define LVGL_TICK_RATE_MS 10
+#define MIN_HEAP_THRESHOLD 100000       // 100KB
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // UI_TYPES_H

@@ -19,34 +19,15 @@
 #include "elm327.h"
 #include "main.h"
 #include "config.h"
+#include "types.h"
+
 
 #define TAG "BLE"
 #define MAX_DISCOVERED_DEVICES 10
-#define MAX_SERVICES 20
 #define SCAN_DURATION_MS 10000
 #define CONNECTION_TIMEOUT_MS 5000
 #define MAX_CONNECTION_RETRIES 2
 #define SERVICE_DISCOVERY_TIMEOUT_MS 10000  // 10 seconds
-
-// BLE connection states
-typedef enum {
-    BLE_STATE_SCANNING,
-    BLE_STATE_CONNECTING,
-    BLE_STATE_DISCOVERING_SERVICES,
-    BLE_STATE_TESTING_ELM327,
-    BLE_STATE_CONNECTED,
-    BLE_STATE_IDLE
-} ble_state_t;
-
-// Service queue for sequential discovery
-typedef struct {
-    uint16_t start_handle;
-    uint16_t end_handle;
-    ble_uuid_any_t uuid;
-    char uuid_str[64];
-    bool is_elm327_service;
-    bool discovered;
-} service_queue_t;
 
 // Static state variables
 static ble_state_t current_state = BLE_STATE_IDLE;

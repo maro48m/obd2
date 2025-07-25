@@ -2,42 +2,15 @@
 #define CONFIG_H
 
 #include "esp_err.h"
-#include <stdbool.h>
-#include <stdint.h>
-
-// Maximum string lengths for configuration parameters
-#define CONFIG_MAX_DEVICE_NAME_LEN 64
-#define CONFIG_MAX_DEVICE_ADDR_LEN 18  // "XX:XX:XX:XX:XX:XX"
-#define CONFIG_MAX_UUID_LEN 37         // "XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"
-
-// Response method enumeration
-typedef enum {
-    CONFIG_RESPONSE_METHOD_READ = 0,
-    CONFIG_RESPONSE_METHOD_NOTIFY = 1
-} config_response_method_t;
-
-// Device configuration structure
-typedef struct {
-    bool valid;                                          // Configuration validity flag
-    char device_name[CONFIG_MAX_DEVICE_NAME_LEN];       // Device name (e.g., "OBDII", "ELM327")
-    char device_address[CONFIG_MAX_DEVICE_ADDR_LEN];    // BLE MAC address "XX:XX:XX:XX:XX:XX"
-    char service_uuid[CONFIG_MAX_UUID_LEN];             // Service UUID (e.g., "0000fff0-0000-1000-8000-00805f9b34fb")
-    char write_char_uuid[CONFIG_MAX_UUID_LEN];          // Write characteristic UUID
-    char response_char_uuid[CONFIG_MAX_UUID_LEN];       // Response characteristic UUID  
-    config_response_method_t response_method;           // READ or NOTIFY
-    uint32_t last_updated;                              // Timestamp of last update
-} device_config_t;
-
-// Configuration manager structure
-typedef struct {
-    bool initialized;
-    device_config_t device;
-    char config_file_path[64];
-} config_manager_t;
+#include "types.h"           // Include common types
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+// =============================================================================
+// CONFIGURATION SYSTEM FUNCTIONS
+// =============================================================================
 
 /**
  * @brief Initialize the configuration system
@@ -79,56 +52,60 @@ esp_err_t config_save(void);
  */
 esp_err_t config_clear(void);
 
+// =============================================================================
+// CONFIGURATION ACCESS FUNCTIONS
+// =============================================================================
+
 /**
  * @brief Get current device configuration
  * 
  * Returns a pointer to the current device configuration structure.
  * The returned pointer is valid until the next config operation.
  * 
- * @return Pointer to device configuration, NULL if not initialized
+ * @return Pointer to device configuration, or NULL if not initialized
  */
 const device_config_t* config_get_device(void);
 
 /**
  * @brief Set device configuration
  * 
- * Updates the device configuration in memory. Call config_save() 
- * to persist changes to storage.
+ * Updates the device configuration in memory. Call config_save() to persist.
  * 
- * @param device_config Pointer to new device configuration
- * @return ESP_OK on success, ESP_ERR_INVALID_ARG if config is NULL
+ * @param config Pointer to device configuration to set
+ * @return ESP_OK on success, error code on failure
  */
-esp_err_t config_set_device(const device_config_t* device_config);
+esp_err_t config_set_device(const device_config_t* config);
 
 /**
- * @brief Update device configuration with discovered BLE device info
+ * @brief Update configuration with discovered device information
  * 
- * Helper function to update configuration with information discovered
- * during BLE scanning and service discovery.
+ * Updates the configuration with information from a successfully discovered device.
  * 
- * @param device_name Device name from advertising data
- * @param device_address Device BLE MAC address  
- * @param service_uuid Primary service UUID
- * @param write_char_uuid Write characteristic UUID
- * @param response_char_uuid Response characteristic UUID
+ * @param device_name Device name
+ * @param device_address Device MAC address
+ * @param service_uuid Service UUID
+ * @param write_uuid Write characteristic UUID
+ * @param response_uuid Response characteristic UUID
  * @param response_method Response method (READ or NOTIFY)
  * @return ESP_OK on success, error code on failure
  */
 esp_err_t config_update_discovered_device(const char* device_name,
-                                         const char* device_address,
-                                         const char* service_uuid,
-                                         const char* write_char_uuid,
-                                         const char* response_char_uuid,
-                                         config_response_method_t response_method);
+                                          const char* device_address,
+                                          const char* service_uuid,
+                                          const char* write_uuid,
+                                          const char* response_uuid,
+                                          config_response_method_t response_method);
 
 /**
- * @brief Check if device configuration is valid and complete
- * 
- * Validates that all required fields are present and properly formatted.
+ * @brief Check if device configuration is valid
  * 
  * @return true if configuration is valid, false otherwise
  */
 bool config_is_device_valid(void);
+
+// =============================================================================
+// UTILITY FUNCTIONS
+// =============================================================================
 
 /**
  * @brief Get configuration file size

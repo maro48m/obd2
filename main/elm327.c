@@ -11,6 +11,7 @@
 #include "ble.h"
 #include "obd2.h"
 #include "main.h"
+#include "types.h"
 
 #define TAG "ELM327"
 #define RESPONSE_TIMEOUT_MS 3000
@@ -19,26 +20,6 @@
 #define SMART_DETECTION_TIMEOUT_MS 8000
 #define ELM327_INIT_DELAY_MS 2000
 #define MAX_CHARACTERISTICS 10
-
-// ELM327 connection state
-typedef enum {
-    ELM327_STATE_DISCONNECTED,
-    ELM327_STATE_SMART_DETECTING,
-    ELM327_STATE_TESTING,
-    ELM327_STATE_INITIALIZING,
-    ELM327_STATE_READY,
-    ELM327_STATE_ERROR
-} elm327_state_t;
-
-// Characteristic info for smart detection
-typedef struct {
-    uint16_t handle;
-    uint8_t properties;
-    bool can_write;
-    bool can_notify;
-    bool can_read;
-    char uuid_str[64];
-} char_info_t;
 
 // Enhanced device info structure for smart detection
 typedef struct {

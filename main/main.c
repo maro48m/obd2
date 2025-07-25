@@ -30,42 +30,16 @@
 #include "esp_lcd_st77916.h"
 #endif
 
+#include "types.h"
+#include "ui_types.h"
+
 static const char *TAG = "MAIN";
 static bool wifi_initialized = false;
-
-#define LVGL_TICK_RATE_MS 10
-#define MIN_HEAP_THRESHOLD 100000 // 100KB
-#define LONG_PRESS_THRESHOLD_MS 3000 // 3 seconds for long press
 
 esp_lcd_touch_handle_t tp = NULL;
 int screen_off_time = SCREEN_OFF_TIMEOUT;
 
-// Long press detection state
-typedef struct {
-    bool is_pressed;
-    uint32_t press_start_time;
-    uint32_t last_touch_time;
-    bool long_press_triggered;
-    bool config_operation_pending;
-} touch_state_t;
-
 static touch_state_t touch_state = {0};
-
-// Debug state tracking for LCD display
-typedef struct {
-    int devices_found;
-    int devices_tested;
-    int connection_attempts;
-    bool elm327_found;
-    char last_error[64];
-    char current_status[64];
-    char device_name[32];
-    char device_mac[18];
-    bool show_debug;
-    uint32_t last_status_update;
-    uint32_t connection_start_time;
-    uint32_t last_touch_time;
-} debug_info_t;
 
 static debug_info_t debug_info = {0};
 static connection_status_t current_connection_status = STATUS_SCANNING;

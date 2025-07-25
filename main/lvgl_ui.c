@@ -1,9 +1,16 @@
 #include "lvgl.h"
 #include "esp_log.h"
 #include "lvgl_ui.h"
-#include "main.h"
 #include <stdio.h>
 #include <string.h>
+#include "types.h"
+#include "main.h"
+#include "ui_types.h"
+
+
+// Current screen tracking
+screen_type_t current_screen_type = SCREEN_CONNECTION_INFO;
+pid_display_type_t current_pid_display_type = PID_DISPLAY_NUMERIC;
 
 static const char *LVGL_TAG = "LVGL_UI";
 
@@ -16,9 +23,7 @@ static lv_obj_t *pid_numeric_screen = NULL;
 static lv_obj_t *pid_bar_screen = NULL;
 static lv_obj_t *settings_screen = NULL;
 
-// Current screen tracking
-screen_type_t current_screen_type = SCREEN_CONNECTION_INFO;
-pid_display_type_t current_pid_display_type = PID_DISPLAY_NUMERIC;
+
 
 // Connection screen widgets
 static lv_obj_t *connection_status_label = NULL;

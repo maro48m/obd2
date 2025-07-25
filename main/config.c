@@ -8,6 +8,7 @@
 #include "cJSON.h"
 #include "config.h"
 #include <ctype.h>
+#include "types.h"
 
 #define TAG "CONFIG"
 #define CONFIG_FILE_PATH "/spiffs/device_config.json"
