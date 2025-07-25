@@ -1066,7 +1066,6 @@ void ble_set_elm327_validated(uint16_t conn_handle, bool is_elm327) {
     if (is_elm327) {
         ESP_LOGI(TAG, "🎉 ELM327 DEVICE VALIDATED");
         current_state = BLE_STATE_CONNECTED;
-        update_connection_status(STATUS_CONNECTED);
         if (using_saved_device) {
             ESP_LOGI(TAG, "✅ SAVED DEVICE VALIDATION COMPLETE - PROCEEDING TO INITIALIZATION");
             elm327_connect_final(&discovered_devices[0]);
