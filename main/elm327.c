@@ -1002,11 +1002,37 @@ void elm327_update_device_handles(uint16_t conn_handle, uint16_t write_handle,
 }
 
 void elm327_disconnect(void) {
-    ESP_LOGI(TAG, "🔌 DISCONNECTING ELM327");
+    ESP_LOGI(TAG, "🔌 DISCONNECTING ELM327 - FULL STATE RESET");
+    
+    // Stop all active timers to prevent race conditions
+    if (response_timer && xTimerIsTimerActive(response_timer)) {
+        ESP_LOGI(TAG, "  ⏹️ Stopping response timer");
+        xTimerStop(response_timer, 0);
+    }
+    
+    if (smart_detection_timer && xTimerIsTimerActive(smart_detection_timer)) {
+        ESP_LOGI(TAG, "  ⏹️ Stopping smart detection timer");
+        xTimerStop(smart_detection_timer, 0);
+    }
+    
+    // Reset all state variables
     current_state = ELM327_STATE_DISCONNECTED;
     device_validated = false;
     notifications_enabled = false;
+    waiting_for_response = false;
+    validation_step = 0;  // CRITICAL: Reset initialization progress
+    
+    // Reset command/response tracking
+    command_count = 0;
+    response_count = 0;
+    
+    // Clear expected response buffer
+    memset(expected_response, 0, sizeof(expected_response));
+    
+    // Reset device info structure
     memset(&current_device, 0, sizeof(current_device));
+    
+    ESP_LOGI(TAG, "✅ ELM327 state completely reset");
 }
 
 // Enhanced command sending that uses the determined line ending format

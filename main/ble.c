@@ -26,6 +26,7 @@
 #define SCAN_DURATION_MS 10000
 #define CONNECTION_TIMEOUT_MS 5000
 #define MAX_CONNECTION_RETRIES 2
+#define SERVICE_DISCOVERY_TIMEOUT_MS 10000  // 10 seconds
 
 // BLE connection states
 typedef enum {
@@ -55,6 +56,7 @@ static int discovered_count = 0;
 static int current_test_device = 0;
 static QueueHandle_t response_queue = NULL;
 static int connection_retry_count = 0;
+static TimerHandle_t service_discovery_timer = NULL;
 
 // Direct connection state - NEW
 static bool using_saved_device = false;
@@ -1135,6 +1137,11 @@ int gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
     } else if (error->status == BLE_HS_EDONE) {
         ESP_LOGI(TAG, "[SVC] Service discovery complete, found %d services", service_queue_count);
         
+        if (service_discovery_timer && xTimerIsTimerActive(service_discovery_timer)) {
+            xTimerStop(service_discovery_timer, 0);
+            ESP_LOGI(TAG, "⏹️ Stopped service discovery timeout timer");
+        }
+
         // Start sequential characteristic discovery
         current_service_discovery = 0;
         process_next_service_discovery(conn_handle);
@@ -1421,6 +1428,16 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
             current_state = BLE_STATE_IDLE;
             update_connection_status(STATUS_ERROR);
             
+            elm327_disconnect();
+            service_queue_count = 0;
+            current_service_discovery = 0;
+            all_services_found = false;
+            memset(service_queue, 0, sizeof(service_queue));
+            current_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            current_state = BLE_STATE_IDLE;
+            update_connection_status(STATUS_ERROR);
+
+            
             // Mark device as not validated when disconnected
             ESP_LOGI(TAG, "📝 Marking device as not validated due to disconnection");
             mark_current_device_validated(false);
@@ -1488,6 +1505,34 @@ bool ble_is_connected(void) {
     return (current_conn_handle != BLE_HS_CONN_HANDLE_NONE);
 }
 
+static void service_discovery_timeout_callback(TimerHandle_t timer) {
+    ESP_LOGE(TAG, "⏰ SERVICE DISCOVERY TIMEOUT");
+    ESP_LOGE(TAG, "  Current service: %d/%d", current_service_discovery, service_queue_count);
+    ESP_LOGE(TAG, "  Device may have disconnected or GATT is unresponsive");
+    
+    // Clean up discovery state
+    service_queue_count = 0;
+    current_service_discovery = 0;
+    all_services_found = false;
+    
+    // Move to next device or restart scan
+    if (using_saved_device) {
+        ESP_LOGE(TAG, "🔄 Saved device GATT discovery failed - retrying connection");
+        if (current_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+            ble_gap_terminate(current_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        }
+        // Disconnect handler will trigger reconnection
+    } else {
+        ESP_LOGE(TAG, "🔄 Device GATT discovery failed - moving to next device");
+        if (current_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+            ble_gap_terminate(current_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        } else {
+            current_test_device++;
+            test_next_device();
+        }
+    }
+}
+
 void start_gatt_discovery(uint16_t conn_handle) {
     ESP_LOGI(TAG, "🔍 STARTING GATT DISCOVERY");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
@@ -1495,13 +1540,42 @@ void start_gatt_discovery(uint16_t conn_handle) {
     // Reset discovery state
     service_queue_count = 0;
     current_service_discovery = 0;
+
+    if (!service_discovery_timer) {
+        service_discovery_timer = xTimerCreate("service_discovery_timer", 
+                                             pdMS_TO_TICKS(SERVICE_DISCOVERY_TIMEOUT_MS),
+                                             pdFALSE, NULL, 
+                                             service_discovery_timeout_callback);
+    }
+    
+    if (service_discovery_timer) {
+        xTimerStart(service_discovery_timer, 0);
+        ESP_LOGI(TAG, "⏱️ Service discovery timeout timer started");
+    }
     
     // Start service discovery
     int rc = ble_gattc_disc_all_svcs(conn_handle, gatt_disc_svc_cb, NULL);
-    if (rc != 0) {
+     if (rc != 0) {
         ESP_LOGE(TAG, "❌ Failed to start service discovery: %d", rc);
+        
+        // Stop timeout timer
+        if (service_discovery_timer && xTimerIsTimerActive(service_discovery_timer)) {
+            xTimerStop(service_discovery_timer, 0);
+        }
+        
+        // CRITICAL FIX: Don't hang - move to next device
+        if (using_saved_device) {
+            ESP_LOGE(TAG, "🔄 Saved device service discovery failed - will retry connection");
+            if (current_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+                ble_gap_terminate(current_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            }
+        } else {
+            ESP_LOGE(TAG, "🔄 Service discovery failed - moving to next device");
+            current_test_device++;
+            test_next_device();
+        }
     } else {
-        ESP_LOGI(TAG, "✅ Service discovery initiated");
+        ESP_LOGI(TAG, "✅ Service discovery initiated with timeout protection");
     }
 }
 
@@ -1556,8 +1630,29 @@ static void start_ble_scanning(void) {
     
     if (rc != 0) {
         ESP_LOGE(TAG, "❌ Failed to start scanning: %d", rc);
-        current_state = BLE_STATE_IDLE;
-        update_connection_status(STATUS_ERROR);
+        static int scan_retry_count = 0;
+        const int MAX_SCAN_RETRIES = 5;
+        const int SCAN_RETRY_DELAY_MS = 2000;
+        
+        scan_retry_count++;
+        if (scan_retry_count <= MAX_SCAN_RETRIES) {
+            ESP_LOGW(TAG, "🔄 Scan start failed, retrying in %d ms (attempt %d/%d)", 
+                     SCAN_RETRY_DELAY_MS, scan_retry_count, MAX_SCAN_RETRIES);
+            
+            current_state = BLE_STATE_IDLE;  // Temporary state
+            update_connection_status(STATUS_ERROR);
+            
+            // Schedule retry
+            vTaskDelay(pdMS_TO_TICKS(SCAN_RETRY_DELAY_MS));
+            start_ble_scanning();  // Recursive retry
+        } else {
+            ESP_LOGE(TAG, "❌ Max scan retries exceeded - BLE system may be faulty");
+            ESP_LOGE(TAG, "💡 Consider restarting the device or checking BLE configuration");
+            current_state = BLE_STATE_IDLE;
+            update_connection_status(STATUS_ERROR);
+            // Reset retry counter for next attempt
+            scan_retry_count = 0;
+        }
     } else {
         ESP_LOGI(TAG, "✅ BLE scanning started successfully");
         ESP_LOGI(TAG, "🔍 Looking for potential ELM327 devices...");

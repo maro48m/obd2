@@ -611,6 +611,35 @@ void update_connection_status(connection_status_t status) {
     }
 }
 
+static void monitor_system_health(void) {
+    static uint32_t last_heap_check = 0;
+    uint32_t current_time = esp_timer_get_time() / 1000;
+    
+    // Check heap every 30 seconds during operation
+    if (current_time - last_heap_check > 30000) {
+        size_t free_heap = esp_get_free_heap_size();
+        size_t min_heap = esp_get_minimum_free_heap_size();
+        
+        ESP_LOGI(TAG, "💾 HEAP STATUS:");
+        ESP_LOGI(TAG, "  Current free: %zu bytes", free_heap);
+        ESP_LOGI(TAG, "  Minimum free: %zu bytes", min_heap);
+        
+        if (free_heap < MIN_HEAP_THRESHOLD) {
+            ESP_LOGE(TAG, "🚨 LOW HEAP WARNING - System may become unstable");
+            ESP_LOGE(TAG, "  Consider restarting or reducing memory usage");
+        }
+        
+        if (min_heap < (MIN_HEAP_THRESHOLD / 2)) {
+            ESP_LOGE(TAG, "🚨 CRITICAL HEAP EXHAUSTION DETECTED");
+            ESP_LOGE(TAG, "  Initiating controlled restart...");
+            esp_restart();
+        }
+        
+        last_heap_check = current_time;
+    }
+}
+
+
 void obd2_task(void *arg) {
     int pid_index = 0;
     int connection_check_count = 0;
@@ -626,6 +655,8 @@ void obd2_task(void *arg) {
     ESP_LOGI(TAG, "   Task start time: %lu ms", task_start_time);
     
     while (true) {
+        monitor_system_health();
+        
         uint32_t current_time = esp_timer_get_time() / 1000;
         uint32_t task_runtime = current_time - task_start_time;
         
