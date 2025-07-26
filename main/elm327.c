@@ -21,28 +21,6 @@
 #define ELM327_INIT_DELAY_MS 2000
 #define MAX_CHARACTERISTICS 10
 
-// Enhanced device info structure for smart detection
-typedef struct {
-    uint16_t conn_handle;
-    char name[32];
-    char addr_str[18];
-    
-    // All discovered characteristics
-    char_info_t characteristics[MAX_CHARACTERISTICS];
-    int char_count;
-    
-    // Working communication pair (discovered through testing)
-    uint16_t working_write_handle;
-    uint16_t working_notify_handle;
-    uint16_t working_read_handle;
-    
-    // Enhanced testing state
-    int current_write_test;
-    bool retry_with_crlf;           // Track if we need to retry with \r\n
-    int last_command_format;        // 0 = \r, 1 = \r\n
-    bool detection_complete;
-    bool initialized;               // Track if device has been initialized by our software
-} elm327_device_info_t;
 
 // Static state variables
 static elm327_state_t current_state = ELM327_STATE_DISCONNECTED;

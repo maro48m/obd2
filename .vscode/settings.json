@@ -47,7 +47,13 @@
     "nimble_port.h": "c",
     "ble_gatt.h": "c",
     "config_web.h": "c",
-    "string.h": "c"
+    "string.h": "c",
+    "source_location": "c",
+    "stacktrace": "c",
+    "err.h": "c",
+    "nvs_flash.h": "c",
+    "ble_gap.h": "c",
+    "esp_err.h": "c"
   },
   "idf.gitPathWin": "C:\\Users\\Marek\\.espressif\\tools\\idf-git\\2.39.2\\cmd\\git.exe"
 }

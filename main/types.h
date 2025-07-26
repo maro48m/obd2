@@ -148,6 +148,29 @@ typedef struct {
 // ELM327 AND OBD2 STRUCTURES
 // =============================================================================
 
+
+typedef struct {
+    uint16_t conn_handle;
+    char name[32];
+    char addr_str[18];
+    
+    // All discovered characteristics
+    char_info_t characteristics[MAX_CHARACTERISTICS];
+    int char_count;
+    
+    // Working communication pair (discovered through testing)
+    uint16_t working_write_handle;
+    uint16_t working_notify_handle;
+    uint16_t working_read_handle;
+    
+    // Enhanced testing state
+    int current_write_test;
+    bool retry_with_crlf;           // Track if we need to retry with \r\n
+    int last_command_format;        // 0 = \r, 1 = \r\n
+    bool detection_complete;
+    bool initialized;               // Track if device has been initialized by our software
+} elm327_device_info_t;
+
 // ELM327 configuration state tracking
 typedef struct {
     bool echo_enabled;          // ATE0/ATE1 - Echo commands back
