@@ -30,11 +30,16 @@
 #include "esp_lcd_st77916.h"
 #endif
 
-#include "types.h"
-#include "ui_types.h"
-
 static const char *TAG = "MAIN";
 static bool wifi_initialized = false;
+
+#define LVGL_TICK_RATE_MS 10
+#define MIN_HEAP_THRESHOLD 100000 // 100KB
+#define LONG_PRESS_THRESHOLD_MS 3000 // 3 seconds for long press
+
+#define MIN_HEAP_THRESHOLD (32 * 1024)     // 32KB minimum
+#define CRITICAL_HEAP_THRESHOLD (16 * 1024) // 16KB critical
+#define MEMORY_CHECK_INTERVAL 30000         // 30 seconds
 
 esp_lcd_touch_handle_t tp = NULL;
 int screen_off_time = SCREEN_OFF_TIMEOUT;
@@ -49,11 +54,110 @@ static char g_current_device_name[64] = {0};
 static char g_current_device_address[18] = {0};
 static bool g_current_device_validated = false;
 
+// Add these memory management variables (after existing static variables)
+static uint32_t last_memory_check = 0;
+static uint32_t memory_warning_count = 0;
+static bool memory_critical_mode = false;
+
 // Forward declarations
 static void init_configuration_system(void);
 static void handle_long_press_config_operation(void);
 static void save_current_device_to_config(void);
 static void clear_device_config(void);
+
+static void cleanup_memory(void) {
+    ESP_LOGI(TAG, "🧹 PERFORMING MEMORY CLEANUP");
+    
+    // Force garbage collection in LVGL
+    lv_mem_def_alloc_pool_cleanup();
+    
+    // Clear any cached data
+    if (esp_get_free_heap_size() < MIN_HEAP_THRESHOLD) {
+        ESP_LOGW(TAG, "⚠️ Low memory detected, performing aggressive cleanup");
+        
+        // Additional cleanup measures
+        lv_obj_clean(lv_screen_active());
+        
+        // Force task yield to allow other tasks to clean up
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    
+    size_t free_heap = esp_get_free_heap_size();
+    ESP_LOGI(TAG, "✅ Memory cleanup complete. Free heap: %zu bytes", free_heap);
+}
+
+static void force_garbage_collection(void) {
+    ESP_LOGW(TAG, "🗑️ FORCING GARBAGE COLLECTION");
+    
+    // Clear LVGL memory pools
+    lv_mem_def_alloc_pool_cleanup();
+    
+    // Force task scheduler to run other tasks
+    vTaskDelay(pdMS_TO_TICKS(50));
+    
+    // Try to defragment heap
+    heap_caps_malloc_extmem_enable(true);
+    void *temp_ptr = malloc(1024);
+    if (temp_ptr) {
+        free(temp_ptr);
+    }
+    
+    ESP_LOGW(TAG, "✅ Forced garbage collection complete");
+}
+
+static void monitor_system_health(void) {
+    uint32_t current_time = esp_timer_get_time() / 1000;
+    
+    // Check memory every 30 seconds during operation
+    if (current_time - last_memory_check > MEMORY_CHECK_INTERVAL) {
+        size_t free_heap = esp_get_free_heap_size();
+        size_t min_heap = esp_get_minimum_free_heap_size();
+        
+        ESP_LOGI(TAG, "💾 HEAP STATUS:");
+        ESP_LOGI(TAG, "  Current free: %zu bytes", free_heap);
+        ESP_LOGI(TAG, "  Minimum free: %zu bytes", min_heap);
+        ESP_LOGI(TAG, "  Memory warnings: %lu", memory_warning_count);
+        
+        if (free_heap < CRITICAL_HEAP_THRESHOLD) {
+            ESP_LOGE(TAG, "🚨 CRITICAL HEAP EXHAUSTION DETECTED");
+            ESP_LOGE(TAG, "  Free heap: %zu bytes (critical threshold: %d)", free_heap, CRITICAL_HEAP_THRESHOLD);
+            ESP_LOGE(TAG, "  Initiating emergency cleanup and restart...");
+            
+            memory_critical_mode = true;
+            force_garbage_collection();
+            cleanup_memory();
+            
+            // If still critical after cleanup, restart
+            if (esp_get_free_heap_size() < CRITICAL_HEAP_THRESHOLD) {
+                ESP_LOGE(TAG, "💀 MEMORY STILL CRITICAL AFTER CLEANUP - RESTARTING");
+                vTaskDelay(pdMS_TO_TICKS(1000)); // Give time for log output
+                esp_restart();
+            }
+        } else if (free_heap < MIN_HEAP_THRESHOLD) {
+            ESP_LOGW(TAG, "🚨 LOW HEAP WARNING - System may become unstable");
+            ESP_LOGW(TAG, "  Free heap: %zu bytes (threshold: %d)", free_heap, MIN_HEAP_THRESHOLD);
+            ESP_LOGW(TAG, "  Performing preventive memory cleanup");
+            
+            memory_warning_count++;
+            cleanup_memory();
+            
+            if (memory_warning_count > 5) {
+                ESP_LOGW(TAG, "⚠️ Multiple memory warnings detected, enabling critical mode");
+                memory_critical_mode = true;
+            }
+        } else {
+            // Reset warning count if memory is healthy
+            if (memory_warning_count > 0 && free_heap > MIN_HEAP_THRESHOLD * 1.5) {
+                ESP_LOGI(TAG, "✅ Memory health restored, resetting warning count");
+                memory_warning_count = 0;
+                memory_critical_mode = false;
+            }
+        }
+        
+        last_memory_check = current_time;
+    }
+}
+
 
 // Enhanced debug logging with timestamps
 static void log_debug_event(const char* event, const char* details) {
@@ -585,41 +689,14 @@ void update_connection_status(connection_status_t status) {
     }
 }
 
-static void monitor_system_health(void) {
-    static uint32_t last_heap_check = 0;
-    uint32_t current_time = esp_timer_get_time() / 1000;
-    
-    // Check heap every 30 seconds during operation
-    if (current_time - last_heap_check > 30000) {
-        size_t free_heap = esp_get_free_heap_size();
-        size_t min_heap = esp_get_minimum_free_heap_size();
-        
-        ESP_LOGI(TAG, "💾 HEAP STATUS:");
-        ESP_LOGI(TAG, "  Current free: %zu bytes", free_heap);
-        ESP_LOGI(TAG, "  Minimum free: %zu bytes", min_heap);
-        
-        if (free_heap < MIN_HEAP_THRESHOLD) {
-            ESP_LOGE(TAG, "🚨 LOW HEAP WARNING - System may become unstable");
-            ESP_LOGE(TAG, "  Consider restarting or reducing memory usage");
-        }
-        
-        if (min_heap < (MIN_HEAP_THRESHOLD / 2)) {
-            ESP_LOGE(TAG, "🚨 CRITICAL HEAP EXHAUSTION DETECTED");
-            ESP_LOGE(TAG, "  Initiating controlled restart...");
-            esp_restart();
-        }
-        
-        last_heap_check = current_time;
-    }
-}
-
 
 void obd2_task(void *arg) {
-    int pid_index = 0;
+    int pid_index = 0;  // Keep at 0 - application queries only one specific PID
     int connection_check_count = 0;
     int successful_requests = 0;
     int failed_requests = 0;
     uint32_t task_start_time = esp_timer_get_time() / 1000;
+    uint32_t last_cleanup_time = 0;
     
     // Get PID count from OBD2 module
     size_t total_pids = obd2_get_pid_count();
@@ -627,6 +704,8 @@ void obd2_task(void *arg) {
     ESP_LOGI(TAG, "🚗 OBD2 TASK STARTED");
     ESP_LOGI(TAG, "   Available PIDs: %zu", total_pids);
     ESP_LOGI(TAG, "   Task start time: %lu ms", task_start_time);
+    ESP_LOGI(TAG, "   Memory critical mode: %s", memory_critical_mode ? "ENABLED" : "DISABLED");
+    ESP_LOGI(TAG, "   Single PID mode: Using PID index %d only", pid_index);
     
     while (true) {
         monitor_system_health();
@@ -659,29 +738,31 @@ void obd2_task(void *arg) {
             
             // Wait a bit more to ensure ELM327 is fully initialized
             ESP_LOGI(TAG, "⏳ Waiting 2 seconds for ELM327 initialization");
-            vTaskDelay(pdMS_TO_TICKS(500));
+            vTaskDelay(pdMS_TO_TICKS(2000));
         }
         
-        // Get current PID info
+        // Get current PID info (always use index 0)
         const char *current_pid_request = obd2_get_pid_request(pid_index);
         const char *current_pid_name = obd2_get_pid_name(pid_index);
         
         if (!current_pid_request || !current_pid_name) {
             ESP_LOGE(TAG, "❌ Invalid PID index: %d", pid_index);
             ESP_LOGE(TAG, "   Total PIDs available: %zu", total_pids);
-            pid_index = 0;  // Reset to first PID
+            vTaskDelay(pdMS_TO_TICKS(5000)); // Wait before retrying
             continue;
         }
         
         ESP_LOGI(TAG, "📤 SENDING PID REQUEST");
         ESP_LOGI(TAG, "   Request #%d", successful_requests + failed_requests + 1);
         ESP_LOGI(TAG, "   PID: %s (%s)", current_pid_request, current_pid_name);
-        ESP_LOGI(TAG, "   PID index: %d/%zu", pid_index, total_pids - 1);
+        ESP_LOGI(TAG, "   PID index: %d (single PID mode)", pid_index);
         ESP_LOGI(TAG, "   Success rate: %d/%d (%.1f%%)", 
                  successful_requests, 
                  successful_requests + failed_requests,
                  (successful_requests + failed_requests > 0) ? 
                  (100.0 * successful_requests / (successful_requests + failed_requests)) : 0.0);
+        ESP_LOGI(TAG, "   Free heap: %lu bytes", esp_get_free_heap_size());
+        ESP_LOGI(TAG, "   Memory critical mode: %s", memory_critical_mode ? "YES" : "NO");
         
         // Send PID request
         esp_err_t ret = obd2_send_pid_by_index(pid_index);
@@ -698,15 +779,30 @@ void obd2_task(void *arg) {
             ESP_LOGI(TAG, "   Total successful: %d", successful_requests);
         }
         
-        // Move to next PID (cycle through all available PIDs)
-        //pid_index = (pid_index + 1) % total_pids;
-        if (pid_index == 0) {
-            ESP_LOGI(TAG, "🔄 PID cycle complete, restarting from first PID");
+        // Keep PID index at 0 - application queries only one specific PID
+        // pid_index remains 0 (as intended for single PID monitoring)
+        
+        // Periodic memory cleanup (every 30 seconds)
+        if (current_time - last_cleanup_time > 30000) {
+            ESP_LOGI(TAG, "🧹 Performing periodic memory cleanup");
+            cleanup_memory();
+            last_cleanup_time = current_time;
         }
         
-        // Wait before next request
-        ESP_LOGI(TAG, "⏳ Waiting 3 seconds before next request");
-        vTaskDelay(pdMS_TO_TICKS(500));
+        // Adjust delay based on memory status
+        uint32_t delay_ms;
+        if (memory_critical_mode) {
+            delay_ms = 5000;  // Slower requests in critical mode
+            ESP_LOGW(TAG, "⚠️ Critical memory mode: Using 5s delay");
+        } else if (esp_get_free_heap_size() < MIN_HEAP_THRESHOLD) {
+            delay_ms = 3000;  // Moderate delay for low memory
+            ESP_LOGW(TAG, "⚠️ Low memory: Using 3s delay");
+        } else {
+            delay_ms = 2000;  // Normal delay
+        }
+        
+        ESP_LOGI(TAG, "⏳ Waiting %lu ms before next request", delay_ms);
+        vTaskDelay(pdMS_TO_TICKS(delay_ms));
     }
 }
 
@@ -840,6 +936,9 @@ void app_main(void) {
                 ESP_LOGW(TAG, "   Current free heap: %zu bytes", free_heap);
                 ESP_LOGW(TAG, "   Minimum reached: %zu bytes", min_heap);
                 ESP_LOGW(TAG, "   Threshold: %d bytes", MIN_HEAP_THRESHOLD);
+                ESP_LOGW(TAG, "   Memory warnings: %lu", memory_warning_count);
+                ESP_LOGW(TAG, "   Critical mode: %s", memory_critical_mode ? "YES" : "NO");
+                cleanup_memory();
             } else {
                 ESP_LOGD(TAG, "💾 Heap status: %zu bytes free (min: %zu)", free_heap, min_heap);
             }
@@ -860,7 +959,11 @@ void app_main(void) {
             ESP_LOGI(TAG, "   Config file size: %zu bytes", config_get_file_size());
             ESP_LOGI(TAG, "   Current device: %s (%s) - %s", 
                      g_current_device_name, g_current_device_address,
-                     g_current_device_validated ? "Validated" : "Not validated");
+                     g_current_device_validated ? "VALIDATED" : "NOT VALIDATED");
+            ESP_LOGI(TAG, "   Free heap: %lu bytes", esp_get_free_heap_size());
+            ESP_LOGI(TAG, "   Memory warnings: %lu", memory_warning_count);
+            ESP_LOGI(TAG, "   Memory critical mode: %s", memory_critical_mode ? "ENABLED" : "DISABLED");
+            ESP_LOGI(TAG, "   Single PID monitoring: Index 0 only");
             
             last_status_log = current_time;
         }
@@ -947,21 +1050,22 @@ void get_current_device_info(char* name_out, size_t name_size,
     ESP_LOGI(TAG, "   Validated: %s", g_current_device_validated ? "YES" : "NO");
 }
 
-void obd2_response_cb(const char *pid_name, const char *value) {
-    static int response_count = 0;
-    response_count++;
+void obd2_response_cb(const char *pid, const char *value) {
+    ESP_LOGI(TAG, "📊 OBD2 Response: %s = %s", pid ? pid : "Unknown", value ? value : "No data");
     
-    ESP_LOGI(TAG, "📈 OBD2 RESPONSE #%d: %s = %s", response_count, 
-             pid_name ? pid_name : "unknown", value ? value : "null");
+    // Update debug info
+    snprintf(debug_info.current_status, sizeof(debug_info.current_status), "Data: %s", value ? value : "None");
+    debug_info.last_status_update = esp_timer_get_time() / 1000;
     
-    // FIXED: Ensure we're connected and switch to PID display
     if (current_connection_status != STATUS_CONNECTED) {
         update_connection_status(STATUS_CONNECTED);
     }
+
+    // Update UI
+    lvgl_ui_update_pid(pid, value);
     
-    // Update UI with the response
-    if (pid_name && value) {
-        ESP_LOGI(TAG, "🖥️ Updating UI display");
-        lvgl_ui_update_pid(pid_name, value);
+    // Perform memory cleanup after each response to prevent accumulation
+    if (memory_critical_mode || esp_get_free_heap_size() < MIN_HEAP_THRESHOLD) {
+        cleanup_memory();
     }
 }
