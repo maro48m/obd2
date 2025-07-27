@@ -664,7 +664,6 @@ void update_connection_status(connection_status_t status) {
     }
 }
 
-
 void obd2_task(void *arg) {
     int pid_index = 0;  // Keep at 0 - application queries only one specific PID
     int connection_check_count = 0;
@@ -764,20 +763,10 @@ void obd2_task(void *arg) {
             last_cleanup_time = current_time;
         }
         
-        // Adjust delay based on memory status
-        uint32_t delay_ms;
-        if (memory_critical_mode) {
-            delay_ms = 5000;  // Slower requests in critical mode
-            ESP_LOGW(TAG, "⚠️ Critical memory mode: Using 5s delay");
-        } else if (esp_get_free_heap_size() < MIN_HEAP_THRESHOLD) {
-            delay_ms = 3000;  // Moderate delay for low memory
-            ESP_LOGW(TAG, "⚠️ Low memory: Using 3s delay");
-        } else {
-            delay_ms = 2000;  // Normal delay
-        }
-        
-        ESP_LOGI(TAG, "⏳ Waiting %lu ms before next request", delay_ms);
-        vTaskDelay(pdMS_TO_TICKS(delay_ms));
+        // Wait before next request
+        ESP_LOGI(TAG, "⏳ Waiting 1 second before next request");
+        vTaskDelay(pdMS_TO_TICKS(1000));
+
     }
 }
 

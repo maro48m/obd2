@@ -74,6 +74,21 @@ static void process_targeted_characteristic_discovery(uint16_t conn_handle, cons
 static int targeted_gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                                      const struct ble_gatt_chr *chr, void *arg);
 
+static void service_discovery_timeout_callback(TimerHandle_t timer);
+
+
+static void create_service_discovery_timer(void) {
+    if (!service_discovery_timer) {
+        service_discovery_timer = xTimerCreate("service_discovery_timer", 
+                                             pdMS_TO_TICKS(SERVICE_DISCOVERY_TIMEOUT_MS),
+                                             pdFALSE, NULL, 
+                                             service_discovery_timeout_callback);
+        if (!service_discovery_timer) {
+            ESP_LOGE(TAG, "❌ Failed to create service discovery timer");
+        }
+    }
+}
+
 // Helper function to convert address to string for debugging
 static void addr_to_string(const ble_addr_t *addr, char *addr_str, size_t len) {
     snprintf(addr_str, len, "%02x:%02x:%02x:%02x:%02x:%02x",
@@ -1231,6 +1246,28 @@ esp_err_t ble_enable_notifications(uint16_t conn_handle, uint16_t char_handle) {
     }
 }
 
+static void reconnect_timer_callback(TimerHandle_t timer) {
+    bool *reconnection_scheduled = (bool*)pvTimerGetTimerID(timer);
+    *reconnection_scheduled = false;
+    
+    ESP_LOGI(TAG, "🔄 EXECUTING SCHEDULED RECONNECTION");
+    
+    // Reset attempt counter and try again
+    direct_connection_attempts = 0;
+    if (!start_direct_connection(&saved_device_config)) {
+        ESP_LOGE(TAG, "❌ Failed to start reconnection attempt");
+        // Schedule another retry
+        *reconnection_scheduled = true;
+        xTimerChangePeriod(timer, pdMS_TO_TICKS(5000), 0);
+        xTimerStart(timer, 0);
+    }
+    
+    // Delete the timer if reconnection succeeded
+    if (!*reconnection_scheduled) {
+        xTimerDelete(timer, 0);
+    }
+}
+
 // GAP event handler - MODIFIED to handle direct connections
 int gap_event_handler(struct ble_gap_event *event, void *arg) {
     switch (event->type) {
@@ -1405,46 +1442,52 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
             ESP_LOGI(TAG, "  Connection handle: %d", event->disconnect.conn.conn_handle);
             ESP_LOGI(TAG, "  Was using saved device: %s", using_saved_device ? "YES" : "NO");
             
+            // FIXED: Set connection handle first to prevent race conditions
             current_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             current_state = BLE_STATE_IDLE;
-            update_connection_status(STATUS_ERROR);
             
+            // FIXED: Stop service discovery timer safely
+            if (service_discovery_timer && xTimerIsTimerActive(service_discovery_timer)) {
+                xTimerStop(service_discovery_timer, pdMS_TO_TICKS(100));
+            }
+            
+            // FIXED: Call elm327_disconnect() first, then reset BLE state
             elm327_disconnect();
+            
+            // FIXED: Reset BLE discovery state safely
             service_queue_count = 0;
             current_service_discovery = 0;
             all_services_found = false;
-            memset(service_queue, 0, sizeof(service_queue));
-            current_conn_handle = BLE_HS_CONN_HANDLE_NONE;
-            current_state = BLE_STATE_IDLE;
-            update_connection_status(STATUS_ERROR);
-
+            discovered_count = 0; // ADDED: Reset discovered device count
             
-            // Mark device as not validated when disconnected
-            ESP_LOGI(TAG, "📝 Marking device as not validated due to disconnection");
+            // FIXED: Update status after cleanup
+            update_connection_status(STATUS_ERROR);
             mark_current_device_validated(false);
             
             if (using_saved_device) {
-                ESP_LOGW(TAG, "⚠️ SAVED DEVICE DISCONNECTED - STARTING INFINITE RECONNECTION");
+                ESP_LOGW(TAG, "⚠️ SAVED DEVICE DISCONNECTED - STARTING RECONNECTION");
                 ESP_LOGW(TAG, "   Reason code: %d", event->disconnect.reason);
-                ESP_LOGW(TAG, "   Will keep trying to reconnect forever");
                 
-                // Reset discovered devices list for fresh discovery
-                discovered_count = 0;
-                
-                // Small delay before reconnection attempt
-                vTaskDelay(pdMS_TO_TICKS(2000));
-                
-                // Reset attempt counter and try again
-                direct_connection_attempts = 0;
-                if (!start_direct_connection(&saved_device_config)) {
-                    ESP_LOGE(TAG, "❌ Failed to start reconnection attempt - will retry");
-                    // Even if this fails, keep trying
-                    vTaskDelay(pdMS_TO_TICKS(3000));
-                    start_direct_connection(&saved_device_config);
+                // FIXED: Use task delay instead of immediate retry
+                // Schedule reconnection from a task, not interrupt context
+                static bool reconnection_scheduled = false;
+                if (!reconnection_scheduled) {
+                    reconnection_scheduled = true;
+                    // Create a one-shot timer for reconnection instead of immediate retry
+                    TimerHandle_t reconnect_timer = xTimerCreate("reconnect", 
+                                                            pdMS_TO_TICKS(2000), 
+                                                            pdFALSE, 
+                                                            &reconnection_scheduled, 
+                                                            reconnect_timer_callback);
+                    if (reconnect_timer) {
+                        xTimerStart(reconnect_timer, 0);
+                    }
                 }
             } else {
-                // Normal discovery flow - try next device
+                // FIXED: Schedule next device test instead of immediate call
                 current_test_device++;
+                // Use a small delay before testing next device
+                vTaskDelay(pdMS_TO_TICKS(100));
                 test_next_device();
             }
             
@@ -1522,37 +1565,33 @@ void start_gatt_discovery(uint16_t conn_handle) {
     service_queue_count = 0;
     current_service_discovery = 0;
 
-    if (!service_discovery_timer) {
-        service_discovery_timer = xTimerCreate("service_discovery_timer", 
-                                             pdMS_TO_TICKS(SERVICE_DISCOVERY_TIMEOUT_MS),
-                                             pdFALSE, NULL, 
-                                             service_discovery_timeout_callback);
-    }
+    // FIXED: Safe timer creation and start
+    create_service_discovery_timer();
     
     if (service_discovery_timer) {
-        xTimerStart(service_discovery_timer, 0);
-        ESP_LOGI(TAG, "⏱️ Service discovery timeout timer started");
+        if (xTimerStart(service_discovery_timer, pdMS_TO_TICKS(100)) == pdPASS) {
+            ESP_LOGI(TAG, "⏱️ Service discovery timeout timer started");
+        } else {
+            ESP_LOGW(TAG, "⚠️ Failed to start service discovery timer");
+        }
     }
     
     // Start service discovery
     int rc = ble_gattc_disc_all_svcs(conn_handle, gatt_disc_svc_cb, NULL);
-     if (rc != 0) {
+    if (rc != 0) {
         ESP_LOGE(TAG, "❌ Failed to start service discovery: %d", rc);
         
-        // Stop timeout timer
+        // FIXED: Safe timer cleanup on failure
         if (service_discovery_timer && xTimerIsTimerActive(service_discovery_timer)) {
-            xTimerStop(service_discovery_timer, 0);
+            xTimerStop(service_discovery_timer, pdMS_TO_TICKS(100));
         }
         
-        // CRITICAL FIX: Don't hang - move to next device
+        // Continue with next device instead of hanging
         if (using_saved_device) {
-            ESP_LOGE(TAG, "🔄 Saved device service discovery failed - will retry connection");
-            if (current_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-                ble_gap_terminate(current_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-            }
+            handle_direct_connection_failure();
         } else {
-            ESP_LOGE(TAG, "🔄 Service discovery failed - moving to next device");
             current_test_device++;
+            vTaskDelay(pdMS_TO_TICKS(100));
             test_next_device();
         }
     } else {

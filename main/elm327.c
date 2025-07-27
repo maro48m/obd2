@@ -849,6 +849,48 @@ static bool extract_characteristics_from_device_info(void *device_info) {
     }
     
     return current_device.char_count > 0;
+    // Start smart detection process
+    start_smart_detection();
+}
+
+void elm327_disconnect(void) {
+    ESP_LOGI(TAG, "🔌 DISCONNECTING ELM327 - FULL STATE RESET");
+    
+    // Stop all active timers to prevent race conditions
+    if (response_timer && xTimerIsTimerActive(response_timer)) {
+        ESP_LOGI(TAG, "  ⏹️ Stopping response timer");
+        if (xTimerStop(response_timer, pdMS_TO_TICKS(100)) != pdPASS) {
+            ESP_LOGW(TAG, "  ⚠️ Failed to stop response timer");
+        }
+    }
+    
+    if (smart_detection_timer && xTimerIsTimerActive(smart_detection_timer)) {
+        ESP_LOGI(TAG, "  ⏹️ Stopping smart detection timer");
+        if (xTimerStop(smart_detection_timer, pdMS_TO_TICKS(100)) != pdPASS) {
+            ESP_LOGW(TAG, "  ⚠️ Failed to stop smart detection timer");
+        }
+    }
+
+    clear_response_buffer();
+    
+    // Reset all state variables
+    current_state = ELM327_STATE_DISCONNECTED;
+    device_validated = false;
+    notifications_enabled = false;
+    waiting_for_response = false;
+    validation_step = 0;  // CRITICAL: Reset initialization progress
+    
+    // Reset command/response tracking
+    command_count = 0;
+    response_count = 0;
+    
+    // Clear expected response buffer
+    memset(expected_response, 0, sizeof(expected_response));
+    
+    // Reset device info structure
+    memset(&current_device, 0, sizeof(current_device));
+    
+    ESP_LOGI(TAG, "✅ ELM327 state completely reset");
 }
 
 // Enhanced initialization process with proper response handling
@@ -1066,13 +1108,11 @@ esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
     clear_response_buffer();
     
     // FIXED: Correct handle validation - connection handle 0 is VALID!
-    if (current_device.conn_handle == BLE_HS_CONN_HANDLE_NONE) {
-        ESP_LOGE(TAG, "❌ Invalid connection handle: %d", current_device.conn_handle);
-        return ESP_ERR_INVALID_ARG;
-    }
-    
-    if (current_device.working_write_handle == 0) {
-        ESP_LOGE(TAG, "❌ No working write handle available");
+    if (current_device.conn_handle == BLE_HS_CONN_HANDLE_NONE || current_device.working_write_handle == 0) {
+        ESP_LOGE(TAG, "❌ Invalid device handles");
+        ESP_LOGE(TAG, "  Connection handle: %d (BLE_HS_CONN_HANDLE_NONE = %d)", 
+                 current_device.conn_handle, BLE_HS_CONN_HANDLE_NONE);
+        ESP_LOGE(TAG, "  Write handle: %d", current_device.working_write_handle);
         return ESP_ERR_INVALID_STATE;
     }
     
@@ -1083,12 +1123,12 @@ esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
     ESP_LOGI(TAG, "  Notify handle: %d", current_device.working_notify_handle);
     ESP_LOGI(TAG, "  Read handle: %d", current_device.working_read_handle);
     
-    // Prepare command with appropriate line ending
-    char formatted_cmd[64];
-    if (current_state == ELM327_STATE_SMART_DETECTING) {
-        // During smart detection, format is determined by retry_with_crlf flag
-        if (current_device.retry_with_crlf) {
-            // Use \r\n format for second pass testing
+    // Use the line ending format that worked during detection, or default to \r
+    char formatted_cmd[256];
+    if (current_state == ELM327_STATE_INITIALIZING) {
+        // During initialization, use the format that worked during detection
+        if (current_device.last_command_format == 1) {
+            // Use \r\n format
             snprintf(formatted_cmd, sizeof(formatted_cmd), "%.*s\r\n", len, cmd);
         } else {
             // Use \r format for first pass testing  
@@ -1177,43 +1217,6 @@ void elm327_update_device_handles(uint16_t conn_handle, uint16_t write_handle,
     current_device.initialized = true;
     
     ESP_LOGI(TAG, "✅ Global device handles updated successfully");
-}
-
-void elm327_disconnect(void) {
-    ESP_LOGI(TAG, "🔌 DISCONNECTING ELM327 - FULL STATE RESET");
-    
-    // Stop all active timers to prevent race conditions
-    if (response_timer && xTimerIsTimerActive(response_timer)) {
-        ESP_LOGI(TAG, "  ⏹️ Stopping response timer");
-        xTimerStop(response_timer, 0);
-    }
-    
-    if (smart_detection_timer && xTimerIsTimerActive(smart_detection_timer)) {
-        ESP_LOGI(TAG, "  ⏹️ Stopping smart detection timer");
-        xTimerStop(smart_detection_timer, 0);
-    }
-    
-    // Clear response buffer
-    clear_response_buffer();
-    
-    // Reset all state variables
-    current_state = ELM327_STATE_DISCONNECTED;
-    device_validated = false;
-    notifications_enabled = false;
-    waiting_for_response = false;
-    validation_step = 0;  // CRITICAL: Reset initialization progress
-    
-    // Reset command/response tracking
-    command_count = 0;
-    response_count = 0;
-    
-    // Clear expected response buffer
-    memset(expected_response, 0, sizeof(expected_response));
-    
-    // Reset device info structure
-    memset(&current_device, 0, sizeof(current_device));
-    
-    ESP_LOGI(TAG, "✅ ELM327 state completely reset");
 }
 
 // Get current state for debugging
