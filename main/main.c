@@ -37,7 +37,6 @@ static bool wifi_initialized = false;
 #define MIN_HEAP_THRESHOLD 100000 // 100KB
 #define LONG_PRESS_THRESHOLD_MS 3000 // 3 seconds for long press
 
-#define MIN_HEAP_THRESHOLD (32 * 1024)     // 32KB minimum
 #define CRITICAL_HEAP_THRESHOLD (16 * 1024) // 16KB critical
 #define MEMORY_CHECK_INTERVAL 30000         // 30 seconds
 
@@ -66,43 +65,20 @@ static void save_current_device_to_config(void);
 static void clear_device_config(void);
 
 static void cleanup_memory(void) {
-    ESP_LOGI(TAG, "🧹 PERFORMING MEMORY CLEANUP");
+    size_t before = esp_get_free_heap_size();
     
-    // Force garbage collection in LVGL
-    lv_mem_def_alloc_pool_cleanup();
+    // Clear all OBD2 related buffers
+    clear_obd2_static_buffers();
     
-    // Clear any cached data
-    if (esp_get_free_heap_size() < MIN_HEAP_THRESHOLD) {
-        ESP_LOGW(TAG, "⚠️ Low memory detected, performing aggressive cleanup");
-        
-        // Additional cleanup measures
-        lv_obj_clean(lv_screen_active());
-        
-        // Force task yield to allow other tasks to clean up
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
+    // Basic heap defrag
+    void *temp = malloc(1024);
+    if (temp) free(temp);
     
-    size_t free_heap = esp_get_free_heap_size();
-    ESP_LOGI(TAG, "✅ Memory cleanup complete. Free heap: %zu bytes", free_heap);
-}
-
-static void force_garbage_collection(void) {
-    ESP_LOGW(TAG, "🗑️ FORCING GARBAGE COLLECTION");
+    // Task yield
+    vTaskDelay(pdMS_TO_TICKS(5));
     
-    // Clear LVGL memory pools
-    lv_mem_def_alloc_pool_cleanup();
-    
-    // Force task scheduler to run other tasks
-    vTaskDelay(pdMS_TO_TICKS(50));
-    
-    // Try to defragment heap
-    heap_caps_malloc_extmem_enable(true);
-    void *temp_ptr = malloc(1024);
-    if (temp_ptr) {
-        free(temp_ptr);
-    }
-    
-    ESP_LOGW(TAG, "✅ Forced garbage collection complete");
+    size_t after = esp_get_free_heap_size();
+    ESP_LOGI(TAG, "🧹 Memory: %zu → %zu bytes", before, after);
 }
 
 static void monitor_system_health(void) {
@@ -124,7 +100,6 @@ static void monitor_system_health(void) {
             ESP_LOGE(TAG, "  Initiating emergency cleanup and restart...");
             
             memory_critical_mode = true;
-            force_garbage_collection();
             cleanup_memory();
             
             // If still critical after cleanup, restart
@@ -452,7 +427,7 @@ lv_display_t *init_display()
     void *buf2 = NULL;
     int lines_multiply = 3;
     do{
-        size_t total_lines = lines_multiply * 10;
+        size_t total_lines = lines_multiply * 1;
         draw_buffer_sz =  LCD_H_RES * total_lines * sizeof(lv_color_t); // Was 20, now 30 for slightly better quality
         ESP_LOGI(TAG, "🎨 Trying to allocate %zu bytes per buffer", draw_buffer_sz);
         buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
@@ -895,7 +870,7 @@ void app_main(void) {
 
     // Create OBD2 task
     ESP_LOGI(TAG, "🔧 Creating OBD2 task");
-    BaseType_t task_result = xTaskCreate(obd2_task, "obd2_task", 4096, NULL, 4, NULL);
+    BaseType_t task_result = xTaskCreate(obd2_task, "obd2_task", 8192, NULL, 4, NULL);
     if (task_result != pdPASS) {
         ESP_LOGE(TAG, "❌ Failed to create OBD2 task");
     } else {
@@ -1063,7 +1038,7 @@ void obd2_response_cb(const char *pid, const char *value) {
 
     // Update UI
     lvgl_ui_update_pid(pid, value);
-    
+    clear_obd2_static_buffers();
     // Perform memory cleanup after each response to prevent accumulation
     if (memory_critical_mode || esp_get_free_heap_size() < MIN_HEAP_THRESHOLD) {
         cleanup_memory();

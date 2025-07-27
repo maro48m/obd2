@@ -96,6 +96,7 @@ void obd2_parse_response(const uint8_t *data, uint16_t len);
  * @param command ELM327 command string (e.g., "ATE0", "ATL1")
  */
 void obd2_track_elm327_command(const char *command);
+void clear_obd2_static_buffers(void);
 
 #ifdef __cplusplus
 }

@@ -740,7 +740,7 @@ esp_err_t obd2_send_pid_by_index(size_t index) {
     } else {
         ESP_LOGE(TAG, "❌ PID request failed: %s", esp_err_to_name(result));
     }
-    
+    clear_obd2_static_buffers();
     return result;
 }
 
@@ -958,4 +958,18 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
              (100.0 * parse_stats.successful_parses / parse_stats.total_responses) : 0.0);
     
     ESP_LOGI(TAG, "=== OBD2 RESPONSE PARSER END ===");
+}
+
+void clear_obd2_static_buffers(void) {
+    // These are the static buffers from obd2.c that accumulate data:
+    // extern char g_working_buffer[512];
+    // extern char g_pid_code[8]; 
+    // extern char g_data_part[256];
+    
+    // If you can't access them as extern, add this function inside obd2.c:
+    memset(g_working_buffer, 0, sizeof(g_working_buffer));
+    memset(g_pid_code, 0, sizeof(g_pid_code));
+    memset(g_data_part, 0, sizeof(g_data_part));
+    
+    ESP_LOGD(TAG, "🧹 Cleared OBD2 static buffers");
 }
