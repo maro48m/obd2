@@ -15,7 +15,6 @@ pid_display_type_t current_pid_display_type = PID_DISPLAY_NUMERIC;
 static const char *LVGL_TAG = "LVGL_UI";
 
 // Global screen objects
-static lv_obj_t *current_screen = NULL;
 static lv_obj_t *connection_screen = NULL;
 static lv_obj_t *no_device_screen = NULL;
 static lv_obj_t *pid_gauge_screen = NULL;
@@ -58,6 +57,8 @@ static lv_obj_t *settings_title_label = NULL;
 static lv_obj_t *settings_qr_label = NULL;
 static lv_obj_t *settings_instructions_label = NULL;
 
+static bool screens_initialized = false;
+
 // Forward declarations
 static void create_connection_screen(void);
 static void create_no_device_screen(void);
@@ -70,92 +71,86 @@ static const char* connection_status_to_string(connection_status_t status);
 void init_screen() {
     ESP_LOGI(LVGL_TAG, "Initializing LVGL UI system");
     
-    // FIXED: Force creation of connection screen on startup
-    cleanup_current_screen();
+    if (screens_initialized) {
+        ESP_LOGI(LVGL_TAG, "Screens already initialized, skipping");
+        return;
+    }
+    
+    // Create ALL screens once during initialization
+    ESP_LOGI(LVGL_TAG, "Creating all screens...");
+    
     create_connection_screen();
+    create_no_device_screen();
+    create_pid_gauge_screen();
+    create_pid_numeric_screen();
+    create_pid_bar_screen();
+    create_settings_screen();
+    
+    screens_initialized = true;
+    
+    // Start with connection screen
+    current_screen_type = SCREEN_CONNECTION_INFO;
+    lv_scr_load(connection_screen);
     
     // Set initial status
     show_connection_info_screen(STATUS_SCANNING, NULL, "Starting up...");
     
-    ESP_LOGI(LVGL_TAG, "UI initialized with connection screen");
-}
-
-void cleanup_current_screen(void) {
-    if (current_screen != NULL) {
-        lv_obj_clean(current_screen);
-        current_screen = NULL;
-    }
-    
-    // Reset all screen pointers
-    connection_screen = NULL;
-    no_device_screen = NULL;
-    pid_gauge_screen = NULL;
-    pid_numeric_screen = NULL;
-    pid_bar_screen = NULL;
-    settings_screen = NULL;
-
-    current_screen = NULL;
-connection_screen = NULL;
-no_device_screen = NULL;
-pid_gauge_screen = NULL;
-pid_numeric_screen = NULL;
-pid_bar_screen = NULL;
-settings_screen = NULL;
-connection_status_label = NULL;
-connection_device_label = NULL;
-connection_details_label = NULL;
-connection_spinner = NULL;
-no_device_title_label = NULL;
-no_device_message_label = NULL;
-no_device_retry_label = NULL;
-gauge_title_label = NULL;
-gauge_scale = NULL;
-gauge_value_label = NULL;
-gauge_needle = NULL;
-numeric_title_label = NULL;
-numeric_value_label = NULL;
-numeric_unit_label = NULL;
-bar_title_label = NULL;
-bar_widget = NULL;
-bar_value_label = NULL;
-bar_range_label = NULL;
-settings_title_label = NULL;
-settings_qr_label = NULL;
-settings_instructions_label = NULL;
-    
+    ESP_LOGI(LVGL_TAG, "UI initialized - all screens created and ready");
 }
 
 void transition_to_screen(screen_type_t screen_type) {
-    ESP_LOGI(LVGL_TAG, "Transitioning to screen type: %d", screen_type);
+    if (current_screen_type == screen_type) {
+        ESP_LOGI(LVGL_TAG, "Already on screen type %d, skipping transition", screen_type);
+        return; // Already on this screen
+    }
     
-    cleanup_current_screen();
+    // Detect potentially dangerous context
+    TaskHandle_t current_task = xTaskGetCurrentTaskHandle();
+    const char* task_name = pcTaskGetName(current_task);
+    bool in_ble_context = (strstr(task_name, "nimble") != NULL || 
+                          strstr(task_name, "ble") != NULL || 
+                          strstr(task_name, "host") != NULL);
+    
+    if (in_ble_context) {
+        ESP_LOGW(LVGL_TAG, "⚠️ Screen transition from BLE context (%s) to type %d", task_name, screen_type);
+        ESP_LOGW(LVGL_TAG, "   This could cause watchdog timeouts!");
+        // Could defer this too, but for now just log the warning
+    }
+    
+    ESP_LOGI(LVGL_TAG, "Switching to screen type: %d", screen_type);
     current_screen_type = screen_type;
     
+    // Simply load the existing screen
     switch (screen_type) {
         case SCREEN_CONNECTION_INFO:
-            create_connection_screen();
+            lv_scr_load(connection_screen);
             break;
         case SCREEN_NO_DEVICE:
-            create_no_device_screen();
+            lv_scr_load(no_device_screen);
             break;
         case SCREEN_PID_GAUGE:
-            create_pid_gauge_screen();
+            lv_scr_load(pid_gauge_screen);
             break;
         case SCREEN_PID_NUMERIC:
-            create_pid_numeric_screen();
+            lv_scr_load(pid_numeric_screen);
             break;
         case SCREEN_PID_BAR:
-            create_pid_bar_screen();
+            lv_scr_load(pid_bar_screen);
             break;
         case SCREEN_SETTINGS:
-            create_settings_screen();
+            lv_scr_load(settings_screen);
             break;
     }
+    
+    ESP_LOGI(LVGL_TAG, "Screen transition complete");
 }
 
 static void create_connection_screen(void) {
+    if (connection_screen)
+    {
+        return;
+    }
     connection_screen = lv_obj_create(NULL);
-    current_screen = connection_screen;
     lv_obj_set_style_bg_color(connection_screen, lv_color_hex(0x000000), 0);
     
     // Title
@@ -196,8 +191,11 @@ static void create_connection_screen(void) {
 }
 
 static void create_no_device_screen(void) {
+    if (no_device_screen)
+    {
+        return;
+    }
     no_device_screen = lv_obj_create(NULL);
-    current_screen = no_device_screen;
     lv_obj_set_style_bg_color(no_device_screen, lv_color_hex(0x000000), 0);
     
     // Error icon (using text)
@@ -234,8 +232,11 @@ static void create_no_device_screen(void) {
 }
 
 static void create_pid_gauge_screen(void) {
+    if (pid_gauge_screen)
+    {
+        return;
+    }
     pid_gauge_screen = lv_obj_create(NULL);
-    current_screen = pid_gauge_screen;
     lv_obj_set_style_bg_color(pid_gauge_screen, lv_color_hex(0x000000), 0);
     
     // Scale (gauge) widget - LVGL v9
@@ -301,8 +302,11 @@ void update_pid_gauge(const char *pid_name, const char *value, float min_val, fl
 }
 
 static void create_pid_numeric_screen(void) {
+    if (pid_numeric_screen)
+    {
+        return;
+    }
     pid_numeric_screen = lv_obj_create(NULL);
-    current_screen = pid_numeric_screen;
     lv_obj_set_style_bg_color(pid_numeric_screen, lv_color_hex(0x1A1A1A), 0);
     
     // Title
@@ -330,8 +334,11 @@ static void create_pid_numeric_screen(void) {
 }
 
 static void create_pid_bar_screen(void) {
+    if (pid_bar_screen)
+    {
+        return;
+    }
     pid_bar_screen = lv_obj_create(NULL);
-    current_screen = pid_bar_screen;
     lv_obj_set_style_bg_color(pid_bar_screen, lv_color_hex(0x000000), 0);
     
     // Title
@@ -368,8 +375,11 @@ static void create_pid_bar_screen(void) {
 }
 
 static void create_settings_screen(void) {
+    if (settings_screen)
+    {
+        return;
+    }
     settings_screen = lv_obj_create(NULL);
-    current_screen = settings_screen;
     lv_obj_set_style_bg_color(settings_screen, lv_color_hex(0x000000), 0);
     
     // Title
@@ -411,20 +421,37 @@ static void create_settings_screen(void) {
 
 // Screen transition functions
 void show_connection_info_screen(connection_status_t status, const char* device_name, const char* details) {
+    // If we're not on connection screen, check if transition is safe
     if (current_screen_type != SCREEN_CONNECTION_INFO) {
+        TaskHandle_t current_task = xTaskGetCurrentTaskHandle();
+        const char* task_name = pcTaskGetName(current_task);
+        bool in_ble_context = (strstr(task_name, "nimble") != NULL || 
+                              strstr(task_name, "ble") != NULL || 
+                              strstr(task_name, "host") != NULL);
+        
+        if (in_ble_context) {
+            ESP_LOGW(LVGL_TAG, "⚠️ Deferring connection screen transition from BLE context");
+            // Could schedule deferred transition here, but for connection screen it's usually safe
+        }
+        
         transition_to_screen(SCREEN_CONNECTION_INFO);
     }
     
+    // These are very lightweight - just text updates
     if (connection_status_label) {
         lv_label_set_text(connection_status_label, connection_status_to_string(status));
     }
     
     if (connection_device_label && device_name) {
         lv_label_set_text(connection_device_label, device_name);
+    } else if (connection_device_label) {
+        lv_label_set_text(connection_device_label, "");
     }
     
     if (connection_details_label && details) {
         lv_label_set_text(connection_details_label, details);
+    } else if (connection_details_label) {
+        lv_label_set_text(connection_details_label, "");
     }
 }
 

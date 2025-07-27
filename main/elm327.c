@@ -167,6 +167,25 @@ static void buffer_response_data(const uint8_t *data, uint16_t len) {
         // Extract the complete response up to and including the prompt
         char complete_response[RESPONSE_BUFFER_SIZE];
         size_t response_len = (prompt_pos - response_buffer) + 1;
+        
+        // CRITICAL FIX: Validate response_len before using it
+        if (response_len > response_buffer_pos) {
+            ESP_LOGE(TAG, "❌ INVALID RESPONSE LENGTH CALCULATION");
+            ESP_LOGE(TAG, "  response_len: %zu, buffer_pos: %zu", response_len, response_buffer_pos);
+            ESP_LOGE(TAG, "  prompt_pos: %p, buffer: %p, offset: %td", 
+                     prompt_pos, response_buffer, prompt_pos - response_buffer);
+            // Clear buffer and abort
+            clear_response_buffer();
+            return;
+        }
+        
+        // CRITICAL FIX: Validate response_len against buffer size
+        if (response_len >= RESPONSE_BUFFER_SIZE) {
+            ESP_LOGE(TAG, "❌ RESPONSE LENGTH TOO LARGE: %zu", response_len);
+            clear_response_buffer();
+            return;
+        }
+        
         memcpy(complete_response, response_buffer, response_len);
         complete_response[response_len] = '\0';
         
@@ -175,27 +194,34 @@ static void buffer_response_data(const uint8_t *data, uint16_t len) {
         // Process the complete response
         process_complete_response(complete_response);
         
-        // Clear buffer for next response
-        clear_response_buffer();
-        
-        // If there's remaining data after the prompt, start buffering it
-        size_t remaining = response_buffer_pos - response_len;
-        if (remaining > 0) {
-            ESP_LOGI(TAG, "  📦 Remaining data after prompt: %zu bytes", remaining);
-            memmove(response_buffer, prompt_pos + 1, remaining);
-            response_buffer_pos = remaining;
-            response_buffer[response_buffer_pos] = '\0';
-            ESP_LOGI(TAG, "  📝 Buffered remaining: \"%s\"", response_buffer);
+        // CRITICAL FIX: Check for remaining data safely
+        if (response_len <= response_buffer_pos) {
+            size_t remaining = response_buffer_pos - response_len;
+            
+            if (remaining > 0) {
+                ESP_LOGI(TAG, "  📦 Remaining data after prompt: %zu bytes", remaining);
+                
+                // ADDITIONAL FIX: Validate remaining data bounds
+                if (remaining < RESPONSE_BUFFER_SIZE && (prompt_pos + 1) < (response_buffer + RESPONSE_BUFFER_SIZE)) {
+                    memmove(response_buffer, prompt_pos + 1, remaining);
+                    response_buffer_pos = remaining;
+                    response_buffer[response_buffer_pos] = '\0';
+                    ESP_LOGI(TAG, "  📝 Buffered remaining: \"%s\"", response_buffer);
+                } else {
+                    ESP_LOGW(TAG, "  ⚠️ Invalid remaining data bounds, clearing buffer");
+                    clear_response_buffer();
+                }
+            } else {
+                // No remaining data, clear buffer
+                clear_response_buffer();
+            }
+        } else {
+            ESP_LOGE(TAG, "❌ RESPONSE LENGTH INCONSISTENCY AFTER VALIDATION");
+            clear_response_buffer();
         }
     } else {
         ESP_LOGI(TAG, "  ⏳ Incomplete response, waiting for more data");
         waiting_for_complete_response = true;
-        
-        // Start response timer if not already running
-        if (response_timer && !xTimerIsTimerActive(response_timer)) {
-            ESP_LOGI(TAG, "  ⏱️ Starting response timeout timer");
-            xTimerStart(response_timer, 0);
-        }
     }
 }
 
@@ -359,17 +385,80 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
     
     if (is_elm327) {
         ESP_LOGI(TAG, "🎉 SMART DETECTION SUCCESS VIA %s!", source_type);
-        ESP_LOGI(TAG, "  📤 Working write handle: %d (%s)", source_handle, char_name);
-        ESP_LOGI(TAG, "  📢 Working notify handle: %d (%s)", source_handle, char_name);
-        ESP_LOGI(TAG, "  📖 Additional read handle: %d (READ_3)", current_device.working_read_handle);
+        
+        // CRITICAL FIX: Actually store the working handles
+        if (strcmp(source_type, "NOTIFICATION") == 0) {
+            // For notifications, the source_handle is the notify handle
+            current_device.working_notify_handle = source_handle;
+            
+            // Find the currently tested write characteristic
+            if (current_device.current_write_test < current_device.char_count) {
+                char_info_t *write_char = &current_device.characteristics[current_device.current_write_test];
+                if (write_char->can_write) {
+                    current_device.working_write_handle = write_char->handle;
+                    ESP_LOGI(TAG, "  📤 Working write handle: %d (%s)", write_char->handle, write_char->uuid_str);
+                } else {
+                    ESP_LOGW(TAG, "  ⚠️ Current test characteristic is not writable!");
+                }
+            }
+            ESP_LOGI(TAG, "  📢 Working notify handle: %d (%s)", source_handle, char_name);
+        } else if (strcmp(source_type, "READ") == 0) {
+            // For read responses, the source_handle is both read and potentially write
+            current_device.working_read_handle = source_handle;
+            current_device.working_write_handle = source_handle; // Assuming same handle for write
+            ESP_LOGI(TAG, "  📤 Working write handle: %d (%s)", source_handle, char_name);
+            ESP_LOGI(TAG, "  📖 Working read handle: %d (%s)", source_handle, char_name);
+        }
+        
+        // Set additional read handle if we have one and it's not already set
+        if (current_device.working_read_handle == 0) {
+            for (int i = 0; i < current_device.char_count; i++) {
+                if (current_device.characteristics[i].can_read && 
+                    current_device.characteristics[i].handle != current_device.working_write_handle &&
+                    current_device.characteristics[i].handle != current_device.working_notify_handle) {
+                    current_device.working_read_handle = current_device.characteristics[i].handle;
+                    ESP_LOGI(TAG, "  📖 Additional read handle: %d (%s)", 
+                             current_device.working_read_handle, current_device.characteristics[i].uuid_str);
+                    break;
+                }
+            }
+        }
+        
         ESP_LOGI(TAG, "  🔧 Command format that worked: %s", current_device.retry_with_crlf ? "\\r\\n" : "\\r");
         
+        // Store the command format that worked
+        current_device.last_command_format = current_device.retry_with_crlf ? 1 : 0;
+        
+        // Mark detection as complete
         current_device.detection_complete = true;
         device_validated = true;
         current_state = ELM327_STATE_READY;
         ESP_LOGI(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
         
+        // Stop the smart detection timer
+        if (smart_detection_timer && xTimerIsTimerActive(smart_detection_timer)) {
+            xTimerStop(smart_detection_timer, 0);
+        }
+        
+        // Stop the response timer
+        if (response_timer && xTimerIsTimerActive(response_timer)) {
+            xTimerStop(response_timer, 0);
+        }
+        
+        // CRITICAL: Update global device handles just like saved config does
+        elm327_update_device_handles(current_device.conn_handle,
+                                   current_device.working_write_handle,
+                                   current_device.working_notify_handle, 
+                                   current_device.working_read_handle,
+                                   current_device.last_command_format);
+        
         ESP_LOGI(TAG, "✅ SMART DETECTION COMPLETE - ELM327 VALIDATED");
+        ESP_LOGI(TAG, "📋 FINAL WORKING HANDLES:");
+        ESP_LOGI(TAG, "  📤 Write: %d", current_device.working_write_handle);
+        ESP_LOGI(TAG, "  📢 Notify: %d", current_device.working_notify_handle);
+        ESP_LOGI(TAG, "  📖 Read: %d", current_device.working_read_handle);
+        ESP_LOGI(TAG, "  🔧 Format: %s", current_device.last_command_format ? "\\r\\n" : "\\r");
+        
         ble_set_elm327_validated(current_device.conn_handle, true);
     }
 }

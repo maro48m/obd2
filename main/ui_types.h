@@ -59,6 +59,16 @@ typedef struct {
     uint32_t last_touch_time;
 } debug_info_t;
 
+typedef struct {
+    bool pending;
+    screen_type_t target_screen;
+    connection_status_t status;
+    char device_name[64];
+    char details[128];
+    char error_message[128];
+    uint32_t timestamp;
+} deferred_transition_t;
+
 // =============================================================================
 // UI CONFIGURATION CONSTANTS
 // =============================================================================

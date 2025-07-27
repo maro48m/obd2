@@ -56,8 +56,6 @@ void handle_settings_interaction(void);
 // =============================================================================
 
 void transition_to_screen(screen_type_t screen_type);
-void cleanup_current_screen(void);
-
 #ifdef __cplusplus
 } /*extern "C"*/
 #endif

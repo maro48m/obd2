@@ -228,6 +228,8 @@ typedef struct {
 // OBD2 response callback
 typedef void (*obd2_response_cb_t)(const char *pid_name, const char *value);
 
+
+
 #ifdef __cplusplus
 }
 #endif

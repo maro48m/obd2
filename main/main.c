@@ -57,12 +57,30 @@ static bool g_current_device_validated = false;
 static uint32_t last_memory_check = 0;
 static uint32_t memory_warning_count = 0;
 static bool memory_critical_mode = false;
+static deferred_transition_t deferred_transition = {0};
 
 // Forward declarations
 static void init_configuration_system(void);
 static void handle_long_press_config_operation(void);
 static void save_current_device_to_config(void);
 static void clear_device_config(void);
+
+static bool is_ble_context(void);
+static void schedule_deferred_connection_update(connection_status_t status, const char* device_name, const char* details);
+static void schedule_deferred_screen_transition(screen_type_t target_screen, connection_status_t status, const char* device_name, const char* details);
+static void process_deferred_transitions(void);
+
+
+// Detect if we're in BLE context (dangerous for heavy UI operations)
+static bool is_ble_context(void) {
+    TaskHandle_t current_task = xTaskGetCurrentTaskHandle();
+    const char* task_name = pcTaskGetName(current_task);
+    
+    // Check for BLE-related task names
+    return (strstr(task_name, "nimble") != NULL || 
+            strstr(task_name, "ble") != NULL || 
+            strstr(task_name, "host") != NULL);
+}
 
 static void cleanup_memory(void) {
     size_t before = esp_get_free_heap_size();
@@ -639,29 +657,159 @@ void update_connection_status(connection_status_t status) {
         ESP_LOGI(TAG, "🔄 CONNECTION STATUS CHANGE: %d -> %d", current_connection_status, status);
         current_connection_status = status;
         
-        // Update UI based on new status
+        bool in_ble_context = is_ble_context();
+        if (in_ble_context) {
+            ESP_LOGI(TAG, "  📡 Called from BLE context - using safe updates");
+        }
+        
+        // Handle different status updates
         switch (status) {
             case STATUS_SCANNING:
-                show_connection_info_screen(STATUS_SCANNING, NULL, "Scanning for devices...");
+                if (in_ble_context) {
+                    // SAFE: Just defer a simple text update
+                    schedule_deferred_connection_update(STATUS_SCANNING, NULL, "Scanning for devices...");
+                } else {
+                    show_connection_info_screen(STATUS_SCANNING, NULL, "Scanning for devices...");
+                }
                 break;
+                
             case STATUS_CONNECTING:
-                show_connection_info_screen(STATUS_CONNECTING, g_current_device_name, "Connecting...");
+                if (in_ble_context) {
+                    schedule_deferred_connection_update(STATUS_CONNECTING, g_current_device_name, "Connecting...");
+                } else {
+                    show_connection_info_screen(STATUS_CONNECTING, g_current_device_name, "Connecting...");
+                }
                 break;
+                
             case STATUS_TESTING:
-                show_connection_info_screen(STATUS_TESTING, g_current_device_name, "Testing ELM327...");
+                if (in_ble_context) {
+                    schedule_deferred_connection_update(STATUS_TESTING, g_current_device_name, "Testing ELM327...");
+                } else {
+                    show_connection_info_screen(STATUS_TESTING, g_current_device_name, "Testing ELM327...");
+                }
                 break;
+                
             case STATUS_CONNECTED:
-                ESP_LOGI(TAG, "✅ Status: CONNECTED - Transitioning to PID gauge screen");
-                show_connection_info_screen(STATUS_CONNECTED, g_current_device_name, "Connected! Switching to gauge...");
-                // Wait a moment, then switch to gauge
-                vTaskDelay(pdMS_TO_TICKS(1000));
-                show_pid_display_screen(PID_DISPLAY_GAUGE);
+                ESP_LOGI(TAG, "✅ Status: CONNECTED");
+                if (in_ble_context) {
+                    // CRITICAL: Defer heavy gauge screen transition
+                    schedule_deferred_screen_transition(SCREEN_PID_GAUGE, STATUS_CONNECTED, g_current_device_name, "Connected! Switching to gauge...");
+                } else {
+                    // Safe to do immediately
+                    show_connection_info_screen(STATUS_CONNECTED, g_current_device_name, "Connected! Switching to gauge...");
+                    vTaskDelay(pdMS_TO_TICKS(1000));
+                    show_pid_display_screen(PID_DISPLAY_GAUGE);
+                }
                 break;
+                
             case STATUS_ERROR:
-                show_no_device_screen("Connection failed. Touch to retry.");
+                ESP_LOGI(TAG, "❌ Status: ERROR");
+                if (in_ble_context) {
+                    // CRITICAL: Defer heavy error screen transition
+                    schedule_deferred_screen_transition(SCREEN_NO_DEVICE, STATUS_ERROR, NULL, "Connection failed. Touch to retry.");
+                } else {
+                    // Safe to do immediately
+                    show_no_device_screen("Connection failed. Touch to retry.");
+                }
                 break;
         }
     }
+}
+
+static void schedule_deferred_connection_update(connection_status_t status, const char* device_name, const char* details) {
+    deferred_transition.pending = true;
+    deferred_transition.target_screen = SCREEN_CONNECTION_INFO; // Stay on connection screen
+    deferred_transition.status = status;
+    deferred_transition.timestamp = esp_timer_get_time() / 1000;
+    
+    if (device_name) {
+        strncpy(deferred_transition.device_name, device_name, sizeof(deferred_transition.device_name) - 1);
+        deferred_transition.device_name[sizeof(deferred_transition.device_name) - 1] = '\0';
+    } else {
+        deferred_transition.device_name[0] = '\0';
+    }
+    
+    if (details) {
+        strncpy(deferred_transition.details, details, sizeof(deferred_transition.details) - 1);
+        deferred_transition.details[sizeof(deferred_transition.details) - 1] = '\0';
+    } else {
+        deferred_transition.details[0] = '\0';
+    }
+    
+    ESP_LOGI(TAG, "📋 Scheduled deferred connection update: %s", details);
+}
+
+// Schedule a heavy screen transition (potentially dangerous from BLE context)
+static void schedule_deferred_screen_transition(screen_type_t target_screen, connection_status_t status, const char* device_name, const char* details) {
+    deferred_transition.pending = true;
+    deferred_transition.target_screen = target_screen;
+    deferred_transition.status = status;
+    deferred_transition.timestamp = esp_timer_get_time() / 1000;
+    
+    if (device_name) {
+        strncpy(deferred_transition.device_name, device_name, sizeof(deferred_transition.device_name) - 1);
+        deferred_transition.device_name[sizeof(deferred_transition.device_name) - 1] = '\0';
+    } else {
+        deferred_transition.device_name[0] = '\0';
+    }
+    
+    if (details) {
+        strncpy(deferred_transition.details, details, sizeof(deferred_transition.details) - 1);
+        deferred_transition.details[sizeof(deferred_transition.details) - 1] = '\0';
+    } else {
+        deferred_transition.details[0] = '\0';
+    }
+    
+    ESP_LOGI(TAG, "🔄 Scheduled deferred screen transition to type %d: %s", target_screen, details);
+}
+
+// Process any deferred transitions in main task context (call this in main loop)
+static void process_deferred_transitions(void) {
+    if (!deferred_transition.pending) {
+        return; // Nothing to do
+    }
+    
+    ESP_LOGI(TAG, "🎬 Processing deferred transition to screen type %d", deferred_transition.target_screen);
+    
+    // Process based on target screen
+    switch (deferred_transition.target_screen) {
+        case SCREEN_CONNECTION_INFO:
+            // Just update connection screen text
+            show_connection_info_screen(deferred_transition.status, 
+                                      strlen(deferred_transition.device_name) > 0 ? deferred_transition.device_name : NULL,
+                                      strlen(deferred_transition.details) > 0 ? deferred_transition.details : NULL);
+            break;
+            
+        case SCREEN_NO_DEVICE:
+            // Transition to error screen
+            show_no_device_screen(strlen(deferred_transition.details) > 0 ? deferred_transition.details : "Connection failed");
+            break;
+            
+        case SCREEN_PID_GAUGE:
+            // Show connected message briefly, then transition to gauge
+            show_connection_info_screen(deferred_transition.status,
+                                      strlen(deferred_transition.device_name) > 0 ? deferred_transition.device_name : NULL,
+                                      strlen(deferred_transition.details) > 0 ? deferred_transition.details : NULL);
+            vTaskDelay(pdMS_TO_TICKS(1000)); // Brief pause to show "Connected!" message
+            show_pid_display_screen(PID_DISPLAY_GAUGE);
+            break;
+            
+        case SCREEN_PID_NUMERIC:
+            show_pid_display_screen(PID_DISPLAY_NUMERIC);
+            break;
+            
+        case SCREEN_PID_BAR:
+            show_pid_display_screen(PID_DISPLAY_BAR);
+            break;
+            
+        case SCREEN_SETTINGS:
+            show_settings_screen();
+            break;
+    }
+    
+    // Clear the pending transition
+    deferred_transition.pending = false;
+    ESP_LOGI(TAG, "✅ Deferred transition complete");
 }
 
 void obd2_task(void *arg) {
@@ -908,6 +1056,7 @@ void app_main(void) {
             }
             
             last_heap_check = current_time;
+            process_deferred_transitions();
         }
         
         // Periodic status logging (every 30 seconds)
