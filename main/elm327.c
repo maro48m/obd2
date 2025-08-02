@@ -386,9 +386,13 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
     if (is_elm327) {
         ESP_LOGI(TAG, "🎉 SMART DETECTION SUCCESS VIA %s!", source_type);
         
-        // CRITICAL FIX: Actually store the working handles
+        // Stop smart detection timer
+        if (smart_detection_timer && xTimerIsTimerActive(smart_detection_timer)) {
+            xTimerStop(smart_detection_timer, 0);
+        }
+        
+        // Store the working handles
         if (strcmp(source_type, "NOTIFICATION") == 0) {
-            // For notifications, the source_handle is the notify handle
             current_device.working_notify_handle = source_handle;
             
             // Find the currently tested write characteristic
@@ -397,69 +401,57 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
                 if (write_char->can_write) {
                     current_device.working_write_handle = write_char->handle;
                     ESP_LOGI(TAG, "  📤 Working write handle: %d (%s)", write_char->handle, write_char->uuid_str);
-                } else {
-                    ESP_LOGW(TAG, "  ⚠️ Current test characteristic is not writable!");
                 }
             }
-            ESP_LOGI(TAG, "  📢 Working notify handle: %d (%s)", source_handle, char_name);
         } else if (strcmp(source_type, "READ") == 0) {
-            // For read responses, the source_handle is both read and potentially write
             current_device.working_read_handle = source_handle;
-            current_device.working_write_handle = source_handle; // Assuming same handle for write
-            ESP_LOGI(TAG, "  📤 Working write handle: %d (%s)", source_handle, char_name);
-            ESP_LOGI(TAG, "  📖 Working read handle: %d (%s)", source_handle, char_name);
-        }
-        
-        // Set additional read handle if we have one and it's not already set
-        if (current_device.working_read_handle == 0) {
-            for (int i = 0; i < current_device.char_count; i++) {
-                if (current_device.characteristics[i].can_read && 
-                    current_device.characteristics[i].handle != current_device.working_write_handle &&
-                    current_device.characteristics[i].handle != current_device.working_notify_handle) {
-                    current_device.working_read_handle = current_device.characteristics[i].handle;
-                    ESP_LOGI(TAG, "  📖 Additional read handle: %d (%s)", 
-                             current_device.working_read_handle, current_device.characteristics[i].uuid_str);
-                    break;
+            
+            // Find the currently tested write characteristic
+            if (current_device.current_write_test < current_device.char_count) {
+                char_info_t *write_char = &current_device.characteristics[current_device.current_write_test];
+                if (write_char->can_write) {
+                    current_device.working_write_handle = write_char->handle;
+                    ESP_LOGI(TAG, "  📤 Working write handle: %d (%s)", write_char->handle, write_char->uuid_str);
                 }
             }
         }
         
-        ESP_LOGI(TAG, "  🔧 Command format that worked: %s", current_device.retry_with_crlf ? "\\r\\n" : "\\r");
+        ESP_LOGI(TAG, "  📢 Working notify handle: %d", current_device.working_notify_handle);
+        ESP_LOGI(TAG, "  📖 Working read handle: %d", current_device.working_read_handle);
         
-        // Store the command format that worked
-        current_device.last_command_format = current_device.retry_with_crlf ? 1 : 0;
+        // CRITICAL FIX: Clean up ALL characteristic subscriptions before final setup
+        ESP_LOGI(TAG, "🧹 PERFORMING SUBSCRIPTION CLEANUP");
+        ble_cleanup_all_characteristic_subscriptions(current_device.conn_handle);
+        
+        // Wait a bit for cleanup to complete
+        vTaskDelay(pdMS_TO_TICKS(100));
+        
+        // Subscribe ONLY to the final working characteristic
+        ESP_LOGI(TAG, "🎯 SUBSCRIBING TO FINAL WORKING CHARACTERISTIC");
+        ble_subscribe_to_final_characteristic(current_device.conn_handle, 
+                                            current_device.working_notify_handle,
+                                            current_device.working_read_handle);
         
         // Mark detection as complete
         current_device.detection_complete = true;
+        current_device.initialized = true;
+        
+        // Update global device handles for ELM327 use
+        elm327_update_device_handles(current_device.conn_handle, 
+                                   current_device.working_write_handle,
+                                   current_device.working_notify_handle,
+                                   current_device.working_read_handle,
+                                   current_device.last_command_format);
+        
+        // Proceed to ELM327 initialization
         device_validated = true;
         current_state = ELM327_STATE_READY;
         ESP_LOGI(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
         
-        // Stop the smart detection timer
-        if (smart_detection_timer && xTimerIsTimerActive(smart_detection_timer)) {
-            xTimerStop(smart_detection_timer, 0);
-        }
-        
-        // Stop the response timer
-        if (response_timer && xTimerIsTimerActive(response_timer)) {
-            xTimerStop(response_timer, 0);
-        }
-        
-        // CRITICAL: Update global device handles just like saved config does
-        elm327_update_device_handles(current_device.conn_handle,
-                                   current_device.working_write_handle,
-                                   current_device.working_notify_handle, 
-                                   current_device.working_read_handle,
-                                   current_device.last_command_format);
-        
-        ESP_LOGI(TAG, "✅ SMART DETECTION COMPLETE - ELM327 VALIDATED");
-        ESP_LOGI(TAG, "📋 FINAL WORKING HANDLES:");
-        ESP_LOGI(TAG, "  📤 Write: %d", current_device.working_write_handle);
-        ESP_LOGI(TAG, "  📢 Notify: %d", current_device.working_notify_handle);
-        ESP_LOGI(TAG, "  📖 Read: %d", current_device.working_read_handle);
-        ESP_LOGI(TAG, "  🔧 Format: %s", current_device.last_command_format ? "\\r\\n" : "\\r");
-        
+        ESP_LOGI(TAG, "🎉 SMART DETECTION COMPLETE - DEVICE VALIDATED");
         ble_set_elm327_validated(current_device.conn_handle, true);
+        
+        return;
     }
 }
 
@@ -530,13 +522,20 @@ static void response_timeout_callback(TimerHandle_t timer) {
 }
 
 static void smart_detection_timeout_callback(TimerHandle_t timer) {
-    ESP_LOGE(TAG, "⏰ SMART DETECTION GLOBAL TIMEOUT");
-    ESP_LOGE(TAG, "  Could not find working ELM327 characteristic");
-    ESP_LOGE(TAG, "  Tested %d write characteristics", current_device.current_write_test);
+    ESP_LOGW(TAG, "⏰ SMART DETECTION TIMEOUT");
+    ESP_LOGW(TAG, "  No valid ELM327 responses received within timeout period");
+    ESP_LOGW(TAG, "  Tested %d/%d write characteristics", 
+             current_device.current_write_test, current_device.char_count);
     
+    // CRITICAL FIX: Clean up subscriptions even on timeout
+    ESP_LOGI(TAG, "🧹 CLEANING UP SUBSCRIPTIONS AFTER TIMEOUT");
+    ble_cleanup_all_characteristic_subscriptions(current_device.conn_handle);
+    
+    // Mark as failed
     current_state = ELM327_STATE_ERROR;
-    device_validated = false;
-    clear_response_buffer();
+    ESP_LOGI(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
+    
+    // Notify BLE layer that validation failed
     ble_set_elm327_validated(current_device.conn_handle, false);
 }
 

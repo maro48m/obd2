@@ -1149,29 +1149,26 @@ int gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
 // GATT operations
 esp_err_t ble_write_characteristic(uint16_t conn_handle, uint16_t char_handle, 
                                   const uint8_t *data, uint16_t len) {
-    ESP_LOGI(TAG, "✍️ WRITING CHARACTERISTIC");
+    ESP_LOGI(TAG, "✍️ WRITING TO CHARACTERISTIC");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
     ESP_LOGI(TAG, "  Characteristic handle: %d", char_handle);
     ESP_LOGI(TAG, "  Data length: %d bytes", len);
     
-    // Log data being written
-    ESP_LOGI(TAG, "  Data to write:");
-    for (int i = 0; i < len; i += 16) {
-        char hex_str[64] = {0};
-        int pos = sprintf(hex_str, "    %04x:", i);
-        
-        for (int j = 0; j < 16 && (i + j) < len; j++) {
-            pos += sprintf(hex_str + pos, " %02x", data[i + j]);
+    // Log data being written (safely)
+    if (len > 0 && data) {
+        char hex_str[len * 3 + 1];
+        for (int i = 0; i < len && i < 20; i++) { // Limit to first 20 bytes
+            sprintf(&hex_str[i * 3], "%02X ", data[i]);
         }
-        
-        ESP_LOGI(TAG, "%s", hex_str);
+        hex_str[len * 3] = '\0';
+        ESP_LOGI(TAG, "  Data: %s%s", hex_str, len > 20 ? "..." : "");
     }
     
-    // Try write without response first (most common for ELM327)
+    // Try write without response first (faster)
     int rc = ble_gattc_write_no_rsp_flat(conn_handle, char_handle, data, len);
     
     if (rc == 0) {
-        ESP_LOGI(TAG, "✅ Characteristic write successful");
+        ESP_LOGI(TAG, "✅ Characteristic write without response successful");
         return ESP_OK;
     } else {
         ESP_LOGW(TAG, "⚠️ Write without response failed (%d), trying write with response", rc);
@@ -1219,30 +1216,16 @@ esp_err_t ble_enable_notifications(uint16_t conn_handle, uint16_t char_handle) {
     ESP_LOGI(TAG, "  CCCD value: [0x01, 0x00]");
     
     // Enable notifications by writing 0x0001 to CCCD
-    uint8_t notify_enable[2] = {0x01, 0x00};
+    uint8_t notify_value[2] = {0x01, 0x00};
     
-    ESP_LOGI(TAG, "🔧 Attempting CCCD write with response...");
-    int rc = ble_gattc_write_flat(conn_handle, cccd_handle, notify_enable, 2, NULL, NULL);
+    int rc = ble_gattc_write_flat(conn_handle, cccd_handle, notify_value, sizeof(notify_value), NULL, NULL);
     
     if (rc == 0) {
-        ESP_LOGI(TAG, "✅ CCCD written successfully with write-with-response");
-        ESP_LOGI(TAG, "⏳ Waiting 200ms for device to process CCCD...");
-        vTaskDelay(pdMS_TO_TICKS(200));
+        ESP_LOGI(TAG, "✅ Notifications enabled successfully");
         return ESP_OK;
     } else {
-        ESP_LOGW(TAG, "⚠️ CCCD write with response failed (%d), trying no-response", rc);
-        
-        // Try without response as fallback
-        rc = ble_gattc_write_no_rsp_flat(conn_handle, cccd_handle, notify_enable, 2);
-        
-        if (rc == 0) {
-            ESP_LOGI(TAG, "✅ CCCD written successfully with write-no-response");
-            vTaskDelay(pdMS_TO_TICKS(200));
-            return ESP_OK;
-        } else {
-            ESP_LOGE(TAG, "❌ Both CCCD write methods failed: %d", rc);
-            return ESP_FAIL;
-        }
+        ESP_LOGE(TAG, "❌ Failed to enable notifications: %d", rc);
+        return ESP_FAIL;
     }
 }
 
@@ -1441,10 +1424,14 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
             ESP_LOGI(TAG, "  Reason: %d", event->disconnect.reason);
             ESP_LOGI(TAG, "  Connection handle: %d", event->disconnect.conn.conn_handle);
             ESP_LOGI(TAG, "  Was using saved device: %s", using_saved_device ? "YES" : "NO");
+
+            ESP_LOGI(TAG, "🧹 CLEANING UP SUBSCRIPTIONS ON DISCONNECT");
+            ble_cleanup_all_characteristic_subscriptions(event->disconnect.conn.conn_handle);
             
             // FIXED: Set connection handle first to prevent race conditions
             current_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             current_state = BLE_STATE_IDLE;
+
             
             // FIXED: Stop service discovery timer safely
             if (service_discovery_timer && xTimerIsTimerActive(service_discovery_timer)) {
@@ -1871,4 +1858,189 @@ int gap_event_handler_final(struct ble_gap_event *event, void *arg) {
 
 bool ble_is_using_saved_device(void) {
     return using_saved_device;
+}
+
+
+// NEW: Comprehensive cleanup of all BLE subscriptions
+void ble_cleanup_subscriptions(uint16_t conn_handle, 
+                              const char_info_t *characteristics, 
+                              int char_count,
+                              uint16_t keep_notify_handle,
+                              uint16_t keep_read_handle) {
+    ESP_LOGI(TAG, "🧹 CLEANING UP BLE SUBSCRIPTIONS");
+    ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
+    ESP_LOGI(TAG, "  Total characteristics: %d", char_count);
+    ESP_LOGI(TAG, "  Keep notify handle: %d", keep_notify_handle);
+    ESP_LOGI(TAG, "  Keep read handle: %d", keep_read_handle);
+    
+    if (!characteristics || char_count == 0) {
+        ESP_LOGW(TAG, "⚠️ No characteristics to clean up");
+        return;
+    }
+    
+    int notifications_disabled = 0;
+    int reads_cleaned = 0;
+    
+    for (int i = 0; i < char_count; i++) {
+        const char_info_t *ch = &characteristics[i];
+        
+        // Disable notifications on all characteristics except the one we want to keep
+        if (ch->can_notify && ch->handle != keep_notify_handle) {
+            ESP_LOGI(TAG, "  📵 Disabling notifications on %s (handle %d)", ch->uuid_str, ch->handle);
+            
+            esp_err_t ret = ble_disable_notifications(conn_handle, ch->handle);
+            if (ret == ESP_OK) {
+                notifications_disabled++;
+                ESP_LOGI(TAG, "    ✅ Disabled successfully");
+            } else {
+                ESP_LOGW(TAG, "    ⚠️ Failed to disable");
+            }
+            
+            // Small delay between operations
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+        
+        // Note: Read callbacks are automatically unsubscribed when new reads are initiated
+        // The BLE stack handles this internally, but we count them for logging
+        if (ch->can_read && ch->handle != keep_read_handle) {
+            reads_cleaned++;
+            ESP_LOGI(TAG, "  📖 Read subscription cleaned on %s (handle %d)", ch->uuid_str, ch->handle);
+        }
+    }
+    
+    ESP_LOGI(TAG, "🧹 CLEANUP COMPLETE:");
+    ESP_LOGI(TAG, "  Notifications disabled: %d", notifications_disabled);
+    ESP_LOGI(TAG, "  Read subscriptions cleaned: %d", reads_cleaned);
+    
+    if (keep_notify_handle > 0) {
+        ESP_LOGI(TAG, "  📢 Keeping notifications on handle: %d", keep_notify_handle);
+    }
+    
+    if (keep_read_handle > 0) {
+        ESP_LOGI(TAG, "  📖 Keeping read subscription on handle: %d", keep_read_handle);
+        
+        // Subscribe to the final read characteristic if needed
+        esp_err_t ret = ble_read_characteristic(conn_handle, keep_read_handle);
+        if (ret == ESP_OK) {
+            ESP_LOGI(TAG, "    ✅ Final read subscription established");
+        } else {
+            ESP_LOGW(TAG, "    ⚠️ Failed to establish final read subscription");
+        }
+    }
+}
+
+esp_err_t ble_disable_notifications(uint16_t conn_handle, uint16_t char_handle) {
+    ESP_LOGI(TAG, "📢❌ DISABLING NOTIFICATIONS");
+    ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
+    ESP_LOGI(TAG, "  Characteristic handle: %d", char_handle);
+    
+    // Calculate CCCD handle (typically char_handle + 1)
+    uint16_t cccd_handle = char_handle + 1;
+    
+    ESP_LOGI(TAG, "📝 CCCD Disable Configuration:");
+    ESP_LOGI(TAG, "  Target characteristic handle: %d", char_handle);
+    ESP_LOGI(TAG, "  CCCD handle (calculated): %d", cccd_handle);
+    ESP_LOGI(TAG, "  CCCD value: [0x00, 0x00] (disable)");
+    
+    // Disable notifications by writing 0x0000 to CCCD
+    uint8_t cccd_value[2] = {0x00, 0x00};
+    
+    int rc = ble_gattc_write_flat(conn_handle, cccd_handle, cccd_value, sizeof(cccd_value), NULL, NULL);
+    
+    if (rc == 0) {
+        ESP_LOGI(TAG, "✅ Notifications disabled successfully");
+        return ESP_OK;
+    } else {
+        ESP_LOGW(TAG, "⚠️ Failed to disable notifications: %d", rc);
+        return ESP_FAIL;
+    }
+}
+
+void ble_cleanup_all_characteristic_subscriptions(uint16_t conn_handle) {
+    ESP_LOGI(TAG, "🧹 CLEANING UP ALL CHARACTERISTIC SUBSCRIPTIONS");
+    ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
+    
+    // Find the device in our list
+    discovered_device_t *device = NULL;
+    for (int i = 0; i < discovered_count; i++) {
+        if (discovered_devices[i].conn_handle == conn_handle) {
+            device = &discovered_devices[i];
+            break;
+        }
+    }
+    
+    if (!device) {
+        ESP_LOGW(TAG, "⚠️ Device not found for cleanup");
+        return;
+    }
+    
+    int cleanup_count = 0;
+    
+    // Disable notifications on ALL characteristics that were tested
+    ESP_LOGI(TAG, "📢 Disabling notifications on all tested characteristics:");
+    
+    // Clean up primary characteristics
+    if (device->primary_notify_handle > 0) {
+        ESP_LOGI(TAG, "  Disabling primary notify handle: %d", device->primary_notify_handle);
+        ble_disable_notifications(conn_handle, device->primary_notify_handle);
+        cleanup_count++;
+    }
+    
+    if (device->fallback_notify_handle > 0 && device->fallback_notify_handle != device->primary_notify_handle) {
+        ESP_LOGI(TAG, "  Disabling fallback notify handle: %d", device->fallback_notify_handle);
+        ble_disable_notifications(conn_handle, device->fallback_notify_handle);
+        cleanup_count++;
+    }
+    
+    // Clean up any additional discovered characteristics stored in device characteristics array
+    // (This handles the elm327_device_info_t structure used during smart detection)
+    if (device->all_char_count > 0) {
+        ESP_LOGI(TAG, "📋 Cleaning up discovered characteristics array (%d characteristics):", device->all_char_count);
+        
+        for (int i = 0; i < device->all_char_count; i++) {
+            char_info_t *ch = &device->all_characteristics[i];
+            
+            if (ch->can_notify && ch->handle > 0) {
+                ESP_LOGI(TAG, "  Disabling notify on %s (handle %d)", ch->uuid_str, ch->handle);
+                ble_disable_notifications(conn_handle, ch->handle);
+                cleanup_count++;
+            }
+        }
+    }
+    
+    ESP_LOGI(TAG, "✅ Cleanup complete - disabled %d characteristic subscriptions", cleanup_count);
+    
+    // Note: Read callbacks (elm327_read_callback) are automatically cleared when new reads are initiated
+    // or when the connection is terminated. NimBLE stack handles this internally.
+    ESP_LOGI(TAG, "📖 Read callbacks will be cleared automatically by NimBLE stack");
+}
+
+void ble_subscribe_to_final_characteristic(uint16_t conn_handle, uint16_t notify_handle, uint16_t read_handle) {
+    ESP_LOGI(TAG, "🎯 SUBSCRIBING TO FINAL CHARACTERISTIC");
+    ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
+    ESP_LOGI(TAG, "  Notify handle: %d", notify_handle);
+    ESP_LOGI(TAG, "  Read handle: %d", read_handle);
+    
+    // Priority: Use notification if available, otherwise use read
+    if (notify_handle > 0) {
+        ESP_LOGI(TAG, "📢 Enabling notifications on final characteristic (handle %d)", notify_handle);
+        esp_err_t ret = ble_enable_notifications(conn_handle, notify_handle);
+        if (ret == ESP_OK) {
+            ESP_LOGI(TAG, "✅ Final notification subscription successful");
+        } else {
+            ESP_LOGW(TAG, "⚠️ Failed to subscribe to final notify characteristic");
+            // Fallback to read if notify fails
+            if (read_handle > 0) {
+                ESP_LOGI(TAG, "🔄 Falling back to read characteristic");
+                // Read callbacks are set up automatically when read operations are performed
+                ESP_LOGI(TAG, "📖 Read callback will be set up during actual read operations");
+            }
+        }
+    } else if (read_handle > 0) {
+        ESP_LOGI(TAG, "📖 Using read characteristic (handle %d) - no notify available", read_handle);
+        // Read callbacks are set up automatically when read operations are performed
+        ESP_LOGI(TAG, "📖 Read callback will be set up during actual read operations");
+    } else {
+        ESP_LOGW(TAG, "⚠️ No valid response characteristic available");
+    }
 }

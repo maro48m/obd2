@@ -30,6 +30,11 @@ esp_err_t ble_write_characteristic(uint16_t conn_handle, uint16_t char_handle,
 esp_err_t ble_read_characteristic(uint16_t conn_handle, uint16_t char_handle);
 esp_err_t ble_enable_notifications(uint16_t conn_handle, uint16_t char_handle);
 
+// NEW: Subscription cleanup functions
+esp_err_t ble_disable_notifications(uint16_t conn_handle, uint16_t char_handle);
+void ble_cleanup_all_characteristic_subscriptions(uint16_t conn_handle);
+void ble_subscribe_to_final_characteristic(uint16_t conn_handle, uint16_t notify_handle, uint16_t read_handle);
+
 /**
  * @brief Callback for BLE read operations (used by ELM327)
  * 
