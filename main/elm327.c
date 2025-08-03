@@ -20,6 +20,7 @@
 #define SMART_DETECTION_TIMEOUT_MS 8000
 #define ELM327_INIT_DELAY_MS 2000
 #define MAX_CHARACTERISTICS 10
+#define MAX_DETECTION_BUFFERS 10
 
 // RESPONSE BUFFERING - Critical fix for ELM327 response handling
 #define RESPONSE_BUFFER_SIZE 1024
@@ -42,6 +43,10 @@ static int command_count = 0;
 static int response_count = 0;
 static int validation_step = 0;
 
+static detection_buffer_t detection_buffers[MAX_DETECTION_BUFFERS];
+static int detection_buffer_count = 0;
+static bool smart_detection_active = false;
+
 // Forward declarations
 static void response_timeout_callback(TimerHandle_t timer);
 static void smart_detection_timeout_callback(TimerHandle_t timer);
@@ -62,6 +67,12 @@ static void enable_all_notifications(void);
 static bool extract_characteristics_from_device_info(void *device_info);
 static bool clean_elm327_response(char* response);
 static void clear_response_buffer(void);
+
+static bool should_use_detection_buffers(void);
+static void init_detection_buffers(void);
+static detection_buffer_t* get_detection_buffer(uint16_t handle, bool is_notification);
+static bool add_to_detection_buffer(uint16_t handle, const uint8_t *data, uint16_t len, bool is_notification);
+static void cleanup_detection_buffers(void);
 
 // Helper function to get state name for debugging
 static const char* get_state_name(elm327_state_t state) {
@@ -315,15 +326,12 @@ void elm327_handle_notification(uint16_t conn_handle, uint16_t attr_handle, stru
     // Verify this is for our current device
     if (conn_handle != current_device.conn_handle) {
         ESP_LOGW(TAG, "⚠️ Notification for different connection handle");
-        ESP_LOGW(TAG, "  Expected: %d, Received: %d", current_device.conn_handle, conn_handle);
         return;
     }
     
     // Extract data from mbuf
     uint16_t data_len = OS_MBUF_PKTLEN(om);
     if (data_len > MAX_RESPONSE_SIZE - 1) {
-        ESP_LOGW(TAG, "⚠️ Response too large, truncating");
-        ESP_LOGW(TAG, "  Received: %d bytes, Max: %d bytes", data_len, MAX_RESPONSE_SIZE - 1);
         data_len = MAX_RESPONSE_SIZE - 1;
     }
     
@@ -331,8 +339,29 @@ void elm327_handle_notification(uint16_t conn_handle, uint16_t attr_handle, stru
     os_mbuf_copydata(om, 0, data_len, data);
     data[data_len] = '\0';
     
-    // Buffer the data and process when complete
-    buffer_response_data(data, data_len);
+    // CRITICAL: Check which buffer mode to use
+    if (should_use_detection_buffers()) {
+        ESP_LOGI(TAG, "🔍 DETECTION MODE: Using separate buffer for handle %d", attr_handle);
+        
+        // Add to detection buffer
+        if (add_to_detection_buffer(attr_handle, data, data_len, true)) {
+            ESP_LOGI(TAG, "✅ Complete response processed from detection buffer");
+        }
+    } else {
+        ESP_LOGI(TAG, "🎯 OPERATIONAL MODE: Using global buffer (saved device or post-detection)");
+        
+        // Use global buffer (saved devices or after detection complete)
+        buffer_response_data(data, data_len);
+        
+        if (strstr(response_buffer, ">") != NULL) {
+            ESP_LOGI(TAG, "📋 Complete response received via NOTIFICATION");
+            process_complete_response(response_buffer);
+            
+            // Clear buffer for next response
+            response_buffer_pos = 0;
+            response_buffer[0] = '\0';
+        }
+    }
 }
 
 // FIXED: Read callback buffers data and waits for complete responses
@@ -353,12 +382,30 @@ int elm327_read_callback(uint16_t conn_handle, const struct ble_gatt_error *erro
             os_mbuf_copydata(attr->om, 0, copy_len, data);
             data[copy_len] = '\0';
             
-            // Buffer the data and process when complete
-            buffer_response_data(data, copy_len);
+            // CRITICAL: Check which buffer mode to use
+            if (should_use_detection_buffers()) {
+                ESP_LOGI(TAG, "🔍 DETECTION MODE: Using separate buffer for handle %d", attr->handle);
+                
+                // Add to detection buffer
+                if (add_to_detection_buffer(attr->handle, data, copy_len, false)) {
+                    ESP_LOGI(TAG, "✅ Complete response processed from detection buffer");
+                }
+            } else {
+                ESP_LOGI(TAG, "🎯 OPERATIONAL MODE: Using global buffer (saved device or post-detection)");
+                
+                // Use global buffer (saved devices or after detection complete)
+                buffer_response_data(data, copy_len);
+                
+                if (strstr(response_buffer, ">") != NULL) {
+                    ESP_LOGI(TAG, "📋 Complete response received via READ");
+                    process_complete_response(response_buffer);
+                    
+                    // Clear buffer for next response
+                    response_buffer_pos = 0;
+                    response_buffer[0] = '\0';
+                }
+            }
         }
-    } else {
-        ESP_LOGW(TAG, "⚠️ No data in read callback or error occurred");
-        ESP_LOGW(TAG, "  Error status: %d", error->status);
     }
     
     return 0;
@@ -368,16 +415,7 @@ int elm327_read_callback(uint16_t conn_handle, const struct ble_gatt_error *erro
 static void handle_smart_detection_response(const char* response, uint16_t source_handle, const char* source_type) {
     ESP_LOGI(TAG, "🧠 SMART DETECTION MODE - ANALYZING RESPONSE");
     ESP_LOGI(TAG, "  Response from %s (handle %d)", source_type, source_handle);
-    
-    // Find which characteristic this response came from
-    const char *char_name = "UNKNOWN";
-    for (int i = 0; i < current_device.char_count; i++) {
-        if (current_device.characteristics[i].handle == source_handle) {
-            char_name = current_device.characteristics[i].uuid_str;
-            break;
-        }
-    }
-    ESP_LOGI(TAG, "  Characteristic: %s", char_name);
+    ESP_LOGI(TAG, "  Response content: \"%s\"", response);
     
     // Validate ELM327 response
     bool is_elm327 = validate_elm327_response(response, expected_response);
@@ -395,35 +433,35 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
         if (strcmp(source_type, "NOTIFICATION") == 0) {
             current_device.working_notify_handle = source_handle;
             
-            // Find the currently tested write characteristic
             if (current_device.current_write_test < current_device.char_count) {
                 char_info_t *write_char = &current_device.characteristics[current_device.current_write_test];
                 if (write_char->can_write) {
                     current_device.working_write_handle = write_char->handle;
-                    ESP_LOGI(TAG, "  📤 Working write handle: %d (%s)", write_char->handle, write_char->uuid_str);
                 }
             }
         } else if (strcmp(source_type, "READ") == 0) {
             current_device.working_read_handle = source_handle;
             
-            // Find the currently tested write characteristic
             if (current_device.current_write_test < current_device.char_count) {
                 char_info_t *write_char = &current_device.characteristics[current_device.current_write_test];
                 if (write_char->can_write) {
                     current_device.working_write_handle = write_char->handle;
-                    ESP_LOGI(TAG, "  📤 Working write handle: %d (%s)", write_char->handle, write_char->uuid_str);
                 }
             }
         }
         
+        ESP_LOGI(TAG, "  📤 Working write handle: %d", current_device.working_write_handle);
         ESP_LOGI(TAG, "  📢 Working notify handle: %d", current_device.working_notify_handle);
         ESP_LOGI(TAG, "  📖 Working read handle: %d", current_device.working_read_handle);
         
-        // CRITICAL FIX: Clean up ALL characteristic subscriptions before final setup
+        // CRITICAL: Switch from detection buffers to global buffer mode
+        ESP_LOGI(TAG, "🔄 SWITCHING FROM DETECTION BUFFERS TO GLOBAL BUFFER MODE");
+        cleanup_detection_buffers();  // This sets smart_detection_active = false
+        
+        // Clean up unused subscriptions
         ESP_LOGI(TAG, "🧹 PERFORMING SUBSCRIPTION CLEANUP");
         ble_cleanup_all_characteristic_subscriptions(current_device.conn_handle);
         
-        // Wait a bit for cleanup to complete
         vTaskDelay(pdMS_TO_TICKS(100));
         
         // Subscribe ONLY to the final working characteristic
@@ -443,15 +481,19 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
                                    current_device.working_read_handle,
                                    current_device.last_command_format);
         
-        // Proceed to ELM327 initialization
+        // Switch to operational mode
         device_validated = true;
         current_state = ELM327_STATE_READY;
-        ESP_LOGI(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
         
-        ESP_LOGI(TAG, "🎉 SMART DETECTION COMPLETE - DEVICE VALIDATED");
+        ESP_LOGI(TAG, "🎉 SMART DETECTION COMPLETE - SWITCHED TO GLOBAL BUFFER MODE");
         ble_set_elm327_validated(current_device.conn_handle, true);
         
         return;
+    }
+    
+    // Response not valid, continue testing...
+    if (strcmp(source_type, "READ") == 0) {
+        try_next_write_characteristic();
     }
 }
 
@@ -521,13 +563,132 @@ static void response_timeout_callback(TimerHandle_t timer) {
     }
 }
 
+// Check if we should use detection buffers or global buffer
+static bool should_use_detection_buffers(void) {
+    // Use detection buffers ONLY if:
+    // 1. Smart detection is active AND
+    // 2. We're in the detection state
+    return (smart_detection_active && current_state == ELM327_STATE_SMART_DETECTING);
+}
+
+// Initialize detection buffers
+static void init_detection_buffers(void) {
+    ESP_LOGI(TAG, "🔧 INITIALIZING DETECTION BUFFERS");
+    detection_buffer_count = 0;
+    smart_detection_active = true;
+    
+    for (int i = 0; i < MAX_DETECTION_BUFFERS; i++) {
+        detection_buffers[i].handle = 0;
+        detection_buffers[i].buffer[0] = '\0';
+        detection_buffers[i].buffer_pos = 0;
+        detection_buffers[i].is_complete = false;
+        detection_buffers[i].is_notification = false;
+        detection_buffers[i].last_activity = 0;
+    }
+    
+    ESP_LOGI(TAG, "✅ Detection buffers initialized");
+}
+
+// Find or create detection buffer for handle
+static detection_buffer_t* get_detection_buffer(uint16_t handle, bool is_notification) {
+    // First, try to find existing buffer for this handle
+    for (int i = 0; i < detection_buffer_count; i++) {
+        if (detection_buffers[i].handle == handle) {
+            ESP_LOGI(TAG, "📋 Found existing buffer %d for handle %d", i, handle);
+            return &detection_buffers[i];
+        }
+    }
+    
+    // Create new buffer if we have space
+    if (detection_buffer_count < MAX_DETECTION_BUFFERS) {
+        detection_buffer_t *buf = &detection_buffers[detection_buffer_count];
+        buf->handle = handle;
+        buf->buffer[0] = '\0';
+        buf->buffer_pos = 0;
+        buf->is_complete = false;
+        buf->is_notification = is_notification;
+        buf->last_activity = xTaskGetTickCount();
+        
+        ESP_LOGI(TAG, "📋 Created new buffer %d for handle %d (%s)", 
+                 detection_buffer_count, handle, is_notification ? "NOTIFY" : "READ");
+        
+        detection_buffer_count++;
+        return buf;
+    }
+    
+    ESP_LOGW(TAG, "⚠️ No space for new detection buffer (handle %d)", handle);
+    return NULL;
+}
+
+// Add data to detection buffer
+static bool add_to_detection_buffer(uint16_t handle, const uint8_t *data, uint16_t len, bool is_notification) {
+    if (!smart_detection_active) {
+        ESP_LOGW(TAG, "⚠️ Detection not active, ignoring data for handle %d", handle);
+        return false;
+    }
+    
+    detection_buffer_t *buf = get_detection_buffer(handle, is_notification);
+    if (!buf) {
+        return false;
+    }
+    
+    // Check if we have space in buffer
+    if (buf->buffer_pos + len >= DETECTION_BUFFER_SIZE - 1) {
+        ESP_LOGW(TAG, "⚠️ Detection buffer %d full, truncating data", handle);
+        len = DETECTION_BUFFER_SIZE - 1 - buf->buffer_pos;
+    }
+    
+    // Add data to buffer
+    memcpy(buf->buffer + buf->buffer_pos, data, len);
+    buf->buffer_pos += len;
+    buf->buffer[buf->buffer_pos] = '\0';
+    buf->last_activity = xTaskGetTickCount();
+    
+    ESP_LOGI(TAG, "📥 DETECTION BUFFER %d (handle %d):", handle, handle);
+    ESP_LOGI(TAG, "  Added %d bytes (%s)", len, is_notification ? "NOTIFY" : "READ");
+    ESP_LOGI(TAG, "  Buffer pos: %d/%d", buf->buffer_pos, DETECTION_BUFFER_SIZE);
+    ESP_LOGI(TAG, "  Content: \"%s\"", buf->buffer);
+    
+    // Check if response is complete (contains prompt)
+    if (!buf->is_complete && strstr(buf->buffer, ">") != NULL) {
+        buf->is_complete = true;
+        ESP_LOGI(TAG, "  ✅ COMPLETE RESPONSE DETECTED in buffer %d", handle);
+        
+        // Process this complete response
+        handle_smart_detection_response(buf->buffer, handle, is_notification ? "NOTIFICATION" : "READ");
+        return true;
+    }
+    
+    return false;
+}
+
+// Clean up detection buffers
+static void cleanup_detection_buffers(void) {
+    ESP_LOGI(TAG, "🧹 CLEANING UP DETECTION BUFFERS");
+    ESP_LOGI(TAG, "  Active buffers: %d", detection_buffer_count);
+    
+    for (int i = 0; i < detection_buffer_count; i++) {
+        detection_buffer_t *buf = &detection_buffers[i];
+        ESP_LOGI(TAG, "  Buffer %d: handle %d, %d bytes, %s", 
+                 i, buf->handle, buf->buffer_pos, buf->is_complete ? "COMPLETE" : "INCOMPLETE");
+    }
+    
+    detection_buffer_count = 0;
+    smart_detection_active = false;
+    ESP_LOGI(TAG, "✅ Detection buffers cleaned up");
+}
+
 static void smart_detection_timeout_callback(TimerHandle_t timer) {
     ESP_LOGW(TAG, "⏰ SMART DETECTION TIMEOUT");
     ESP_LOGW(TAG, "  No valid ELM327 responses received within timeout period");
     ESP_LOGW(TAG, "  Tested %d/%d write characteristics", 
              current_device.current_write_test, current_device.char_count);
     
-    // CRITICAL FIX: Clean up subscriptions even on timeout
+    // CRITICAL FIX: Clean up detection buffers even on timeout
+    ESP_LOGI(TAG, "🧹 CLEANING UP DETECTION BUFFERS AFTER TIMEOUT");
+    cleanup_detection_buffers();
+    
+    // Clean up subscriptions
     ESP_LOGI(TAG, "🧹 CLEANING UP SUBSCRIPTIONS AFTER TIMEOUT");
     ble_cleanup_all_characteristic_subscriptions(current_device.conn_handle);
     
@@ -626,16 +787,20 @@ static void start_smart_detection(void) {
     current_device.working_notify_handle = 0;
     current_device.working_read_handle = 0;
     
+    // CRITICAL: Initialize detection buffers ONLY for unknown devices
+    ESP_LOGI(TAG, "🔧 ENABLING DETECTION BUFFER MODE");
+    init_detection_buffers();  // This sets smart_detection_active = true
+    
     ESP_LOGI(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
     
-    // Step 1: Enable notifications on all notify-capable characteristics
+    // Enable notifications on all notify-capable characteristics
     enable_all_notifications();
     
-    // Step 2: Start smart detection timeout
+    // Start smart detection timeout
     ESP_LOGI(TAG, "⏱️ Starting smart detection timeout (%d ms)", SMART_DETECTION_TIMEOUT_MS);
     xTimerStart(smart_detection_timer, 0);
     
-    // Step 3: Start testing writable characteristics
+    // Start testing writable characteristics
     ESP_LOGI(TAG, "🔍 Starting write characteristic testing sequence");
     strcpy(expected_response, "ELM327");
     try_next_write_characteristic();
@@ -1055,39 +1220,43 @@ void elm327_test_device(uint16_t conn_handle, void *device_info) {
         return;
     }
     
-    // Cast to discovered_device_t to check if we have saved config
     discovered_device_t *device = (discovered_device_t *)device_info;
     
     // Initialize device structure
     memset(&current_device, 0, sizeof(current_device));
     current_device.conn_handle = conn_handle;
     strcpy(current_device.name, device->name);
-    current_device.initialized = false; // Device not initialized yet
+    current_device.initialized = false;
     
     ESP_LOGI(TAG, "📋 SMART TEST DETAILS:");
     ESP_LOGI(TAG, "  📱 Device: '%s'", current_device.name);
     ESP_LOGI(TAG, "  🔢 Connection handle: %d", current_device.conn_handle);
-    ESP_LOGI(TAG, "  🔧 Device initialized: %s", current_device.initialized ? "YES" : "NO");
     
     // Check if this is a saved device with known working characteristics
     bool has_saved_characteristics = (device->primary_write_handle > 0 && 
                                      (device->primary_notify_handle > 0 || device->primary_read_handle > 0));
     
     if (has_saved_characteristics && ble_is_using_saved_device()) {
+        // ========================================================================
+        // PATH 1: SAVED DEVICE - SKIP DETECTION, USE GLOBAL BUFFER IMMEDIATELY
+        // ========================================================================
         ESP_LOGI(TAG, "🎯 SAVED DEVICE WITH KNOWN CHARACTERISTICS DETECTED");
         ESP_LOGI(TAG, "  Write handle: %d", device->primary_write_handle);
         ESP_LOGI(TAG, "  Notify handle: %d", device->primary_notify_handle);
         ESP_LOGI(TAG, "  Read handle: %d", device->primary_read_handle);
         ESP_LOGI(TAG, "  💡 SKIPPING SMART DETECTION - USING SAVED CONFIG");
         
+        // CRITICAL: Ensure detection mode is OFF for saved devices
+        smart_detection_active = false;  // Never use detection buffers
+        detection_buffer_count = 0;      // No detection buffers needed
+        
         // Copy the working characteristics directly
         current_device.working_write_handle = device->primary_write_handle;
         current_device.working_notify_handle = device->primary_notify_handle;
         current_device.working_read_handle = device->primary_read_handle;
-        current_device.last_command_format = 0; // Default to \r format
-        
+        current_device.last_command_format = 0;
         current_device.detection_complete = true;
-        current_device.initialized = true; // Mark as using saved config
+        current_device.initialized = true;
         
         // Update global device handles for ELM327 use
         elm327_update_device_handles(conn_handle, 
@@ -1096,7 +1265,7 @@ void elm327_test_device(uint16_t conn_handle, void *device_info) {
                                    current_device.working_read_handle,
                                    current_device.last_command_format);
         
-        // Enable notifications if we have a notify handle
+        // Enable notifications only on the saved working characteristic
         if (current_device.working_notify_handle > 0) {
             ESP_LOGI(TAG, "📢 Enabling notifications on saved notify handle");
             esp_err_t ret = ble_enable_notifications(conn_handle, current_device.working_notify_handle);
@@ -1107,39 +1276,48 @@ void elm327_test_device(uint16_t conn_handle, void *device_info) {
             }
         }
         
-        // Skip smart detection and go directly to initialization
+        // Skip smart detection and go directly to ready state
         device_validated = true;
         current_state = ELM327_STATE_READY;
         ESP_LOGI(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
         
-        ESP_LOGI(TAG, "🎉 SAVED DEVICE VALIDATED - READY FOR USE");
+        ESP_LOGI(TAG, "🎉 SAVED DEVICE VALIDATED - READY FOR USE (GLOBAL BUFFER MODE)");
         ble_set_elm327_validated(current_device.conn_handle, true);
         
         return;
+        
+    } else {
+        // ========================================================================
+        // PATH 2: UNKNOWN DEVICE - USE DETECTION WITH SEPARATE BUFFERS
+        // ========================================================================
+        ESP_LOGI(TAG, "🔍 UNKNOWN DEVICE - PROCEEDING WITH SMART DETECTION");
+        
+        // Extract all available characteristics
+        if (!extract_characteristics_from_device_info(device_info)) {
+            ESP_LOGE(TAG, "❌ Failed to extract characteristics");
+            ble_set_elm327_validated(conn_handle, false);
+            return;
+        }
+        
+        ESP_LOGI(TAG, "📊 DISCOVERED CHARACTERISTICS:");
+        for (int i = 0; i < current_device.char_count; i++) {
+            char_info_t *ch = &current_device.characteristics[i];
+            ESP_LOGI(TAG, "  %d: %s (handle %d) - %s%s%s", 
+                     i + 1, ch->uuid_str, ch->handle,
+                     ch->can_write ? "W" : "",
+                     ch->can_notify ? "N" : "",
+                     ch->can_read ? "R" : "");
+        }
+        
+        if (current_device.char_count == 0) {
+            ESP_LOGE(TAG, "❌ No characteristics found for testing");
+            ble_set_elm327_validated(conn_handle, false);
+            return;
+        }
+        
+        // Start smart detection process (this will enable detection buffer mode)
+        start_smart_detection();
     }
-    
-    // Original smart detection path for unknown devices
-    ESP_LOGI(TAG, "🔍 UNKNOWN DEVICE - PROCEEDING WITH SMART DETECTION");
-    
-    // Extract all available characteristics
-    if (!extract_characteristics_from_device_info(device_info)) {
-        ESP_LOGE(TAG, "❌ Failed to extract characteristics");
-        ble_set_elm327_validated(conn_handle, false);
-        return;
-    }
-    
-    ESP_LOGI(TAG, "📊 DISCOVERED CHARACTERISTICS:");
-    for (int i = 0; i < current_device.char_count; i++) {
-        char_info_t *ch = &current_device.characteristics[i];
-        ESP_LOGI(TAG, "  %d: %s (handle %d) - %s%s%s", 
-                 i + 1, ch->uuid_str, ch->handle,
-                 ch->can_write ? "W" : "",
-                 ch->can_notify ? "N" : "",
-                 ch->can_read ? "R" : "");
-    }
-    
-    // Start smart detection process
-    start_smart_detection();
 }
 
 void elm327_connect_final(void *device_info) {

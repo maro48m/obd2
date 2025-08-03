@@ -25,6 +25,7 @@ extern "C" {
 #define MAX_PID_NAME_LEN 32
 #define MAX_PID_CODE_LEN 8
 #define MAX_PID_UNIT_LEN 16
+#define DETECTION_BUFFER_SIZE 512
 
 // =============================================================================
 // COMMON ENUMERATIONS
@@ -133,6 +134,15 @@ typedef struct {
     bool detection_complete;
     bool initialized;               // Track if device has been initialized
 } discovered_device_t;
+
+typedef struct {
+    uint16_t handle;
+    char buffer[DETECTION_BUFFER_SIZE];
+    size_t buffer_pos;
+    bool is_complete;
+    bool is_notification;
+    uint32_t last_activity;
+} detection_buffer_t;
 
 // Service discovery queue structure
 typedef struct {
