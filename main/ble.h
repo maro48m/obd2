@@ -115,6 +115,7 @@ void nimble_host_task(void *param);
 
 // Called by elm327.c
 void ble_set_elm327_validated(uint16_t conn_handle, bool is_validated);
+esp_err_t ble_stop_read_operations(uint16_t conn_handle, uint16_t char_handle);
 
 #ifdef __cplusplus
 }

@@ -1992,8 +1992,22 @@ void ble_cleanup_all_characteristic_subscriptions(uint16_t conn_handle) {
         cleanup_count++;
     }
     
-    // Clean up any additional discovered characteristics stored in device characteristics array
-    // (This handles the elm327_device_info_t structure used during smart detection)
+    // NEW: Stop read operations on all read characteristics
+    ESP_LOGI(TAG, "📖 Stopping read operations on all tested characteristics:");
+    
+    if (device->primary_read_handle > 0) {
+        ESP_LOGI(TAG, "  Stopping primary read handle: %d", device->primary_read_handle);
+        ble_stop_read_operations(conn_handle, device->primary_read_handle);
+        cleanup_count++;
+    }
+    
+    if (device->fallback_read_handle > 0 && device->fallback_read_handle != device->primary_read_handle) {
+        ESP_LOGI(TAG, "  Stopping fallback read handle: %d", device->fallback_read_handle);
+        ble_stop_read_operations(conn_handle, device->fallback_read_handle);
+        cleanup_count++;
+    }
+    
+    // Clean up discovered characteristics array
     if (device->all_char_count > 0) {
         ESP_LOGI(TAG, "📋 Cleaning up discovered characteristics array (%d characteristics):", device->all_char_count);
         
@@ -2005,14 +2019,21 @@ void ble_cleanup_all_characteristic_subscriptions(uint16_t conn_handle) {
                 ble_disable_notifications(conn_handle, ch->handle);
                 cleanup_count++;
             }
+            
+            // NEW: Stop read operations on all read-capable characteristics
+            if (ch->can_read && ch->handle > 0) {
+                ESP_LOGI(TAG, "  Stopping read on %s (handle %d)", ch->uuid_str, ch->handle);
+                ble_stop_read_operations(conn_handle, ch->handle);
+                cleanup_count++;
+            }
         }
     }
     
-    ESP_LOGI(TAG, "✅ Cleanup complete - disabled %d characteristic subscriptions", cleanup_count);
+    // NEW: Add delay to ensure cleanup completes
+    ESP_LOGI(TAG, "⏳ Waiting for cleanup to complete...");
+    vTaskDelay(pdMS_TO_TICKS(200));
     
-    // Note: Read callbacks (elm327_read_callback) are automatically cleared when new reads are initiated
-    // or when the connection is terminated. NimBLE stack handles this internally.
-    ESP_LOGI(TAG, "📖 Read callbacks will be cleared automatically by NimBLE stack");
+    ESP_LOGI(TAG, "✅ Cleanup complete - disabled %d characteristic operations", cleanup_count);
 }
 
 void ble_subscribe_to_final_characteristic(uint16_t conn_handle, uint16_t notify_handle, uint16_t read_handle) {
@@ -2021,26 +2042,59 @@ void ble_subscribe_to_final_characteristic(uint16_t conn_handle, uint16_t notify
     ESP_LOGI(TAG, "  Notify handle: %d", notify_handle);
     ESP_LOGI(TAG, "  Read handle: %d", read_handle);
     
+    // NEW: Ensure complete cleanup before subscribing
+    ESP_LOGI(TAG, "🧹 Performing final cleanup before subscription");
+    ble_cleanup_all_characteristic_subscriptions(conn_handle);
+    
+    // Wait for cleanup to complete
+    vTaskDelay(pdMS_TO_TICKS(100));
+    
     // Priority: Use notification if available, otherwise use read
     if (notify_handle > 0) {
         ESP_LOGI(TAG, "📢 Enabling notifications on final characteristic (handle %d)", notify_handle);
         esp_err_t ret = ble_enable_notifications(conn_handle, notify_handle);
         if (ret == ESP_OK) {
             ESP_LOGI(TAG, "✅ Final notification subscription successful");
+            
+            // NEW: Explicitly mark this as the only active notification
+            ESP_LOGI(TAG, "📌 This is now the ONLY active notification source");
         } else {
             ESP_LOGW(TAG, "⚠️ Failed to subscribe to final notify characteristic");
             // Fallback to read if notify fails
             if (read_handle > 0) {
                 ESP_LOGI(TAG, "🔄 Falling back to read characteristic");
-                // Read callbacks are set up automatically when read operations are performed
-                ESP_LOGI(TAG, "📖 Read callback will be set up during actual read operations");
+                ESP_LOGI(TAG, "📖 Read mode - will use periodic polling");
             }
         }
     } else if (read_handle > 0) {
         ESP_LOGI(TAG, "📖 Using read characteristic (handle %d) - no notify available", read_handle);
-        // Read callbacks are set up automatically when read operations are performed
-        ESP_LOGI(TAG, "📖 Read callback will be set up during actual read operations");
+        ESP_LOGI(TAG, "📌 This is now the ONLY active read source");
     } else {
         ESP_LOGW(TAG, "⚠️ No valid response characteristic available");
     }
+}
+
+esp_err_t ble_stop_read_operations(uint16_t conn_handle, uint16_t char_handle) {
+    ESP_LOGI(TAG, "📖❌ STOPPING READ OPERATIONS");
+    ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
+    ESP_LOGI(TAG, "  Characteristic handle: %d", char_handle);
+    
+    // There's no direct "stop read" in NimBLE, but we can:
+    // 1. Cancel any pending read operations
+    // 2. Mark the characteristic as inactive in our tracking
+    
+    // Cancel any pending GATT operations on this handle
+    int rc = ble_gattc_cancel(conn_handle);
+    if (rc == 0) {
+        ESP_LOGI(TAG, "✅ GATT operations cancelled successfully");
+    } else {
+        ESP_LOGW(TAG, "⚠️ Failed to cancel GATT operations: %d", rc);
+    }
+    
+    // Additional approach: Try to read once more to clear any pending state
+    // This often helps clear internal NimBLE state
+    ESP_LOGI(TAG, "🔄 Performing cleanup read to clear internal state");
+    ble_gattc_read(conn_handle, char_handle, NULL, NULL);
+    
+    return ESP_OK;
 }

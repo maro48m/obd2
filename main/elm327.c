@@ -20,13 +20,8 @@
 #define SMART_DETECTION_TIMEOUT_MS 8000
 #define ELM327_INIT_DELAY_MS 2000
 #define MAX_CHARACTERISTICS 10
-#define MAX_DETECTION_BUFFERS 10
-
-// RESPONSE BUFFERING - Critical fix for ELM327 response handling
-#define RESPONSE_BUFFER_SIZE 1024
-static char response_buffer[RESPONSE_BUFFER_SIZE];
-static size_t response_buffer_pos = 0;
-static bool waiting_for_complete_response = false;
+#define MAX_UNIVERSAL_BUFFERS 10
+#define UNIVERSAL_BUFFER_SIZE 1024
 
 // Static state variables
 static elm327_state_t current_state = ELM327_STATE_DISCONNECTED;
@@ -43,15 +38,13 @@ static int command_count = 0;
 static int response_count = 0;
 static int validation_step = 0;
 
-static detection_buffer_t detection_buffers[MAX_DETECTION_BUFFERS];
-static int detection_buffer_count = 0;
-static bool smart_detection_active = false;
+static universal_buffer_t universal_buffers[MAX_UNIVERSAL_BUFFERS];
+static int universal_buffer_count = 0;
 
 // Forward declarations
 static void response_timeout_callback(TimerHandle_t timer);
 static void smart_detection_timeout_callback(TimerHandle_t timer);
 static void log_raw_data(const char* prefix, const uint8_t *data, uint16_t len);
-static void buffer_response_data(const uint8_t *data, uint16_t len);
 static void process_complete_response(const char* response);
 static void handle_smart_detection_response(const char* response, uint16_t source_handle, const char* source_type);
 static void handle_initialization_response(const char* response);
@@ -66,13 +59,8 @@ static void try_next_write_characteristic_crlf(void);
 static void enable_all_notifications(void);
 static bool extract_characteristics_from_device_info(void *device_info);
 static bool clean_elm327_response(char* response);
-static void clear_response_buffer(void);
+static bool process_universal_buffer(uint16_t handle, const uint8_t *data, uint16_t len, bool is_notification);
 
-static bool should_use_detection_buffers(void);
-static void init_detection_buffers(void);
-static detection_buffer_t* get_detection_buffer(uint16_t handle, bool is_notification);
-static bool add_to_detection_buffer(uint16_t handle, const uint8_t *data, uint16_t len, bool is_notification);
-static void cleanup_detection_buffers(void);
 
 // Helper function to get state name for debugging
 static const char* get_state_name(elm327_state_t state) {
@@ -131,110 +119,6 @@ static void log_raw_data(const char* prefix, const uint8_t *data, uint16_t len) 
     }
 }
 
-// CRITICAL FIX: Clear response buffer
-static void clear_response_buffer(void) {
-    response_buffer_pos = 0;
-    response_buffer[0] = '\0';
-    waiting_for_complete_response = false;
-    ESP_LOGD(TAG, "🧹 Response buffer cleared");
-}
-
-// CRITICAL FIX: Buffer incoming response data and process when complete
-static void buffer_response_data(const uint8_t *data, uint16_t len) {
-    ESP_LOGI(TAG, "📥 BUFFERING RESPONSE DATA");
-    ESP_LOGI(TAG, "  Buffer position: %zu", response_buffer_pos);
-    ESP_LOGI(TAG, "  Incoming length: %d", len);
-    ESP_LOGI(TAG, "  Current state: %s", get_state_name(current_state));
-    
-    log_raw_data("📦 INCOMING DATA", data, len);
-    
-    // Check if we have space in buffer
-    if (response_buffer_pos + len >= RESPONSE_BUFFER_SIZE - 1) {
-        ESP_LOGW(TAG, "⚠️ Response buffer overflow, clearing and starting fresh");
-        clear_response_buffer();
-    }
-    
-    // Append data to buffer
-    memcpy(response_buffer + response_buffer_pos, data, len);
-    response_buffer_pos += len;
-    response_buffer[response_buffer_pos] = '\0';
-    
-    ESP_LOGI(TAG, "📊 Buffer status:");
-    ESP_LOGI(TAG, "  New position: %zu", response_buffer_pos);
-    ESP_LOGI(TAG, "  Buffer content: \"%s\"", response_buffer);
-    
-    // Check if we have a complete response (ending with '>')
-    bool has_prompt = false;
-    char *prompt_pos = strchr(response_buffer, '>');
-    if (prompt_pos) {
-        has_prompt = true;
-        ESP_LOGI(TAG, "  ✅ Found prompt character at position %td", prompt_pos - response_buffer);
-    }
-    
-    // Process complete response if we have prompt
-    if (has_prompt) {
-        ESP_LOGI(TAG, "🎯 COMPLETE RESPONSE DETECTED");
-        
-        // Extract the complete response up to and including the prompt
-        char complete_response[RESPONSE_BUFFER_SIZE];
-        size_t response_len = (prompt_pos - response_buffer) + 1;
-        
-        // CRITICAL FIX: Validate response_len before using it
-        if (response_len > response_buffer_pos) {
-            ESP_LOGE(TAG, "❌ INVALID RESPONSE LENGTH CALCULATION");
-            ESP_LOGE(TAG, "  response_len: %zu, buffer_pos: %zu", response_len, response_buffer_pos);
-            ESP_LOGE(TAG, "  prompt_pos: %p, buffer: %p, offset: %td", 
-                     prompt_pos, response_buffer, prompt_pos - response_buffer);
-            // Clear buffer and abort
-            clear_response_buffer();
-            return;
-        }
-        
-        // CRITICAL FIX: Validate response_len against buffer size
-        if (response_len >= RESPONSE_BUFFER_SIZE) {
-            ESP_LOGE(TAG, "❌ RESPONSE LENGTH TOO LARGE: %zu", response_len);
-            clear_response_buffer();
-            return;
-        }
-        
-        memcpy(complete_response, response_buffer, response_len);
-        complete_response[response_len] = '\0';
-        
-        ESP_LOGI(TAG, "  📋 Complete response: \"%s\"", complete_response);
-        
-        // Process the complete response
-        process_complete_response(complete_response);
-        
-        // CRITICAL FIX: Check for remaining data safely
-        if (response_len <= response_buffer_pos) {
-            size_t remaining = response_buffer_pos - response_len;
-            
-            if (remaining > 0) {
-                ESP_LOGI(TAG, "  📦 Remaining data after prompt: %zu bytes", remaining);
-                
-                // ADDITIONAL FIX: Validate remaining data bounds
-                if (remaining < RESPONSE_BUFFER_SIZE && (prompt_pos + 1) < (response_buffer + RESPONSE_BUFFER_SIZE)) {
-                    memmove(response_buffer, prompt_pos + 1, remaining);
-                    response_buffer_pos = remaining;
-                    response_buffer[response_buffer_pos] = '\0';
-                    ESP_LOGI(TAG, "  📝 Buffered remaining: \"%s\"", response_buffer);
-                } else {
-                    ESP_LOGW(TAG, "  ⚠️ Invalid remaining data bounds, clearing buffer");
-                    clear_response_buffer();
-                }
-            } else {
-                // No remaining data, clear buffer
-                clear_response_buffer();
-            }
-        } else {
-            ESP_LOGE(TAG, "❌ RESPONSE LENGTH INCONSISTENCY AFTER VALIDATION");
-            clear_response_buffer();
-        }
-    } else {
-        ESP_LOGI(TAG, "  ⏳ Incomplete response, waiting for more data");
-        waiting_for_complete_response = true;
-    }
-}
 
 // CRITICAL FIX: Process a complete response
 static void process_complete_response(const char* response) {
@@ -253,39 +137,35 @@ static void process_complete_response(const char* response) {
         xTimerStop(response_timer, 0);
     }
     waiting_for_response = false;
-    waiting_for_complete_response = false;
     
     // Make a working copy for cleaning
-    char cleaned_response[RESPONSE_BUFFER_SIZE];
+    char cleaned_response[UNIVERSAL_BUFFER_SIZE];  // CHANGED: Use new constant
     strncpy(cleaned_response, response, sizeof(cleaned_response) - 1);
     cleaned_response[sizeof(cleaned_response) - 1] = '\0';
     
-    // Clean response
-    if (!clean_elm327_response(cleaned_response)) {
-        ESP_LOGI(TAG, "  📝 Ignoring empty response after cleaning");
-        return;
-    }
+    // Clean the response
+    bool has_content = clean_elm327_response(cleaned_response);
     
-    ESP_LOGI(TAG, "  Response after cleaning: \"%s\"", cleaned_response);
-    
-    // Route based on current state
-    switch (current_state) {
-        case ELM327_STATE_SMART_DETECTING:
-            handle_smart_detection_response(cleaned_response, current_device.working_write_handle, "NOTIFICATION");
-            break;
-            
-        case ELM327_STATE_INITIALIZING:
-            handle_initialization_response(cleaned_response);
-            break;
-            
-        case ELM327_STATE_READY:
-            handle_operational_response(cleaned_response);
-            break;
-            
-        default:
-            ESP_LOGW(TAG, "⚠️ Unexpected response in state: %s", get_state_name(current_state));
-            ESP_LOGW(TAG, "  Response: \"%s\"", cleaned_response);
-            break;
+    if (has_content) {
+        ESP_LOGI(TAG, "  Response after cleaning: \"%s\"", cleaned_response);
+        
+        // Route to appropriate handler based on state
+        switch (current_state) {
+            case ELM327_STATE_INITIALIZING:
+                handle_initialization_response(cleaned_response);
+                break;
+                
+            case ELM327_STATE_READY:
+                handle_operational_response(cleaned_response);
+                break;
+                
+            default:
+                ESP_LOGW(TAG, "  ⚠️ Unexpected state for response processing: %s", 
+                         get_state_name(current_state));
+                break;
+        }
+    } else {
+        ESP_LOGW(TAG, "  ⚠️ Response has no content after cleaning");
     }
 }
 
@@ -339,29 +219,9 @@ void elm327_handle_notification(uint16_t conn_handle, uint16_t attr_handle, stru
     os_mbuf_copydata(om, 0, data_len, data);
     data[data_len] = '\0';
     
-    // CRITICAL: Check which buffer mode to use
-    if (should_use_detection_buffers()) {
-        ESP_LOGI(TAG, "🔍 DETECTION MODE: Using separate buffer for handle %d", attr_handle);
-        
-        // Add to detection buffer
-        if (add_to_detection_buffer(attr_handle, data, data_len, true)) {
-            ESP_LOGI(TAG, "✅ Complete response processed from detection buffer");
-        }
-    } else {
-        ESP_LOGI(TAG, "🎯 OPERATIONAL MODE: Using global buffer (saved device or post-detection)");
-        
-        // Use global buffer (saved devices or after detection complete)
-        buffer_response_data(data, data_len);
-        
-        if (strstr(response_buffer, ">") != NULL) {
-            ESP_LOGI(TAG, "📋 Complete response received via NOTIFICATION");
-            process_complete_response(response_buffer);
-            
-            // Clear buffer for next response
-            response_buffer_pos = 0;
-            response_buffer[0] = '\0';
-        }
-    }
+    // UNIVERSAL APPROACH: Always use individual buffers with source enforcement
+    ESP_LOGI(TAG, "🔄 Using universal individual buffer system");
+    process_universal_buffer(attr_handle, data, data_len, true);
 }
 
 // FIXED: Read callback buffers data and waits for complete responses
@@ -382,29 +242,9 @@ int elm327_read_callback(uint16_t conn_handle, const struct ble_gatt_error *erro
             os_mbuf_copydata(attr->om, 0, copy_len, data);
             data[copy_len] = '\0';
             
-            // CRITICAL: Check which buffer mode to use
-            if (should_use_detection_buffers()) {
-                ESP_LOGI(TAG, "🔍 DETECTION MODE: Using separate buffer for handle %d", attr->handle);
-                
-                // Add to detection buffer
-                if (add_to_detection_buffer(attr->handle, data, copy_len, false)) {
-                    ESP_LOGI(TAG, "✅ Complete response processed from detection buffer");
-                }
-            } else {
-                ESP_LOGI(TAG, "🎯 OPERATIONAL MODE: Using global buffer (saved device or post-detection)");
-                
-                // Use global buffer (saved devices or after detection complete)
-                buffer_response_data(data, copy_len);
-                
-                if (strstr(response_buffer, ">") != NULL) {
-                    ESP_LOGI(TAG, "📋 Complete response received via READ");
-                    process_complete_response(response_buffer);
-                    
-                    // Clear buffer for next response
-                    response_buffer_pos = 0;
-                    response_buffer[0] = '\0';
-                }
-            }
+            // UNIVERSAL APPROACH: Always use individual buffers with source enforcement
+            ESP_LOGI(TAG, "🔄 Using universal individual buffer system");
+            process_universal_buffer(attr->handle, data, copy_len, false);
         }
     }
     
@@ -522,7 +362,7 @@ static void handle_operational_response(const char* response) {
     ESP_LOGI(TAG, "  📤 Forwarding to OBD2 parser: \"%s\"", response);
     
     // Convert back to bytes for OBD2 parser (it expects raw data)
-    uint8_t response_data[RESPONSE_BUFFER_SIZE];
+    uint8_t response_data[UNIVERSAL_BUFFER_SIZE];
     size_t response_len = strlen(response);
     memcpy(response_data, response, response_len);
     
@@ -563,120 +403,6 @@ static void response_timeout_callback(TimerHandle_t timer) {
     }
 }
 
-// Check if we should use detection buffers or global buffer
-static bool should_use_detection_buffers(void) {
-    // Use detection buffers ONLY if:
-    // 1. Smart detection is active AND
-    // 2. We're in the detection state
-    return (smart_detection_active && current_state == ELM327_STATE_SMART_DETECTING);
-}
-
-// Initialize detection buffers
-static void init_detection_buffers(void) {
-    ESP_LOGI(TAG, "🔧 INITIALIZING DETECTION BUFFERS");
-    detection_buffer_count = 0;
-    smart_detection_active = true;
-    
-    for (int i = 0; i < MAX_DETECTION_BUFFERS; i++) {
-        detection_buffers[i].handle = 0;
-        detection_buffers[i].buffer[0] = '\0';
-        detection_buffers[i].buffer_pos = 0;
-        detection_buffers[i].is_complete = false;
-        detection_buffers[i].is_notification = false;
-        detection_buffers[i].last_activity = 0;
-    }
-    
-    ESP_LOGI(TAG, "✅ Detection buffers initialized");
-}
-
-// Find or create detection buffer for handle
-static detection_buffer_t* get_detection_buffer(uint16_t handle, bool is_notification) {
-    // First, try to find existing buffer for this handle
-    for (int i = 0; i < detection_buffer_count; i++) {
-        if (detection_buffers[i].handle == handle) {
-            ESP_LOGI(TAG, "📋 Found existing buffer %d for handle %d", i, handle);
-            return &detection_buffers[i];
-        }
-    }
-    
-    // Create new buffer if we have space
-    if (detection_buffer_count < MAX_DETECTION_BUFFERS) {
-        detection_buffer_t *buf = &detection_buffers[detection_buffer_count];
-        buf->handle = handle;
-        buf->buffer[0] = '\0';
-        buf->buffer_pos = 0;
-        buf->is_complete = false;
-        buf->is_notification = is_notification;
-        buf->last_activity = xTaskGetTickCount();
-        
-        ESP_LOGI(TAG, "📋 Created new buffer %d for handle %d (%s)", 
-                 detection_buffer_count, handle, is_notification ? "NOTIFY" : "READ");
-        
-        detection_buffer_count++;
-        return buf;
-    }
-    
-    ESP_LOGW(TAG, "⚠️ No space for new detection buffer (handle %d)", handle);
-    return NULL;
-}
-
-// Add data to detection buffer
-static bool add_to_detection_buffer(uint16_t handle, const uint8_t *data, uint16_t len, bool is_notification) {
-    if (!smart_detection_active) {
-        ESP_LOGW(TAG, "⚠️ Detection not active, ignoring data for handle %d", handle);
-        return false;
-    }
-    
-    detection_buffer_t *buf = get_detection_buffer(handle, is_notification);
-    if (!buf) {
-        return false;
-    }
-    
-    // Check if we have space in buffer
-    if (buf->buffer_pos + len >= DETECTION_BUFFER_SIZE - 1) {
-        ESP_LOGW(TAG, "⚠️ Detection buffer %d full, truncating data", handle);
-        len = DETECTION_BUFFER_SIZE - 1 - buf->buffer_pos;
-    }
-    
-    // Add data to buffer
-    memcpy(buf->buffer + buf->buffer_pos, data, len);
-    buf->buffer_pos += len;
-    buf->buffer[buf->buffer_pos] = '\0';
-    buf->last_activity = xTaskGetTickCount();
-    
-    ESP_LOGI(TAG, "📥 DETECTION BUFFER %d (handle %d):", handle, handle);
-    ESP_LOGI(TAG, "  Added %d bytes (%s)", len, is_notification ? "NOTIFY" : "READ");
-    ESP_LOGI(TAG, "  Buffer pos: %d/%d", buf->buffer_pos, DETECTION_BUFFER_SIZE);
-    ESP_LOGI(TAG, "  Content: \"%s\"", buf->buffer);
-    
-    // Check if response is complete (contains prompt)
-    if (!buf->is_complete && strstr(buf->buffer, ">") != NULL) {
-        buf->is_complete = true;
-        ESP_LOGI(TAG, "  ✅ COMPLETE RESPONSE DETECTED in buffer %d", handle);
-        
-        // Process this complete response
-        handle_smart_detection_response(buf->buffer, handle, is_notification ? "NOTIFICATION" : "READ");
-        return true;
-    }
-    
-    return false;
-}
-
-// Clean up detection buffers
-static void cleanup_detection_buffers(void) {
-    ESP_LOGI(TAG, "🧹 CLEANING UP DETECTION BUFFERS");
-    ESP_LOGI(TAG, "  Active buffers: %d", detection_buffer_count);
-    
-    for (int i = 0; i < detection_buffer_count; i++) {
-        detection_buffer_t *buf = &detection_buffers[i];
-        ESP_LOGI(TAG, "  Buffer %d: handle %d, %d bytes, %s", 
-                 i, buf->handle, buf->buffer_pos, buf->is_complete ? "COMPLETE" : "INCOMPLETE");
-    }
-    
-    detection_buffer_count = 0;
-    smart_detection_active = false;
-    ESP_LOGI(TAG, "✅ Detection buffers cleaned up");
-}
 
 static void smart_detection_timeout_callback(TimerHandle_t timer) {
     ESP_LOGW(TAG, "⏰ SMART DETECTION TIMEOUT");
@@ -1123,15 +849,16 @@ void elm327_disconnect(void) {
             ESP_LOGW(TAG, "  ⚠️ Failed to stop smart detection timer");
         }
     }
-
-    clear_response_buffer();
+   
+    // NEW: Clean up universal buffers
+    cleanup_universal_buffers();
     
     // Reset all state variables
     current_state = ELM327_STATE_DISCONNECTED;
     device_validated = false;
     notifications_enabled = false;
     waiting_for_response = false;
-    validation_step = 0;  // CRITICAL: Reset initialization progress
+    validation_step = 0;
     
     // Reset command/response tracking
     command_count = 0;
@@ -1463,7 +1190,7 @@ bool elm327_is_connected(void) {
     return is_ready && device_validated_flag && has_working_handles && has_connection;
 }
 
-void elm327_update_device_handles(uint16_t conn_handle, uint16_t write_handle, 
+void elm327_update_device_handles(uint16_t conn_handle, uint16_t write_handle,
                                  uint16_t notify_handle, uint16_t read_handle, 
                                  int command_format) {
     ESP_LOGI(TAG, "📝 UPDATING GLOBAL DEVICE HANDLES");
@@ -1471,16 +1198,17 @@ void elm327_update_device_handles(uint16_t conn_handle, uint16_t write_handle,
     ESP_LOGI(TAG, "   Write: %d", write_handle);
     ESP_LOGI(TAG, "   Notify: %d", notify_handle);
     ESP_LOGI(TAG, "   Read: %d", read_handle);
-    ESP_LOGI(TAG, "   Command format: %s", command_format == 1 ? "\\r\\n" : "\\r");
+    ESP_LOGI(TAG, "   Command format: %s", command_format == 0 ? "\\r" : "\\r\\n");
     
-    // Update global current_device structure
+    // Update device info
     current_device.conn_handle = conn_handle;
     current_device.working_write_handle = write_handle;
     current_device.working_notify_handle = notify_handle;
     current_device.working_read_handle = read_handle;
     current_device.last_command_format = command_format;
-    current_device.detection_complete = true;
-    current_device.initialized = true;
+    
+    // NEW: Update universal buffer active status
+    update_universal_buffer_active_status();
     
     ESP_LOGI(TAG, "✅ Global device handles updated successfully");
 }
@@ -1542,4 +1270,153 @@ void elm327_data_cb(const uint8_t *data, uint16_t len) {
     // This would typically forward parsed data to the application
     // For now, just log it
     log_raw_data("📈 PARSED OBD2 DATA", data, len);
+}
+
+
+static universal_buffer_t* get_universal_buffer(uint16_t handle, bool is_notification) {
+    // Find existing buffer
+    for (int i = 0; i < universal_buffer_count; i++) {
+        if (universal_buffers[i].handle == handle) {
+            ESP_LOGI(TAG, "📋 Found existing universal buffer %d for handle %d", i, handle);
+            return &universal_buffers[i];
+        }
+    }
+    
+    // Create new buffer if space available
+    if (universal_buffer_count < MAX_UNIVERSAL_BUFFERS) {
+        universal_buffer_t *buf = &universal_buffers[universal_buffer_count];
+        buf->handle = handle;
+        buf->buffer[0] = '\0';
+        buf->buffer_pos = 0;
+        buf->is_complete = false;
+        buf->is_notification = is_notification;
+        buf->last_activity = xTaskGetTickCount();
+        
+        // Mark as active if this is the working characteristic
+        buf->is_active = (handle == current_device.working_notify_handle || 
+                         handle == current_device.working_read_handle);
+        
+        snprintf(buf->source_info, sizeof(buf->source_info), "%s", 
+                is_notification ? "NOTIFY" : "READ");
+        
+        ESP_LOGI(TAG, "📋 Created universal buffer %d for handle %d (%s, active: %s)", 
+                 universal_buffer_count, handle, 
+                 is_notification ? "NOTIFY" : "READ",
+                 buf->is_active ? "YES" : "NO");
+        
+        universal_buffer_count++;
+        return buf;
+    }
+    
+    ESP_LOGW(TAG, "⚠️ No space for new universal buffer (handle %d)", handle);
+    return NULL;
+}
+
+// Universal buffer processing with source enforcement
+static bool process_universal_buffer(uint16_t handle, const uint8_t *data, 
+                                   uint16_t len, bool is_notification) {
+    universal_buffer_t *buf = get_universal_buffer(handle, is_notification);
+    if (!buf) {
+        return false;
+    }
+    
+    // Log all incoming data for debugging
+    ESP_LOGI(TAG, "📥 UNIVERSAL BUFFER %d (handle %d, %s):", 
+             handle, handle, is_notification ? "NOTIFY" : "READ");
+    ESP_LOGI(TAG, "  Active: %s, Incoming: %d bytes", 
+             buf->is_active ? "YES" : "NO", len);
+    
+    // Always buffer the data (for debugging visibility)
+    if (buf->buffer_pos + len >= UNIVERSAL_BUFFER_SIZE - 1) {
+        ESP_LOGW(TAG, "⚠️ Universal buffer %d overflow, clearing", handle);
+        buf->buffer_pos = 0;
+        buf->buffer[0] = '\0';
+    }
+    
+    memcpy(buf->buffer + buf->buffer_pos, data, len);
+    buf->buffer_pos += len;
+    buf->buffer[buf->buffer_pos] = '\0';
+    buf->last_activity = xTaskGetTickCount();
+    
+    ESP_LOGI(TAG, "  Buffer content: \"%s\"", buf->buffer);
+    
+    // Check if response is complete
+    if (!buf->is_complete && strstr(buf->buffer, ">") != NULL) {
+        buf->is_complete = true;
+        ESP_LOGI(TAG, "  ✅ COMPLETE RESPONSE in buffer %d", handle);
+        
+        // SOURCE ENFORCEMENT: Only process if this is the active characteristic
+        if (!buf->is_active) {
+            ESP_LOGW(TAG, "  ⚠️ IGNORING complete response from inactive handle %d", handle);
+            ESP_LOGW(TAG, "      Working notify: %d, Working read: %d", 
+                     current_device.working_notify_handle, 
+                     current_device.working_read_handle);
+            ESP_LOGW(TAG, "      This indicates incomplete BLE cleanup!");
+            
+            // Clear the buffer but don't process
+            buf->buffer_pos = 0;
+            buf->buffer[0] = '\0';
+            buf->is_complete = false;
+            return false;
+        }
+        
+        // Process the response from the active characteristic
+        ESP_LOGI(TAG, "  🎯 PROCESSING response from ACTIVE handle %d", handle);
+        
+        if (current_state == ELM327_STATE_SMART_DETECTING) {
+            handle_smart_detection_response(buf->buffer, handle, 
+                                          is_notification ? "NOTIFICATION" : "READ");
+        } else {
+            process_complete_response(buf->buffer);
+        }
+        
+        // Clear buffer after processing
+        buf->buffer_pos = 0;
+        buf->buffer[0] = '\0';
+        buf->is_complete = false;
+        
+        return true;
+    }
+    
+    return false;
+}
+
+// Update active characteristics when device is validated
+static void update_universal_buffer_active_status(void) {
+    ESP_LOGI(TAG, "📋 UPDATING UNIVERSAL BUFFER ACTIVE STATUS");
+    ESP_LOGI(TAG, "  Working notify: %d, Working read: %d", 
+             current_device.working_notify_handle, 
+             current_device.working_read_handle);
+    
+    for (int i = 0; i < universal_buffer_count; i++) {
+        universal_buffer_t *buf = &universal_buffers[i];
+        bool was_active = buf->is_active;
+        
+        buf->is_active = (buf->handle == current_device.working_notify_handle || 
+                         buf->handle == current_device.working_read_handle);
+        
+        if (was_active != buf->is_active) {
+            ESP_LOGI(TAG, "  Buffer %d (handle %d): %s -> %s", 
+                     i, buf->handle, 
+                     was_active ? "ACTIVE" : "inactive",
+                     buf->is_active ? "ACTIVE" : "inactive");
+        }
+    }
+}
+
+// Cleanup universal buffers
+static void cleanup_universal_buffers(void) {
+    ESP_LOGI(TAG, "🧹 CLEANING UP UNIVERSAL BUFFERS");
+    ESP_LOGI(TAG, "  Active buffers: %d", universal_buffer_count);
+    
+    for (int i = 0; i < universal_buffer_count; i++) {
+        universal_buffer_t *buf = &universal_buffers[i];
+        ESP_LOGI(TAG, "  Buffer %d: handle %d, %d bytes, %s, %s", 
+                 i, buf->handle, buf->buffer_pos, 
+                 buf->is_complete ? "COMPLETE" : "INCOMPLETE",
+                 buf->is_active ? "ACTIVE" : "inactive");
+    }
+    
+    universal_buffer_count = 0;
+    ESP_LOGI(TAG, "✅ Universal buffers cleaned up");
 }
