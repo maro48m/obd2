@@ -268,18 +268,43 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
     
     if (is_elm327) {
         ESP_LOGI(TAG, "🎉 SMART DETECTION SUCCESS VIA %s!", source_type);
-        ESP_LOGI(TAG, "  📤 Working write handle: %d", current_device.working_write_handle);
-        ESP_LOGI(TAG, "  📢 Working notify handle: %d", source_handle);
-        ESP_LOGI(TAG, "  📖 Working read handle: %d", current_device.working_read_handle);
         
-        // Store working handles
+        // Stop detection timer
+        if (smart_detection_timer && xTimerIsTimerActive(smart_detection_timer)) {
+            xTimerStop(smart_detection_timer, 0);
+        }
+        
+        // CRITICAL FIX: Set working write handle to the characteristic that was being tested
+        // The write handle is the one we're currently testing (sent the ATI command)
+        if (current_device.current_write_test < current_device.char_count) {
+            current_device.working_write_handle = current_device.characteristics[current_device.current_write_test].handle;
+            ESP_LOGI(TAG, "  📤 Working write handle: %d (from current test)", current_device.working_write_handle);
+        } else {
+            ESP_LOGE(TAG, "  ❌ Cannot determine write handle - invalid test index");
+        }
+        
+        // Set response handles based on source type
         if (strcmp(source_type, "NOTIFICATION") == 0) {
             current_device.working_notify_handle = source_handle;
             current_device.working_read_handle = 0;  // Use notifications, not reads
+            ESP_LOGI(TAG, "  📢 Working notify handle: %d", current_device.working_notify_handle);
+            ESP_LOGI(TAG, "  📖 Working read handle: 0 (using notifications)");
         } else {
             current_device.working_read_handle = source_handle;
             current_device.working_notify_handle = 0;  // Use reads, not notifications
+            ESP_LOGI(TAG, "  📢 Working notify handle: 0 (using reads)");
+            ESP_LOGI(TAG, "  📖 Working read handle: %d", current_device.working_read_handle);
         }
+        
+        // Set command format based on what worked
+        current_device.last_command_format = current_device.retry_with_crlf ? 1 : 0;
+        current_device.detection_complete = true;
+        
+        ESP_LOGI(TAG, "📋 FINAL SMART DETECTION RESULTS:");
+        ESP_LOGI(TAG, "  📤 Write handle: %d", current_device.working_write_handle);
+        ESP_LOGI(TAG, "  📢 Notify handle: %d", current_device.working_notify_handle);
+        ESP_LOGI(TAG, "  📖 Read handle: %d", current_device.working_read_handle);
+        ESP_LOGI(TAG, "  📝 Command format: %s", (current_device.last_command_format == 1) ? "\\r\\n" : "\\r");
         
         // CRITICAL: Switch from detection to operational mode
         ESP_LOGI(TAG, "🔄 SWITCHING TO OPERATIONAL MODE");
@@ -297,10 +322,6 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
                                             current_device.working_notify_handle,
                                             current_device.working_read_handle);
         
-        // Mark detection as complete
-        current_device.detection_complete = true;
-        current_device.initialized = true;
-        
         // Update global device handles for ELM327 use
         elm327_update_device_handles(current_device.conn_handle, 
                                    current_device.working_write_handle,
@@ -308,18 +329,18 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
                                    current_device.working_read_handle,
                                    current_device.last_command_format);
         
-        // Switch to operational mode
+        // Mark as validated and proceed to initialization
         device_validated = true;
         current_state = ELM327_STATE_READY;
         
         ESP_LOGI(TAG, "🎉 SMART DETECTION COMPLETE - SWITCHED TO OPERATIONAL MODE");
         ble_set_elm327_validated(current_device.conn_handle, true);
         
-        return;
-    }
-    
-    // Response not valid, continue testing...
-    if (strcmp(source_type, "READ") == 0) {
+    } else {
+        ESP_LOGI(TAG, "  ❌ Response not recognized as valid ELM327");
+        ESP_LOGI(TAG, "  Continuing with next test characteristic...");
+        
+        // Continue testing next characteristic
         try_next_write_characteristic();
     }
 }
@@ -554,47 +575,62 @@ static void enable_all_notifications(void) {
 
 // ENHANCED: Try writing ATI command to next writable characteristic with \r
 static void try_next_write_characteristic(void) {
-    ESP_LOGI(TAG, "🔧 TRYING NEXT WRITE CHARACTERISTIC");
-    ESP_LOGI(TAG, "  Current test index: %d", current_device.current_write_test);
-    ESP_LOGI(TAG, "  Total characteristics: %d", current_device.char_count);
+    ESP_LOGI(TAG, "🔄 TRY NEXT WRITE CHARACTERISTIC");
+    ESP_LOGI(TAG, "  Current test index: %d/%d", current_device.current_write_test, current_device.char_count);
+    ESP_LOGI(TAG, "  Using CRLF: %s", current_device.retry_with_crlf ? "YES" : "NO");
+    
+    // Deactivate all universal buffers first
+    for (int i = 0; i < universal_buffer_count; i++) {
+        universal_buffers[i].is_active = false;
+    }
     
     // Find next writable characteristic
     while (current_device.current_write_test < current_device.char_count) {
         char_info_t *ch = &current_device.characteristics[current_device.current_write_test];
         
+        ESP_LOGI(TAG, "  Testing %s (handle %d)", ch->uuid_str, ch->handle);
+        
         if (ch->can_write) {
-            ESP_LOGI(TAG, "  📤 Testing %s (handle %d)", ch->uuid_str, ch->handle);
+            ESP_LOGI(TAG, "  📤 Sending ATI command to %s (handle %d)", ch->uuid_str, ch->handle);
             
-            // Test with \r first (most common for ELM327)
-            const char *ati_cmd = "ATI\r";
-            ESP_LOGI(TAG, "    🔄 Sending ATI command with \\r termination");
+            // CRITICAL FIX: Manually activate universal buffers for this test
+            // Activate notify buffer if this characteristic supports notify
+            if (ch->can_notify) {
+                universal_buffer_t *notify_buf = get_universal_buffer(ch->handle, true);
+                if (notify_buf) {
+                    notify_buf->is_active = true;
+                    ESP_LOGI(TAG, "    🎯 MANUALLY activated notify buffer for handle %d", ch->handle);
+                }
+            }
             
-            esp_err_t ret = ble_write_characteristic(current_device.conn_handle, ch->handle,
-                                                   (const uint8_t*)ati_cmd, strlen(ati_cmd));
+            // Activate read buffer if this characteristic supports read
+            if (ch->can_read) {
+                universal_buffer_t *read_buf = get_universal_buffer(ch->handle, false);
+                if (read_buf) {
+                    read_buf->is_active = true;
+                    ESP_LOGI(TAG, "    🎯 MANUALLY activated read buffer for handle %d", ch->handle);
+                }
+            }
             
-            if (ret == ESP_OK) {
-                ESP_LOGI(TAG, "    ✅ ATI command sent successfully to %s", ch->uuid_str);
-                
-                // Try reading from all read characteristics
-                ESP_LOGI(TAG, "    📖 Attempting reads from all read characteristics...");
-                for (int i = 0; i < current_device.char_count; i++) {
-                    if (current_device.characteristics[i].can_read) {
-                        ESP_LOGI(TAG, "      📖 Reading from %s (handle %d)", 
-                                current_device.characteristics[i].uuid_str, 
-                                current_device.characteristics[i].handle);
-                        
-                        esp_err_t read_ret = ble_read_characteristic(current_device.conn_handle, 
-                                                                   current_device.characteristics[i].handle);
-                        if (read_ret == ESP_OK) {
-                            ESP_LOGI(TAG, "        ✅ Read initiated successfully");
-                        } else {
-                            ESP_LOGW(TAG, "        ⚠️ Read failed: %s", esp_err_to_name(read_ret));
-                        }
+            // Also activate any other read-capable characteristics for this test session
+            for (int j = 0; j < current_device.char_count; j++) {
+                char_info_t *read_ch = &current_device.characteristics[j];
+                if (read_ch->can_read && read_ch != ch) {
+                    universal_buffer_t *read_buf = get_universal_buffer(read_ch->handle, false);
+                    if (read_buf) {
+                        read_buf->is_active = true;
+                        ESP_LOGI(TAG, "    🎯 MANUALLY activated read buffer for handle %d", read_ch->handle);
                     }
                 }
-                
-                // Start response timer and wait
-                ESP_LOGI(TAG, "    ⏱️ Starting response timer (%d ms)", RESPONSE_TIMEOUT_MS);
+            }
+            
+            const char* cmd = current_device.retry_with_crlf ? "ATI\r\n" : "ATI\r";
+            esp_err_t ret = ble_write_characteristic(current_device.conn_handle, ch->handle, 
+                                                   (uint8_t*)cmd, strlen(cmd));
+            
+            if (ret == ESP_OK) {
+                ESP_LOGI(TAG, "  ✅ Command sent successfully");
+                ESP_LOGI(TAG, "  ⏱️ Starting response timer (%d ms)", RESPONSE_TIMEOUT_MS);
                 xTimerStart(response_timer, 0);
                 waiting_for_response = true;
                 return;
@@ -608,19 +644,17 @@ static void try_next_write_characteristic(void) {
         current_device.current_write_test++;
     }
     
-    // All characteristics tested with \r format, now try \r\n format if needed
-    if (current_device.current_write_test >= current_device.char_count && 
-        current_device.retry_with_crlf == false) {
-        
-        ESP_LOGI(TAG, "🔄 ALL CHARACTERISTICS TESTED WITH \\r - RETRYING WITH \\r\\n");
+    // All characteristics tested with current format, try with CRLF if not done yet
+    if (!current_device.retry_with_crlf) {
+        ESP_LOGI(TAG, "🔄 RETRYING ALL CHARACTERISTICS WITH \\r\\n FORMAT");
         current_device.retry_with_crlf = true;
-        current_device.current_write_test = 0; // Reset for second pass
-        try_next_write_characteristic_crlf();
+        current_device.current_write_test = 0;
+        try_next_write_characteristic();
         return;
     }
     
-    // Truly finished - no valid ELM327 found
-    ESP_LOGW(TAG, "❌ ALL WRITE CHARACTERISTICS TESTED WITH BOTH \\r AND \\r\\n");
+    // All characteristics tested with both formats
+    ESP_LOGW(TAG, "❌ ALL WRITE CHARACTERISTICS TESTED WITH BOTH FORMATS");
     ESP_LOGW(TAG, "  No valid ELM327 response received from any characteristic");
     ESP_LOGW(TAG, "  Device does not appear to be a compatible ELM327");
     
@@ -635,12 +669,48 @@ static void try_next_write_characteristic_crlf(void) {
     ESP_LOGI(TAG, "  Current test index: %d", current_device.current_write_test);
     ESP_LOGI(TAG, "  Total characteristics: %d", current_device.char_count);
     
+    // CRITICAL FIX: Deactivate all universal buffers first
+    for (int i = 0; i < universal_buffer_count; i++) {
+        universal_buffers[i].is_active = false;
+    }
+    
     // Find next writable characteristic for \r\n testing
     while (current_device.current_write_test < current_device.char_count) {
         char_info_t *ch = &current_device.characteristics[current_device.current_write_test];
         
         if (ch->can_write) {
             ESP_LOGI(TAG, "  📤 Testing %s (handle %d) with \\r\\n", ch->uuid_str, ch->handle);
+            
+            // CRITICAL FIX: Manually activate universal buffers for this test
+            // Activate notify buffer if this characteristic supports notify
+            if (ch->can_notify) {
+                universal_buffer_t *notify_buf = get_universal_buffer(ch->handle, true);
+                if (notify_buf) {
+                    notify_buf->is_active = true;
+                    ESP_LOGI(TAG, "    🎯 MANUALLY activated notify buffer for handle %d", ch->handle);
+                }
+            }
+            
+            // Activate read buffer if this characteristic supports read
+            if (ch->can_read) {
+                universal_buffer_t *read_buf = get_universal_buffer(ch->handle, false);
+                if (read_buf) {
+                    read_buf->is_active = true;
+                    ESP_LOGI(TAG, "    🎯 MANUALLY activated read buffer for handle %d", ch->handle);
+                }
+            }
+            
+            // Also activate any other read-capable characteristics for this test session
+            for (int j = 0; j < current_device.char_count; j++) {
+                char_info_t *read_ch = &current_device.characteristics[j];
+                if (read_ch->can_read && read_ch != ch) {
+                    universal_buffer_t *read_buf = get_universal_buffer(read_ch->handle, false);
+                    if (read_buf) {
+                        read_buf->is_active = true;
+                        ESP_LOGI(TAG, "    🎯 MANUALLY activated read buffer for handle %d", read_ch->handle);
+                    }
+                }
+            }
             
             const char *ati_cmd = "ATI\r\n";
             ESP_LOGI(TAG, "    🔄 Sending ATI command with \\r\\n termination");
@@ -651,7 +721,7 @@ static void try_next_write_characteristic_crlf(void) {
             if (ret == ESP_OK) {
                 ESP_LOGI(TAG, "    ✅ ATI command sent successfully to %s with \\r\\n", ch->uuid_str);
                 
-                // Try reading from all read characteristics
+                // Try reading from all read characteristics (buffers are now active)
                 ESP_LOGI(TAG, "    📖 Attempting reads from all read characteristics...");
                 for (int i = 0; i < current_device.char_count; i++) {
                     if (current_device.characteristics[i].can_read) {
@@ -675,7 +745,8 @@ static void try_next_write_characteristic_crlf(void) {
                 waiting_for_response = true;
                 return;
             } else {
-                ESP_LOGW(TAG, "    ⚠️ Failed to send to %s: %s", ch->uuid_str, esp_err_to_name(ret));
+                ESP_LOGW(TAG, "    ⚠️ Failed to send \\r\\n command to %s: %s", 
+                         ch->uuid_str, esp_err_to_name(ret));
             }
         } else {
             ESP_LOGI(TAG, "  ⏭️ Skipping %s (handle %d) - not writable", ch->uuid_str, ch->handle);
@@ -684,8 +755,8 @@ static void try_next_write_characteristic_crlf(void) {
         current_device.current_write_test++;
     }
     
-    // All characteristics tested with both formats
-    ESP_LOGW(TAG, "❌ ALL WRITE CHARACTERISTICS TESTED WITH BOTH FORMATS");
+    // All characteristics tested with both \r and \r\n - truly finished
+    ESP_LOGW(TAG, "❌ ALL WRITE CHARACTERISTICS TESTED WITH BOTH \\r AND \\r\\n");
     ESP_LOGW(TAG, "  No valid ELM327 response received from any characteristic");
     ESP_LOGW(TAG, "  Device does not appear to be a compatible ELM327");
     
@@ -939,6 +1010,8 @@ void elm327_test_device(uint16_t conn_handle, void *device_info) {
         ble_set_elm327_validated(conn_handle, false);
         return;
     }
+    current_device.conn_handle = conn_handle;
+    ESP_LOGI(TAG, "✅ Set current_device.conn_handle to %d", conn_handle);
     
     // Always do smart detection - we only get here for unknown devices
     if (extract_characteristics_from_device_info(device_info)) {
