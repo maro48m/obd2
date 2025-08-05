@@ -2083,14 +2083,6 @@ esp_err_t ble_stop_read_operations(uint16_t conn_handle, uint16_t char_handle) {
     // 1. Cancel any pending read operations
     // 2. Mark the characteristic as inactive in our tracking
     
-    // Cancel any pending GATT operations on this handle
-    int rc = ble_gattc_cancel(conn_handle);
-    if (rc == 0) {
-        ESP_LOGI(TAG, "✅ GATT operations cancelled successfully");
-    } else {
-        ESP_LOGW(TAG, "⚠️ Failed to cancel GATT operations: %d", rc);
-    }
-    
     // Additional approach: Try to read once more to clear any pending state
     // This often helps clear internal NimBLE state
     ESP_LOGI(TAG, "🔄 Performing cleanup read to clear internal state");
