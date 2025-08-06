@@ -25,7 +25,7 @@ extern "C" {
 #define MAX_PID_NAME_LEN 32
 #define MAX_PID_CODE_LEN 8
 #define MAX_PID_UNIT_LEN 16
-
+#define VERBOSE_LOGGING 1
 // =============================================================================
 // COMMON ENUMERATIONS
 // =============================================================================

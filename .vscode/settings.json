@@ -53,7 +53,19 @@
     "err.h": "c",
     "nvs_flash.h": "c",
     "ble_gap.h": "c",
-    "esp_err.h": "c"
+    "esp_err.h": "c",
+    "charconv": "c",
+    "chrono": "c",
+    "expected": "c",
+    "optional": "c",
+    "format": "c",
+    "ratio": "c",
+    "system_error": "c",
+    "array": "c",
+    "functional": "c",
+    "tuple": "c",
+    "type_traits": "c",
+    "utility": "c"
   },
   "idf.gitPathWin": "C:\\Users\\Marek\\.espressif\\tools\\idf-git\\2.39.2\\cmd\\git.exe"
 }

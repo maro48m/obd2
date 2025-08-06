@@ -2,6 +2,8 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "esp_timer.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_vendor.h"
@@ -40,6 +42,39 @@ static bool wifi_initialized = false;
 #define CRITICAL_HEAP_THRESHOLD (16 * 1024) // 16KB critical
 #define MEMORY_CHECK_INTERVAL 30000         // 30 seconds
 
+#define UI_QUEUE_SIZE 10
+
+// UI command types
+typedef enum {
+    UI_CMD_UPDATE_CONNECTION_STATUS,
+    UI_CMD_SHOW_PID_SCREEN,
+    UI_CMD_UPDATE_PID_VALUE,
+    UI_CMD_SHOW_NO_DEVICE_SCREEN,
+    UI_CMD_SHOW_CONNECTION_INFO
+} ui_command_type_t;
+
+// UI command structure
+typedef struct {
+    ui_command_type_t cmd_type;
+    union {
+        struct {
+            connection_status_t status;
+            char device_name[64];
+            char details[128];
+        } connection_info;
+        struct {
+            pid_display_type_t mode;
+        } pid_screen;
+        struct {
+            char name[32];
+            char value[32];
+        } pid_value;
+        struct {
+            char message[128];
+        } no_device;
+    } data;
+} ui_command_t;
+
 esp_lcd_touch_handle_t tp = NULL;
 int screen_off_time = SCREEN_OFF_TIMEOUT;
 
@@ -53,11 +88,18 @@ static char g_current_device_name[64] = {0};
 static char g_current_device_address[18] = {0};
 static bool g_current_device_validated = false;
 
-// Add these memory management variables (after existing static variables)
+// Memory management variables
 static uint32_t last_memory_check = 0;
 static uint32_t memory_warning_count = 0;
 static bool memory_critical_mode = false;
-static deferred_transition_t deferred_transition = {0};
+
+// UI task communication
+static QueueHandle_t ui_command_queue = NULL;
+static SemaphoreHandle_t ui_mutex = NULL;
+
+// Current PID display values
+static char current_pid_name[32] = {0};
+static char current_pid_value[32] = {0};
 
 // Forward declarations
 static void init_configuration_system(void);
@@ -65,21 +107,50 @@ static void handle_long_press_config_operation(void);
 static void save_current_device_to_config(void);
 static void clear_device_config(void);
 
-static bool is_ble_context(void);
-static void schedule_deferred_connection_update(connection_status_t status, const char* device_name, const char* details);
-static void schedule_deferred_screen_transition(screen_type_t target_screen, connection_status_t status, const char* device_name, const char* details);
-static void process_deferred_transitions(void);
+static void send_ui_command(const ui_command_t *cmd);
+static void send_ui_connection_update(connection_status_t status, const char* device_name, const char* details);
+static void send_ui_pid_update(const char* name, const char* value);
 
-
-// Detect if we're in BLE context (dangerous for heavy UI operations)
-static bool is_ble_context(void) {
-    TaskHandle_t current_task = xTaskGetCurrentTaskHandle();
-    const char* task_name = pcTaskGetName(current_task);
+// UI command sending functions
+static void send_ui_command(const ui_command_t *cmd) {
+    if (ui_command_queue == NULL) {
+        ESP_LOGW(TAG, "⚠️ UI command queue not initialized");
+        return;
+    }
     
-    // Check for BLE-related task names
-    return (strstr(task_name, "nimble") != NULL || 
-            strstr(task_name, "ble") != NULL || 
-            strstr(task_name, "host") != NULL);
+    BaseType_t result = xQueueSend(ui_command_queue, cmd, pdMS_TO_TICKS(100));
+    if (result != pdPASS) {
+        ESP_LOGW(TAG, "⚠️ Failed to send UI command (queue full?)");
+    }
+}
+
+static void send_ui_connection_update(connection_status_t status, const char* device_name, const char* details) {
+    ui_command_t cmd = {0};
+    cmd.cmd_type = UI_CMD_UPDATE_CONNECTION_STATUS;
+    cmd.data.connection_info.status = status;
+    
+    if (device_name) {
+        strncpy(cmd.data.connection_info.device_name, device_name, 
+                sizeof(cmd.data.connection_info.device_name) - 1);
+    }
+    
+    if (details) {
+        strncpy(cmd.data.connection_info.details, details, 
+                sizeof(cmd.data.connection_info.details) - 1);
+    }
+    
+    send_ui_command(&cmd);
+}
+
+static void send_ui_pid_update(const char* name, const char* value) {
+    if (!name || !value) return;
+    
+    ui_command_t cmd = {0};
+    cmd.cmd_type = UI_CMD_UPDATE_PID_VALUE;
+    strncpy(cmd.data.pid_value.name, name, sizeof(cmd.data.pid_value.name) - 1);
+    strncpy(cmd.data.pid_value.value, value, sizeof(cmd.data.pid_value.value) - 1);
+    
+    send_ui_command(&cmd);
 }
 
 static void cleanup_memory(void) {
@@ -150,7 +221,6 @@ static void monitor_system_health(void) {
         last_memory_check = current_time;
     }
 }
-
 
 // Enhanced debug logging with timestamps
 static void log_debug_event(const char* event, const char* details) {
@@ -251,8 +321,8 @@ void touch_lcd_cb(lv_indev_t *indev, lv_indev_data_t *data) {
                 ESP_LOGI(TAG, "   Duration: %lu ms", press_duration);
                 ESP_LOGI(TAG, "   Will perform config operation on release");
                 
-                // Show visual feedback
-                lvgl_ui_update_pid("Long Press", "Config Operation");
+                // Show visual feedback via UI command
+                send_ui_pid_update("Long Press", "Config Operation");
             }
         }
         
@@ -437,7 +507,7 @@ lv_display_t *init_display()
             esp_get_free_heap_size(), 
             heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
 
-    // Use conservative buffer size (your original working size, just slightly larger)
+    // Use conservative buffer size
     size_t draw_buffer_sz = 0;
     ESP_LOGI(TAG, "🎨 Trying to allocate %zu bytes per buffer", draw_buffer_sz);
 
@@ -446,7 +516,7 @@ lv_display_t *init_display()
     int lines_multiply = 3;
     do{
         size_t total_lines = lines_multiply * 1;
-        draw_buffer_sz =  LCD_H_RES * total_lines * sizeof(lv_color_t); // Was 20, now 30 for slightly better quality
+        draw_buffer_sz =  LCD_H_RES * total_lines * sizeof(lv_color_t);
         ESP_LOGI(TAG, "🎨 Trying to allocate %zu bytes per buffer", draw_buffer_sz);
         buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
         buf2 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
@@ -473,7 +543,7 @@ lv_display_t *init_display()
     lv_display_set_flush_cb(disp, lvgl_flush_cb);
     lv_display_set_user_data(disp, panel_handle);
 
-    // QUALITY IMPROVEMENT: Configure display properties
+    // Configure display properties
     lv_obj_t *scr = lv_disp_get_scr_act(disp);
     lv_obj_set_style_bg_color(scr, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
@@ -490,7 +560,6 @@ lv_display_t *init_display()
     ESP_LOGI(TAG, "🎉 Display initialization complete");
     return disp;
 }
-
 
 static void init_configuration_system(void) {
     ESP_LOGI(TAG, "🔧 INITIALIZING CONFIGURATION SYSTEM");
@@ -560,14 +629,14 @@ static void save_current_device_to_config(void) {
     if (!g_current_device_validated) {
         ESP_LOGW(TAG, "⚠️ No validated ELM327 device to save");
         ESP_LOGW(TAG, "   Connect to an ELM327 device first, then try again");
-        lvgl_ui_update_pid("Config", "No device to save");
+        send_ui_pid_update("Config", "No device to save");
         return;
     }
     
     if (strlen(g_current_device_name) == 0 || strlen(g_current_device_address) == 0) {
         ESP_LOGW(TAG, "⚠️ Current device info is incomplete");
         ESP_LOGW(TAG, "   Name: '%s', Address: '%s'", g_current_device_name, g_current_device_address);
-        lvgl_ui_update_pid("Config", "Device info incomplete");
+        send_ui_pid_update("Config", "Device info incomplete");
         return;
     }
     
@@ -577,19 +646,18 @@ static void save_current_device_to_config(void) {
     ESP_LOGI(TAG, "   Validated: %s", g_current_device_validated ? "YES" : "NO");
     
     // Update configuration with current device
-    // Using common ELM327 UUIDs as examples - in real use these would come from actual discovery
     esp_err_t ret = config_update_discovered_device(
         g_current_device_name,
         g_current_device_address,
         "0000fff0-0000-1000-8000-00805f9b34fb",  // Common ELM327 service UUID
         "0000fff1-0000-1000-8000-00805f9b34fb",  // Common ELM327 write char UUID
-        "0000fff1-0000-1000-8000-00805f9b34fb",  // Common ELM327 response char UUID (same for write+notify)
+        "0000fff1-0000-1000-8000-00805f9b34fb",  // Common ELM327 response char UUID
         CONFIG_RESPONSE_METHOD_NOTIFY
     );
     
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "❌ Failed to update configuration: %s", esp_err_to_name(ret));
-        lvgl_ui_update_pid("Config", "Update failed");
+        send_ui_pid_update("Config", "Update failed");
         return;
     }
     
@@ -599,10 +667,10 @@ static void save_current_device_to_config(void) {
         ESP_LOGI(TAG, "✅ Current device saved successfully");
         ESP_LOGI(TAG, "   File size: %zu bytes", config_get_file_size());
         ESP_LOGI(TAG, "   Device will be remembered on next startup");
-        lvgl_ui_update_pid("Config", "Device saved!");
+        send_ui_pid_update("Config", "Device saved!");
     } else {
         ESP_LOGE(TAG, "❌ Failed to save configuration: %s", esp_err_to_name(ret));
-        lvgl_ui_update_pid("Config", "Save failed");
+        send_ui_pid_update("Config", "Save failed");
     }
 }
 
@@ -614,10 +682,10 @@ static void clear_device_config(void) {
         ESP_LOGI(TAG, "✅ Configuration cleared successfully");
         ESP_LOGI(TAG, "   All stored device information removed");
         ESP_LOGI(TAG, "   Next startup will perform fresh discovery");
-        lvgl_ui_update_pid("Config", "Config cleared!");
+        send_ui_pid_update("Config", "Config cleared!");
     } else {
         ESP_LOGE(TAG, "❌ Failed to clear configuration: %s", esp_err_to_name(ret));
-        lvgl_ui_update_pid("Config", "Clear failed");
+        send_ui_pid_update("Config", "Clear failed");
     }
 }
 
@@ -657,159 +725,40 @@ void update_connection_status(connection_status_t status) {
         ESP_LOGI(TAG, "🔄 CONNECTION STATUS CHANGE: %d -> %d", current_connection_status, status);
         current_connection_status = status;
         
-        bool in_ble_context = is_ble_context();
-        if (in_ble_context) {
-            ESP_LOGI(TAG, "  📡 Called from BLE context - using safe updates");
-        }
-        
-        // Handle different status updates
+        // Handle different status updates via UI commands
         switch (status) {
             case STATUS_SCANNING:
-                if (in_ble_context) {
-                    // SAFE: Just defer a simple text update
-                    schedule_deferred_connection_update(STATUS_SCANNING, NULL, "Scanning for devices...");
-                } else {
-                    show_connection_info_screen(STATUS_SCANNING, NULL, "Scanning for devices...");
-                }
+                send_ui_connection_update(STATUS_SCANNING, NULL, "Scanning for devices...");
                 break;
                 
             case STATUS_CONNECTING:
-                if (in_ble_context) {
-                    schedule_deferred_connection_update(STATUS_CONNECTING, g_current_device_name, "Connecting...");
-                } else {
-                    show_connection_info_screen(STATUS_CONNECTING, g_current_device_name, "Connecting...");
-                }
+                send_ui_connection_update(STATUS_CONNECTING, g_current_device_name, "Connecting...");
                 break;
                 
             case STATUS_TESTING:
-                if (in_ble_context) {
-                    schedule_deferred_connection_update(STATUS_TESTING, g_current_device_name, "Testing ELM327...");
-                } else {
-                    show_connection_info_screen(STATUS_TESTING, g_current_device_name, "Testing ELM327...");
-                }
+                send_ui_connection_update(STATUS_TESTING, g_current_device_name, "Testing ELM327...");
                 break;
                 
             case STATUS_CONNECTED:
                 ESP_LOGI(TAG, "✅ Status: CONNECTED");
-                if (in_ble_context) {
-                    // CRITICAL: Defer heavy gauge screen transition
-                    schedule_deferred_screen_transition(SCREEN_PID_GAUGE, STATUS_CONNECTED, g_current_device_name, "Connected! Switching to gauge...");
-                } else {
-                    // Safe to do immediately
-                    show_connection_info_screen(STATUS_CONNECTED, g_current_device_name, "Connected! Switching to gauge...");
-                    vTaskDelay(pdMS_TO_TICKS(1000));
-                    show_pid_display_screen(PID_DISPLAY_GAUGE);
-                }
+                send_ui_connection_update(STATUS_CONNECTED, g_current_device_name, "Connected! Switching to gauge...");
+                // Send command to switch to gauge screen
+                ui_command_t cmd = {0};
+                cmd.cmd_type = UI_CMD_SHOW_PID_SCREEN;
+                cmd.data.pid_screen.mode = PID_DISPLAY_GAUGE;
+                send_ui_command(&cmd);
                 break;
                 
             case STATUS_ERROR:
                 ESP_LOGI(TAG, "❌ Status: ERROR");
-                if (in_ble_context) {
-                    // CRITICAL: Defer heavy error screen transition
-                    schedule_deferred_screen_transition(SCREEN_NO_DEVICE, STATUS_ERROR, NULL, "Connection failed. Touch to retry.");
-                } else {
-                    // Safe to do immediately
-                    show_no_device_screen("Connection failed. Touch to retry.");
-                }
+                ui_command_t error_cmd = {0};
+                error_cmd.cmd_type = UI_CMD_SHOW_NO_DEVICE_SCREEN;
+                strncpy(error_cmd.data.no_device.message, "Connection failed. Touch to retry.", 
+                       sizeof(error_cmd.data.no_device.message) - 1);
+                send_ui_command(&error_cmd);
                 break;
         }
     }
-}
-
-static void schedule_deferred_connection_update(connection_status_t status, const char* device_name, const char* details) {
-    deferred_transition.pending = true;
-    deferred_transition.target_screen = SCREEN_CONNECTION_INFO; // Stay on connection screen
-    deferred_transition.status = status;
-    deferred_transition.timestamp = esp_timer_get_time() / 1000;
-    
-    if (device_name) {
-        strncpy(deferred_transition.device_name, device_name, sizeof(deferred_transition.device_name) - 1);
-        deferred_transition.device_name[sizeof(deferred_transition.device_name) - 1] = '\0';
-    } else {
-        deferred_transition.device_name[0] = '\0';
-    }
-    
-    if (details) {
-        strncpy(deferred_transition.details, details, sizeof(deferred_transition.details) - 1);
-        deferred_transition.details[sizeof(deferred_transition.details) - 1] = '\0';
-    } else {
-        deferred_transition.details[0] = '\0';
-    }
-    
-    ESP_LOGI(TAG, "📋 Scheduled deferred connection update: %s", details);
-}
-
-// Schedule a heavy screen transition (potentially dangerous from BLE context)
-static void schedule_deferred_screen_transition(screen_type_t target_screen, connection_status_t status, const char* device_name, const char* details) {
-    deferred_transition.pending = true;
-    deferred_transition.target_screen = target_screen;
-    deferred_transition.status = status;
-    deferred_transition.timestamp = esp_timer_get_time() / 1000;
-    
-    if (device_name) {
-        strncpy(deferred_transition.device_name, device_name, sizeof(deferred_transition.device_name) - 1);
-        deferred_transition.device_name[sizeof(deferred_transition.device_name) - 1] = '\0';
-    } else {
-        deferred_transition.device_name[0] = '\0';
-    }
-    
-    if (details) {
-        strncpy(deferred_transition.details, details, sizeof(deferred_transition.details) - 1);
-        deferred_transition.details[sizeof(deferred_transition.details) - 1] = '\0';
-    } else {
-        deferred_transition.details[0] = '\0';
-    }
-    
-    ESP_LOGI(TAG, "🔄 Scheduled deferred screen transition to type %d: %s", target_screen, details);
-}
-
-// Process any deferred transitions in main task context (call this in main loop)
-static void process_deferred_transitions(void) {
-    if (!deferred_transition.pending) {
-        return; // Nothing to do
-    }
-    
-    ESP_LOGI(TAG, "🎬 Processing deferred transition to screen type %d", deferred_transition.target_screen);
-    
-    // Process based on target screen
-    switch (deferred_transition.target_screen) {
-        case SCREEN_CONNECTION_INFO:
-            // Just update connection screen text
-            show_connection_info_screen(deferred_transition.status, 
-                                      strlen(deferred_transition.device_name) > 0 ? deferred_transition.device_name : NULL,
-                                      strlen(deferred_transition.details) > 0 ? deferred_transition.details : NULL);
-            break;
-            
-        case SCREEN_NO_DEVICE:
-            // Transition to error screen
-            show_no_device_screen(strlen(deferred_transition.details) > 0 ? deferred_transition.details : "Connection failed");
-            break;
-            
-        case SCREEN_PID_GAUGE:
-            // Show connected message briefly, then transition to gauge
-            show_connection_info_screen(deferred_transition.status,
-                                      strlen(deferred_transition.device_name) > 0 ? deferred_transition.device_name : NULL,
-                                      strlen(deferred_transition.details) > 0 ? deferred_transition.details : NULL);
-            vTaskDelay(pdMS_TO_TICKS(1000)); // Brief pause to show "Connected!" message
-            show_pid_display_screen(PID_DISPLAY_GAUGE);
-            break;
-            
-        case SCREEN_PID_NUMERIC:
-            show_pid_display_screen(PID_DISPLAY_NUMERIC);
-            break;
-            
-        case SCREEN_PID_BAR:
-            show_pid_display_screen(PID_DISPLAY_BAR);
-            break;
-            
-        case SCREEN_SETTINGS:
-            show_settings_screen();
-            break;
-    }
-    
-    // Clear the pending transition
-    deferred_transition.pending = false;
-    ESP_LOGI(TAG, "✅ Deferred transition complete");
 }
 
 void obd2_task(void *arg) {
@@ -901,9 +850,6 @@ void obd2_task(void *arg) {
             ESP_LOGI(TAG, "   Total successful: %d", successful_requests);
         }
         
-        // Keep PID index at 0 - application queries only one specific PID
-        // pid_index remains 0 (as intended for single PID monitoring)
-        
         // Periodic memory cleanup (every 30 seconds)
         if (current_time - last_cleanup_time > 30000) {
             ESP_LOGI(TAG, "🧹 Performing periodic memory cleanup");
@@ -914,7 +860,6 @@ void obd2_task(void *arg) {
         // Wait before next request
         ESP_LOGI(TAG, "⏳ Waiting 1 second before next request");
         vTaskDelay(pdMS_TO_TICKS(1000));
-
     }
 }
 
@@ -925,6 +870,76 @@ void screen_off_timer(void *arg) {
         ESP_LOGI(TAG, "   Turning off backlight after %d seconds", SCREEN_OFF_TIMEOUT);
         gpio_set_level(PIN_NUM_BK_LIGHT, LCD_BK_LIGHT_OFF_LEVEL);
         screen_off_time = -9999;
+    }
+}
+
+void display_task(void *arg) {
+    ESP_LOGI(TAG, "🎨 DISPLAY TASK STARTED");
+    
+    ui_command_t cmd;
+    uint32_t last_lvgl_update = 0;
+    
+    while (true) {
+        uint32_t now = esp_timer_get_time() / 1000;
+        
+        // Process UI commands from queue
+        while (xQueueReceive(ui_command_queue, &cmd, pdMS_TO_TICKS(1)) == pdPASS) {
+            ESP_LOGI(TAG, "🎨 Processing UI command type: %d", cmd.cmd_type);
+            
+            // Take mutex before any LVGL operation
+            if (xSemaphoreTake(ui_mutex, pdMS_TO_TICKS(100)) == pdPASS) {
+                switch (cmd.cmd_type) {
+                    case UI_CMD_UPDATE_CONNECTION_STATUS:
+                        show_connection_info_screen(cmd.data.connection_info.status,
+                                                  strlen(cmd.data.connection_info.device_name) > 0 ? cmd.data.connection_info.device_name : NULL,
+                                                  strlen(cmd.data.connection_info.details) > 0 ? cmd.data.connection_info.details : NULL);
+                        break;
+                        
+                    case UI_CMD_SHOW_PID_SCREEN:
+                        ESP_LOGI(TAG, "🎨 Switching to PID screen, mode: %d", cmd.data.pid_screen.mode);
+                        // Small delay to show "Connected!" message
+                        vTaskDelay(pdMS_TO_TICKS(500));
+                        show_pid_display_screen(cmd.data.pid_screen.mode);
+                        break;
+                        
+                    case UI_CMD_UPDATE_PID_VALUE:
+                        ESP_LOGI(TAG, "📊 Updating PID: %s = %s", cmd.data.pid_value.name, cmd.data.pid_value.value);
+                        // Update local values
+                        strncpy(current_pid_name, cmd.data.pid_value.name, sizeof(current_pid_name) - 1);
+                        current_pid_name[sizeof(current_pid_name) - 1] = '\0';
+                        strncpy(current_pid_value, cmd.data.pid_value.value, sizeof(current_pid_value) - 1);
+                        current_pid_value[sizeof(current_pid_value) - 1] = '\0';
+                        
+                        // Update UI
+                        lvgl_ui_update_pid(current_pid_name, current_pid_value);
+                        break;
+                        
+                    case UI_CMD_SHOW_NO_DEVICE_SCREEN:
+                        show_no_device_screen(cmd.data.no_device.message);
+                        break;
+                        
+                    case UI_CMD_SHOW_CONNECTION_INFO:
+                        // Already handled in UPDATE_CONNECTION_STATUS
+                        break;
+                }
+                
+                xSemaphoreGive(ui_mutex);
+            } else {
+                ESP_LOGW(TAG, "⚠️ Failed to take UI mutex for command %d", cmd.cmd_type);
+            }
+        }
+        
+        // Handle LVGL timer at regular intervals
+        if (now - last_lvgl_update >= 5) {  // Every 5ms minimum
+            if (xSemaphoreTake(ui_mutex, pdMS_TO_TICKS(10)) == pdPASS) {
+                lv_timer_handler();
+                xSemaphoreGive(ui_mutex);
+                last_lvgl_update = now;
+            }
+        }
+        
+        // Small delay to prevent 100% CPU usage
+        vTaskDelay(pdMS_TO_TICKS(2));
     }
 }
 
@@ -949,6 +964,16 @@ void app_main(void) {
     }
     ESP_ERROR_CHECK(ret);
     ESP_LOGI(TAG, "✅ NVS Flash initialized");
+
+    // Create UI synchronization objects
+    ESP_LOGI(TAG, "🔧 Creating UI synchronization objects");
+    ui_command_queue = xQueueCreate(UI_QUEUE_SIZE, sizeof(ui_command_t));
+    ui_mutex = xSemaphoreCreateMutex();
+    if (ui_command_queue == NULL || ui_mutex == NULL) {
+        ESP_LOGE(TAG, "❌ FATAL: Failed to create UI synchronization objects");
+        while (true) vTaskDelay(portMAX_DELAY);
+    }
+    ESP_LOGI(TAG, "✅ UI synchronization objects created");
 
     // CONFIGURATION SYSTEM - Initialize early to load device settings
     init_configuration_system();
@@ -1005,9 +1030,19 @@ void app_main(void) {
     ESP_ERROR_CHECK(ble_init());
     ESP_LOGI(TAG, "✅ BLE module ready and scanning started");
 
+    // Create display task FIRST (it handles all LVGL operations)
+    ESP_LOGI(TAG, "🔧 Creating display task");
+    BaseType_t task_result = xTaskCreate(display_task, "display_task", 8192, NULL, 5, NULL); // Higher priority
+    if (task_result != pdPASS) {
+        ESP_LOGE(TAG, "❌ Failed to create display task");
+        while (true) vTaskDelay(portMAX_DELAY);
+    } else {
+        ESP_LOGI(TAG, "✅ Display task created successfully");
+    }
+
     // Create OBD2 task
     ESP_LOGI(TAG, "🔧 Creating OBD2 task");
-    BaseType_t task_result = xTaskCreate(obd2_task, "obd2_task", 8192, NULL, 4, NULL);
+    task_result = xTaskCreate(obd2_task, "obd2_task", 8192, NULL, 4, NULL); // Lower priority
     if (task_result != pdPASS) {
         ESP_LOGE(TAG, "❌ Failed to create OBD2 task");
     } else {
@@ -1026,14 +1061,13 @@ void app_main(void) {
     ESP_LOGI(TAG, "   Entering main loop...");
     ESP_LOGI(TAG, "=======================");
 
-    // Main loop with enhanced monitoring
+    // Main loop - NO LONGER CALLS lv_timer_handler() (display task handles it)
     uint32_t loop_count = 0;
     uint32_t last_heap_check = 0;
     uint32_t last_status_log = 0;
     
     while (true) {
-        vTaskDelay(pdMS_TO_TICKS(10));
-        lv_timer_handler();
+        vTaskDelay(pdMS_TO_TICKS(100));  // Main loop can run much slower now
         loop_count++;
         
         uint32_t current_time = esp_timer_get_time() / 1000;
@@ -1056,7 +1090,6 @@ void app_main(void) {
             }
             
             last_heap_check = current_time;
-            process_deferred_transitions();
         }
         
         // Periodic status logging (every 30 seconds)
@@ -1077,6 +1110,7 @@ void app_main(void) {
             ESP_LOGI(TAG, "   Memory warnings: %lu", memory_warning_count);
             ESP_LOGI(TAG, "   Memory critical mode: %s", memory_critical_mode ? "ENABLED" : "DISABLED");
             ESP_LOGI(TAG, "   Single PID monitoring: Index 0 only");
+            ESP_LOGI(TAG, "   Current PID: %s = %s", current_pid_name, current_pid_value);
             
             last_status_log = current_time;
         }
@@ -1174,11 +1208,25 @@ void obd2_response_cb(const char *pid, const char *value) {
         update_connection_status(STATUS_CONNECTED);
     }
 
-    // Update UI
-    lvgl_ui_update_pid(pid, value);
+    // Update UI via command queue (thread-safe)
+    if (pid && value) {
+        send_ui_pid_update(pid, value);
+    }
+
     clear_obd2_static_buffers();
     // Perform memory cleanup after each response to prevent accumulation
     if (memory_critical_mode || esp_get_free_heap_size() < MIN_HEAP_THRESHOLD) {
         cleanup_memory();
     }
+}
+
+// Legacy function for compatibility - now uses UI command queue
+void update_pid_value(const char *name, const char *value) {
+    if (!name || !value) {
+        ESP_LOGE(TAG, "❌ Invalid PID name or value");
+        return;
+    }
+
+    ESP_LOGI(TAG, "📊 Legacy PID update: %s = %s", name, value);
+    send_ui_pid_update(name, value);
 }
