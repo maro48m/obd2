@@ -167,26 +167,6 @@ void elm327_set_validated(bool is_validated);
  */
 bool elm327_is_validated(void);
 
-// =============================================================================
-// UTILITY FUNCTIONS
-// =============================================================================
-
-/**
- * @brief Get human-readable string for ELM327 state
- * 
- * @param state ELM327 state enum value
- * @return String representation of the state
- */
-const char* elm327_state_to_string(elm327_state_t state);
-
-/**
- * @brief Reset ELM327 state machine
- * 
- * Resets the internal state machine to disconnected state.
- * Call this when connection is lost or needs to be restarted.
- */
-void elm327_reset_state(void);
-
 #ifdef __cplusplus
 }
 #endif
