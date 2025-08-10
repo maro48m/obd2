@@ -55,6 +55,7 @@ void start_gatt_discovery(uint16_t conn_handle);
 void test_next_device(void);
 void select_best_elm327_device(void);
 void restart_scan_sequence(void);
+bool start_direct_connection(const device_config_t* config);
 
 // Smart device detection functions
 bool is_potential_elm327_device(const char* name, int8_t rssi);
@@ -116,6 +117,24 @@ void nimble_host_task(void *param);
 // Called by elm327.c
 void ble_set_elm327_validated(uint16_t conn_handle, bool is_validated);
 esp_err_t ble_stop_read_operations(uint16_t conn_handle, uint16_t char_handle);
+
+
+/**
+ * @brief Disconnect from current device
+ * 
+ * @return ESP_OK if disconnect initiated, ESP_ERR_INVALID_STATE if no connection
+ */
+esp_err_t ble_disconnect_current_device(void);
+
+/**
+ * @brief Disconnect from ALL connected devices
+ * 
+ * Terminates connections to all devices in the discovered_devices list
+ * and any other active connections. Performs comprehensive cleanup.
+ * 
+ * @return ESP_OK if all disconnects initiated successfully, error code otherwise
+ */
+esp_err_t ble_disconnect_all_devices(void);
 
 #ifdef __cplusplus
 }

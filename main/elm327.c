@@ -66,6 +66,8 @@ static void update_universal_buffer_active_status(void);
 static void cleanup_universal_buffers(void);
 static void init_universal_buffers(void);
 
+static const char* find_uuid_for_handle(uint16_t handle);
+static bool create_temporary_device_config(device_config_t* out_config);
 
 // Helper function to get state name for debugging
 static const char* get_state_name(elm327_state_t state) {
@@ -329,12 +331,22 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
                                    current_device.working_read_handle,
                                    current_device.last_command_format);
         
-        // Mark as validated and proceed to initialization
+
+        device_config_t temp_config;
+        if (create_temporary_device_config(&temp_config)) {
+            ESP_LOGI(TAG, "✅ Temporary config created - ready for reconnection");
+            ble_disconnect_all_devices();
+            start_direct_connection(&temp_config);
+        } else {
+            ESP_LOGE(TAG, "❌ Failed to create temporary config - continuing with current connection");
+        }
+        /*// Mark as validated and proceed to initialization
         device_validated = true;
         current_state = ELM327_STATE_READY;
         
         ESP_LOGI(TAG, "🎉 SMART DETECTION COMPLETE - SWITCHED TO OPERATIONAL MODE");
         ble_set_elm327_validated(current_device.conn_handle, true);
+        */
         
     } else {
         ESP_LOGI(TAG, "  ❌ Response not recognized as valid ELM327");
@@ -1416,3 +1428,83 @@ static void init_universal_buffers(void) {
     
     ESP_LOGI(TAG, "✅ Universal buffers initialized");
 }
+
+static bool create_temporary_device_config(device_config_t* out_config) {
+    if (!out_config) {
+        ESP_LOGE(TAG, "❌ NULL output config pointer");
+        return false;
+    }
+    
+    ESP_LOGI(TAG, "🔧 CREATING TEMPORARY DEVICE CONFIGURATION");
+    
+    // Initialize structure
+    memset(out_config, 0, sizeof(device_config_t));
+    
+    // Basic device info
+    out_config->valid = true;
+    strncpy(out_config->device_name, current_device.name, sizeof(out_config->device_name) - 1);
+    strncpy(out_config->device_address, current_device.addr_str, sizeof(out_config->device_address) - 1);
+    
+    // Find UUIDs for working handles
+    const char* write_uuid = find_uuid_for_handle(current_device.working_write_handle);
+    const char* response_uuid = NULL;
+    
+    if (current_device.working_notify_handle > 0) {
+        response_uuid = find_uuid_for_handle(current_device.working_notify_handle);
+        out_config->response_method = CONFIG_RESPONSE_METHOD_NOTIFY;
+    } else if (current_device.working_read_handle > 0) {
+        response_uuid = find_uuid_for_handle(current_device.working_read_handle);
+        out_config->response_method = CONFIG_RESPONSE_METHOD_READ;
+    }
+    
+    // Validate that we found the required UUIDs
+    if (!write_uuid || !response_uuid) {
+        ESP_LOGE(TAG, "❌ Failed to find UUIDs for working handles");
+        ESP_LOGE(TAG, "   Write UUID: %s", write_uuid ? write_uuid : "NOT FOUND");
+        ESP_LOGE(TAG, "   Response UUID: %s", response_uuid ? response_uuid : "NOT FOUND");
+        return false;
+    }
+    
+    // Set UUIDs
+    strncpy(out_config->write_char_uuid, write_uuid, sizeof(out_config->write_char_uuid) - 1);
+    strncpy(out_config->response_char_uuid, response_uuid, sizeof(out_config->response_char_uuid) - 1);
+    
+    // Use common ELM327 service UUID (could be detected from actual service discovery)
+    strncpy(out_config->service_uuid, "0000fff0-0000-1000-8000-00805f9b34fb", 
+            sizeof(out_config->service_uuid) - 1);
+    
+    // Set timestamp
+    out_config->last_updated = esp_timer_get_time() / 1000; // Convert to milliseconds
+    
+    // Log what we created
+    ESP_LOGI(TAG, "📋 TEMPORARY DEVICE CONFIGURATION CREATED:");
+    ESP_LOGI(TAG, "   Device: %s (%s)", out_config->device_name, out_config->device_address);
+    ESP_LOGI(TAG, "   Service: %s", out_config->service_uuid);
+    ESP_LOGI(TAG, "   Write UUID: %s", out_config->write_char_uuid);
+    ESP_LOGI(TAG, "   Response UUID: %s", out_config->response_char_uuid);
+    ESP_LOGI(TAG, "   Response Method: %s", 
+             out_config->response_method == CONFIG_RESPONSE_METHOD_NOTIFY ? "NOTIFY" : "READ");
+    
+    ESP_LOGI(TAG, "✅ Temporary configuration ready for reconnection");
+    return true;
+}
+
+static const char* find_uuid_for_handle(uint16_t handle) {
+    for (int i = 0; i < current_device.char_count; i++) {
+        if (current_device.characteristics[i].handle == handle) {
+            return current_device.characteristics[i].uuid_str;
+        }
+    }
+    return NULL;
+}
+/*
+device_config_t temp_config;
+if (create_temporary_device_config(&temp_config)) {
+    ESP_LOGI(TAG, "✅ Temporary config created - ready for reconnection");
+    
+    // TODO: Now disconnect and reconnect using temp_config
+    // disconnect_and_reconnect_with_config(&temp_config);
+} else {
+    ESP_LOGE(TAG, "❌ Failed to create temporary config - continuing with current connection");
+}
+    */

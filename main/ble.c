@@ -64,7 +64,6 @@ static struct ble_gap_disc_params scan_params = {
 void process_next_service_discovery(uint16_t conn_handle);
 static bool characteristic_has_write_property_improved(discovered_device_t *device, uint16_t handle);
 static void start_ble_scanning(void);
-static bool start_direct_connection(const device_config_t* config);
 static void handle_direct_connection_failure(void);
 static void on_direct_connection_complete(uint16_t conn_handle, const device_config_t* config);
 static void start_targeted_gatt_discovery(uint16_t conn_handle, const device_config_t* config);
@@ -156,7 +155,7 @@ bool ble_connect_to_saved_device(void) {
     return start_direct_connection(config);
 }
 
-static bool start_direct_connection(const device_config_t* config) {
+bool start_direct_connection(const device_config_t* config) {
     ESP_LOGI(TAG, "🔗 STARTING DIRECT CONNECTION TO SAVED DEVICE");
     ESP_LOGI(TAG, "   Attempt: %d", direct_connection_attempts + 1);
     ESP_LOGI(TAG, "   Target: %s (%s)", config->device_name, config->device_address);
@@ -2089,4 +2088,131 @@ esp_err_t ble_stop_read_operations(uint16_t conn_handle, uint16_t char_handle) {
     ble_gattc_read(conn_handle, char_handle, NULL, NULL);
     
     return ESP_OK;
+}
+
+
+esp_err_t ble_disconnect_current_device(void) {
+    ESP_LOGI(TAG, "🔌 DISCONNECTING CURRENT DEVICE");
+    
+    if (current_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+        ESP_LOGW(TAG, "⚠️ No active connection to disconnect");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    ESP_LOGI(TAG, "  Connection handle: %d", current_conn_handle);
+    int rc = ble_gap_terminate(current_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+    
+    if (rc == 0) {
+        ESP_LOGI(TAG, "✅ Disconnect initiated - cleanup will happen in disconnect event");
+        return ESP_OK;
+    } else {
+        ESP_LOGE(TAG, "❌ Failed to initiate disconnect: %d", rc);
+        return ESP_FAIL;
+    }
+}
+
+esp_err_t ble_disconnect_all_devices(void) {
+    ESP_LOGI(TAG, "🔌 DISCONNECTING ALL DEVICES");
+    ESP_LOGI(TAG, "  Discovered devices: %d", discovered_count);
+    ESP_LOGI(TAG, "  Current connection handle: %d", current_conn_handle);
+    
+    int disconnect_count = 0;
+    int failed_count = 0;
+    bool disconnected_current = false;
+    
+    // First, disconnect the current active connection if it exists
+    if (current_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+        ESP_LOGI(TAG, "🔌 Disconnecting current active connection (handle %d)", current_conn_handle);
+        int rc = ble_gap_terminate(current_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        if (rc == 0) {
+            disconnect_count++;
+            disconnected_current = true;
+            ESP_LOGI(TAG, "  ✅ Current connection disconnect initiated");
+        } else {
+            failed_count++;
+            ESP_LOGE(TAG, "  ❌ Failed to disconnect current connection: %d", rc);
+        }
+    }
+    
+    // Then, disconnect all devices in discovered_devices list
+    ESP_LOGI(TAG, "🔍 Checking discovered devices for active connections...");
+    for (int i = 0; i < discovered_count; i++) {
+        discovered_device_t *device = &discovered_devices[i];
+        
+        // Skip if this device has no connection or if we already disconnected it above
+        if (device->conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+            continue;
+        }
+        
+        // Skip if this is the same as current_conn_handle (already handled above)
+        if (disconnected_current && device->conn_handle == current_conn_handle) {
+            ESP_LOGI(TAG, "  📄 Device %d: Already disconnected as current connection", i);
+            continue;
+        }
+        
+        char addr_str[18];
+        addr_to_string(&device->addr, addr_str, sizeof(addr_str));
+        
+        ESP_LOGI(TAG, "🔌 Disconnecting device %d:", i);
+        ESP_LOGI(TAG, "  Name: '%s'", device->name);
+        ESP_LOGI(TAG, "  Address: %s", addr_str);
+        ESP_LOGI(TAG, "  Connection handle: %d", device->conn_handle);
+        
+        int rc = ble_gap_terminate(device->conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        if (rc == 0) {
+            disconnect_count++;
+            ESP_LOGI(TAG, "  ✅ Disconnect initiated successfully");
+        } else {
+            failed_count++;
+            ESP_LOGE(TAG, "  ❌ Failed to disconnect device: %d", rc);
+        }
+        
+        // Small delay between disconnections to avoid overwhelming the BLE stack
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    
+    // Force reset of BLE state variables (disconnect events will handle detailed cleanup)
+    ESP_LOGI(TAG, "🧹 PERFORMING IMMEDIATE STATE RESET");
+    current_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    current_state = BLE_STATE_IDLE;
+    using_saved_device = false;
+    
+    // Reset all device connection handles in discovered_devices
+    for (int i = 0; i < discovered_count; i++) {
+        discovered_devices[i].conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    }
+    
+    // Stop any active timers
+    if (service_discovery_timer && xTimerIsTimerActive(service_discovery_timer)) {
+        xTimerStop(service_discovery_timer, pdMS_TO_TICKS(100));
+        ESP_LOGI(TAG, "  ⏹️ Stopped service discovery timer");
+    }
+    
+    // Reset discovery state
+    service_queue_count = 0;
+    current_service_discovery = 0;
+    all_services_found = false;
+    current_test_device = 0;
+    
+    // Call ELM327 disconnect to clean up that layer
+    elm327_disconnect();
+    
+    // Log final results
+    ESP_LOGI(TAG, "📊 DISCONNECT ALL DEVICES SUMMARY:");
+    ESP_LOGI(TAG, "  Successful disconnects: %d", disconnect_count);
+    ESP_LOGI(TAG, "  Failed disconnects: %d", failed_count);
+    ESP_LOGI(TAG, "  Total attempts: %d", disconnect_count + failed_count);
+    
+    if (failed_count == 0) {
+        if (disconnect_count > 0) {
+            ESP_LOGI(TAG, "✅ All devices disconnected successfully");
+            ESP_LOGI(TAG, "   Disconnect events will complete the cleanup process");
+        } else {
+            ESP_LOGI(TAG, "ℹ️ No active connections found to disconnect");
+        }
+        return ESP_OK;
+    } else {
+        ESP_LOGW(TAG, "⚠️ Some disconnections failed, but state has been reset");
+        return ESP_FAIL;
+    }
 }
