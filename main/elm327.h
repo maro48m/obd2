@@ -166,6 +166,7 @@ void elm327_set_validated(bool is_validated);
  * @return true if device is validated as working ELM327, false otherwise
  */
 bool elm327_is_validated(void);
+esp_err_t elm327_set_active_device(const discovered_device_t* device);
 
 #ifdef __cplusplus
 }
