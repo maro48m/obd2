@@ -13,6 +13,8 @@ extern "C" {
 
 // Forward declaration for mbuf
 struct os_mbuf;
+extern service_queue_t service_queue[MAX_SERVICES];
+extern int service_queue_count;
 
 // =============================================================================
 // MAIN BLE FUNCTIONS
@@ -84,6 +86,7 @@ bool ble_is_using_saved_device(void);
 // =============================================================================
 
 bool ble_connect_to_saved_device(void);
+bool start_direct_connection(const device_config_t* config);
 
 // =============================================================================
 // EVENT HANDLERS

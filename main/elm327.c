@@ -23,9 +23,6 @@
 #define MAX_UNIVERSAL_BUFFERS 10
 #define UNIVERSAL_BUFFER_SIZE 1024
 
-extern service_queue_t service_queue[MAX_SERVICES];
-extern int service_queue_count;
-
 // Static state variables
 static elm327_state_t current_state = ELM327_STATE_DISCONNECTED;
 static QueueHandle_t command_queue = NULL;
@@ -322,7 +319,8 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
         
         // Subscribe ONLY to the final working characteristic
         ESP_LOGI(TAG, "🎯 SUBSCRIBING TO FINAL WORKING CHARACTERISTIC");
-        ble_subscribe_to_final_characteristic(active_device->conn_handle, 
+        
+        /*ble_subscribe_to_final_characteristic(active_device->conn_handle, 
                                             active_device->working_notify_handle,
                                             active_device->working_read_handle);
         
@@ -332,7 +330,7 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
                                    active_device->working_notify_handle,
                                    active_device->working_read_handle,
                                    active_device->last_command_format);
-        
+        */
         // Mark as validated and proceed to initialization
         device_validated = true;
         current_state = ELM327_STATE_READY;
@@ -340,6 +338,11 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
         ESP_LOGI(TAG, "🎉 SMART DETECTION COMPLETE - SWITCHED TO OPERATIONAL MODE");
         device_config_t new_config = create_device_config_from_discovery(active_device);
         //ble_set_elm327_validated(active_device->conn_handle, true);
+        
+        ble_gap_terminate(active_device->conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        cleanup_universal_buffers();
+        elm327_disconnect();
+        start_direct_connection(&new_config);
         
     } else {
         ESP_LOGI(TAG, "  ❌ Response not recognized as valid ELM327");
@@ -1161,6 +1164,9 @@ esp_err_t elm327_send_obd_command(const char *pid) {
 bool elm327_is_connected(void) {
     bool is_ready = (current_state == ELM327_STATE_READY);
     bool device_validated_flag = device_validated;
+    if (active_device == NULL) {
+        return false;
+    }
     bool has_working_handles = (active_device->working_write_handle > 0);
     // FIXED: Check connection handle properly
     bool has_connection = (active_device->conn_handle != BLE_HS_CONN_HANDLE_NONE);
@@ -1444,7 +1450,7 @@ static bool find_service_uuid_for_handle(uint16_t char_handle, char* service_uui
 }
 
 // Helper function to create device config from discovered active device
-static device_config_t create_device_config_from_discovery(const discovered_device_t* device) {
+device_config_t create_device_config_from_discovery(const discovered_device_t* device) {
     ESP_LOGI(TAG, "🏗️ CREATING DEVICE CONFIG FROM DISCOVERED DEVICE");
     
     device_config_t config = {0};  // Initialize to zero

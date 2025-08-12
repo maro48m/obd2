@@ -45,8 +45,8 @@ static device_config_t saved_device_config = {0};
 static int direct_connection_attempts = 0;
 
 // Sequential discovery state
-static service_queue_t service_queue[MAX_SERVICES];
-static int service_queue_count = 0;
+service_queue_t service_queue[MAX_SERVICES];
+int service_queue_count = 0;
 static int current_service_discovery = 0;
 static bool all_services_found = false;
 
@@ -64,7 +64,6 @@ static struct ble_gap_disc_params scan_params = {
 void process_next_service_discovery(uint16_t conn_handle);
 static bool characteristic_has_write_property_improved(discovered_device_t *device, uint16_t handle);
 static void start_ble_scanning(void);
-static bool start_direct_connection(const device_config_t* config);
 static void handle_direct_connection_failure(void);
 static void on_direct_connection_complete(uint16_t conn_handle, const device_config_t* config);
 static void start_targeted_gatt_discovery(uint16_t conn_handle, const device_config_t* config);
@@ -156,7 +155,7 @@ bool ble_connect_to_saved_device(void) {
     return start_direct_connection(config);
 }
 
-static bool start_direct_connection(const device_config_t* config) {
+bool start_direct_connection(const device_config_t* config) {
     ESP_LOGI(TAG, "🔗 STARTING DIRECT CONNECTION TO SAVED DEVICE");
     ESP_LOGI(TAG, "   Attempt: %d", direct_connection_attempts + 1);
     ESP_LOGI(TAG, "   Target: %s (%s)", config->device_name, config->device_address);
