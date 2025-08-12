@@ -65,7 +65,8 @@
     "functional": "c",
     "tuple": "c",
     "type_traits": "c",
-    "utility": "c"
+    "utility": "c",
+    "ble_svc_gap.h": "c"
   },
   "idf.gitPathWin": "C:\\Users\\Marek\\.espressif\\tools\\idf-git\\2.39.2\\cmd\\git.exe"
 }

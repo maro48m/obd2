@@ -90,7 +90,7 @@ static void create_service_discovery_timer(void) {
 }
 
 // Helper function to convert address to string for debugging
-static void addr_to_string(const ble_addr_t *addr, char *addr_str, size_t len) {
+void addr_to_string(const ble_addr_t *addr, char *addr_str, size_t len) {
     snprintf(addr_str, len, "%02x:%02x:%02x:%02x:%02x:%02x",
              addr->val[5], addr->val[4], addr->val[3],
              addr->val[2], addr->val[1], addr->val[0]);
@@ -446,22 +446,10 @@ void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle,
         ESP_LOGI(TAG, "  ✍️ Primary write: handle %d", device->primary_write_handle);
     }
     
-    if (device->fallback_write_handle > 0 && 
-        device->fallback_write_handle != device->primary_write_handle) {
-        write_handles[(*write_count)++] = device->fallback_write_handle;
-        ESP_LOGI(TAG, "  ✍️ Fallback write: handle %d", device->fallback_write_handle);
-    }
-    
     // Extract ALL notify handles
     if (device->primary_notify_handle > 0) {
         notify_handles[(*notify_count)++] = device->primary_notify_handle;
         ESP_LOGI(TAG, "  📢 Primary notify: handle %d", device->primary_notify_handle);
-    }
-    
-    if (device->fallback_notify_handle > 0 && 
-        device->fallback_notify_handle != device->primary_notify_handle) {
-        notify_handles[(*notify_count)++] = device->fallback_notify_handle;
-        ESP_LOGI(TAG, "  📢 Fallback notify: handle %d", device->fallback_notify_handle);
     }
     
     // NEW: Check if any notify handles also have write capability
@@ -486,34 +474,11 @@ void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle,
         }
     }
     
-    // Check fallback notify handle for write capability  
-    if (device->fallback_notify_handle > 0) {
-        if (characteristic_has_write_property_improved(device, device->fallback_notify_handle)) {
-            bool already_added = false;
-            for (int i = 0; i < *write_count; i++) {
-                if (write_handles[i] == device->fallback_notify_handle) {
-                    already_added = true;
-                    break;
-                }
-            }
-            if (!already_added && *write_count < MAX_DISCOVERED_CHARACTERISTICS) {
-                write_handles[(*write_count)++] = device->fallback_notify_handle;
-                ESP_LOGI(TAG, "  ✍️ Added fallback notify handle %d as WRITABLE (write+notify)", 
-                         device->fallback_notify_handle);
-            }
-        }
-    }
     
     // Extract ALL read handles
     if (device->primary_read_handle > 0) {
         read_handles[(*read_count)++] = device->primary_read_handle;
         ESP_LOGI(TAG, "  📖 Primary read: handle %d", device->primary_read_handle);
-    }
-    
-    if (device->fallback_read_handle > 0 && 
-        device->fallback_read_handle != device->primary_read_handle) {
-        read_handles[(*read_count)++] = device->fallback_read_handle;
-        ESP_LOGI(TAG, "  📖 Fallback read: handle %d", device->fallback_read_handle);
     }
     
     ESP_LOGI(TAG, "📊 COMPREHENSIVE EXTRACTION SUMMARY:");
@@ -665,9 +630,6 @@ static void on_direct_connection_complete(uint16_t conn_handle, const device_con
         device->primary_write_handle = 0;
         device->primary_notify_handle = 0;
         device->primary_read_handle = 0;
-        device->fallback_write_handle = 0;
-        device->fallback_notify_handle = 0;
-        device->fallback_read_handle = 0;
         device->all_char_count = 0;
         
         // Increment discovered count
@@ -729,7 +691,7 @@ static bool characteristic_has_write_property_improved(discovered_device_t *devi
     }
     
     // For unknown handles, assume they might be writable if they're not obviously read-only
-    if (handle != device->primary_read_handle && handle != device->fallback_read_handle) {
+    if (handle != device->primary_read_handle) {
         ESP_LOGI(TAG, "    Handle %d: Unknown - assuming potentially writable", handle);
         return true;
     }
@@ -823,19 +785,13 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                 if (device->primary_write_handle == 0) {
                     device->primary_write_handle = chr->val_handle;
                     ESP_LOGI(TAG, "  [ELM327] SET PRIMARY WRITE: handle=%d", chr->val_handle);
-                } else if (device->fallback_write_handle == 0) {
-                    device->fallback_write_handle = chr->val_handle;
-                    ESP_LOGI(TAG, "  [ELM327] SET FALLBACK WRITE: handle=%d", chr->val_handle);
-                }
+                } 
             }
             
             if (chr->properties & BLE_GATT_CHR_PROP_NOTIFY) {
                 if (device->primary_notify_handle == 0) {
                     device->primary_notify_handle = chr->val_handle;
                     ESP_LOGI(TAG, "  [ELM327] SET PRIMARY NOTIFY: handle=%d", chr->val_handle);
-                } else if (device->fallback_notify_handle == 0) {
-                    device->fallback_notify_handle = chr->val_handle;
-                    ESP_LOGI(TAG, "  [ELM327] SET FALLBACK NOTIFY: handle=%d", chr->val_handle);
                 }
             }
             
@@ -843,35 +799,7 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                 if (device->primary_read_handle == 0) {
                     device->primary_read_handle = chr->val_handle;
                     ESP_LOGI(TAG, "  [ELM327] SET PRIMARY READ: handle=%d", chr->val_handle);
-                } else if (device->fallback_read_handle == 0) {
-                    device->fallback_read_handle = chr->val_handle;
-                    ESP_LOGI(TAG, "  [ELM327] SET FALLBACK READ: handle=%d", chr->val_handle);
                 }
-            }
-        } else {
-            ESP_LOGI(TAG, "  [PRIORITY] LOW PRIORITY - FROM GENERIC SERVICE");
-            
-            // Non-ELM327 characteristics get FALLBACK assignment only if no primary exists
-            if ((chr->properties & BLE_GATT_CHR_PROP_WRITE_NO_RSP) && 
-                device->fallback_write_handle == 0) {
-                device->fallback_write_handle = chr->val_handle;
-                ESP_LOGI(TAG, "  [WARN] SET FALLBACK WRITE (NO_RSP): handle=%d", chr->val_handle);
-            } else if ((chr->properties & BLE_GATT_CHR_PROP_WRITE) && 
-                       device->fallback_write_handle == 0) {
-                device->fallback_write_handle = chr->val_handle;
-                ESP_LOGI(TAG, "  [WARN] SET FALLBACK WRITE: handle=%d", chr->val_handle);
-            }
-            
-            if ((chr->properties & BLE_GATT_CHR_PROP_NOTIFY) && 
-                device->fallback_notify_handle == 0) {
-                device->fallback_notify_handle = chr->val_handle;
-                ESP_LOGI(TAG, "  [WARN] SET FALLBACK NOTIFY: handle=%d", chr->val_handle);
-            }
-            
-            if ((chr->properties & BLE_GATT_CHR_PROP_READ) && 
-                device->fallback_read_handle == 0) {
-                device->fallback_read_handle = chr->val_handle;
-                ESP_LOGI(TAG, "  [WARN] SET FALLBACK READ: handle=%d", chr->val_handle);
             }
         }
         
@@ -944,23 +872,17 @@ void process_next_service_discovery(uint16_t conn_handle) {
                 ESP_LOGI(TAG, "  Device address: %s", addr_str);
                 
                 // SMART HANDLE SELECTION: Primary first, fallback second
-                uint16_t final_write = (device->primary_write_handle != 0) ? 
-                                      device->primary_write_handle : device->fallback_write_handle;
-                uint16_t final_notify = (device->primary_notify_handle != 0) ? 
-                                       device->primary_notify_handle : device->fallback_notify_handle;
-                uint16_t final_read = (device->primary_read_handle != 0) ? 
-                                     device->primary_read_handle : device->fallback_read_handle;
-                
+                uint16_t final_write = device->primary_write_handle;
+                uint16_t final_notify = device->primary_notify_handle;
+                uint16_t final_read = device->primary_read_handle;
+
                 ESP_LOGI(TAG, "  [SELECTION] FINAL HANDLE ASSIGNMENT:");
                 ESP_LOGI(TAG, "  [WRITE] Write: %d %s", final_write,
-                         (final_write == device->primary_write_handle) ? "(PRIMARY)" : 
-                         (final_write == device->fallback_write_handle) ? "(FALLBACK)" : "(NONE)");
+                         (final_write == device->primary_write_handle) ? "(PRIMARY)" : "(NONE)");
                 ESP_LOGI(TAG, "  [NOTIFY] Notify: %d %s", final_notify,
-                         (final_notify == device->primary_notify_handle) ? "(PRIMARY)" : 
-                         (final_notify == device->fallback_notify_handle) ? "(FALLBACK)" : "(NONE)");
-                ESP_LOGI(TAG, "  [read] Read: %d %s", final_read,
-                         (final_read == device->primary_read_handle) ? "(PRIMARY)" : 
-                         (final_read == device->fallback_read_handle) ? "(FALLBACK)" : "(NONE)");
+                         (final_notify == device->primary_notify_handle) ? "(PRIMARY)" : "(NONE)");
+                ESP_LOGI(TAG, "  [READ] Read: %d %s", final_read,
+                         (final_read == device->primary_read_handle) ? "(PRIMARY)" : "(NONE)");
                 
                 // Update device with final selections (maintain legacy interface)
                 device->write_char_handle = final_write;
@@ -1985,12 +1907,6 @@ void ble_cleanup_all_characteristic_subscriptions(uint16_t conn_handle) {
         cleanup_count++;
     }
     
-    if (device->fallback_notify_handle > 0 && device->fallback_notify_handle != device->primary_notify_handle) {
-        ESP_LOGI(TAG, "  Disabling fallback notify handle: %d", device->fallback_notify_handle);
-        ble_disable_notifications(conn_handle, device->fallback_notify_handle);
-        cleanup_count++;
-    }
-    
     // NEW: Stop read operations on all read characteristics
     ESP_LOGI(TAG, "📖 Stopping read operations on all tested characteristics:");
     
@@ -1999,12 +1915,7 @@ void ble_cleanup_all_characteristic_subscriptions(uint16_t conn_handle) {
         ble_stop_read_operations(conn_handle, device->primary_read_handle);
         cleanup_count++;
     }
-    
-    if (device->fallback_read_handle > 0 && device->fallback_read_handle != device->primary_read_handle) {
-        ESP_LOGI(TAG, "  Stopping fallback read handle: %d", device->fallback_read_handle);
-        ble_stop_read_operations(conn_handle, device->fallback_read_handle);
-        cleanup_count++;
-    }
+
     
     // Clean up discovered characteristics array
     if (device->all_char_count > 0) {
