@@ -290,8 +290,7 @@ static int targeted_gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt
         // Store characteristics that match our saved config
         if (is_write_char) {
             ESP_LOGI(TAG, "  🎯 FOUND TARGET WRITE CHARACTERISTIC!");
-            device->primary_write_handle = chr->val_handle;
-            device->write_char_handle = chr->val_handle; // Legacy compatibility
+            device->working_write_handle = chr->val_handle;
             ESP_LOGI(TAG, "    Set primary write handle: %d", chr->val_handle);
         }
         
@@ -299,12 +298,10 @@ static int targeted_gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt
             ESP_LOGI(TAG, "  🎯 FOUND TARGET RESPONSE CHARACTERISTIC!");
             
             if (config->response_method == CONFIG_RESPONSE_METHOD_NOTIFY) {
-                device->primary_notify_handle = chr->val_handle;
-                device->notify_char_handle = chr->val_handle; // Legacy compatibility
+                device->working_notify_handle = chr->val_handle;
                 ESP_LOGI(TAG, "    Set primary notify handle: %d", chr->val_handle);
             } else {
-                device->primary_read_handle = chr->val_handle;
-                device->read_char_handle = chr->val_handle; // Legacy compatibility
+                device->working_read_handle = chr->val_handle;
                 ESP_LOGI(TAG, "    Set primary read handle: %d", chr->val_handle);
             }
         }
@@ -323,15 +320,15 @@ static int targeted_gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt
         ESP_LOGI(TAG, "[TARGETED] CHARACTERISTIC DISCOVERY COMPLETE");
         
         // Check if we found our required characteristics
-        bool has_write = (device->primary_write_handle > 0);
-        bool has_response = (device->primary_notify_handle > 0 || device->primary_read_handle > 0);
-        
+        bool has_write = (device->working_write_handle > 0);
+        bool has_response = (device->working_notify_handle > 0 || device->working_read_handle > 0);
+
         ESP_LOGI(TAG, "🎯 TARGETED DISCOVERY RESULTS:");
         ESP_LOGI(TAG, "  Write characteristic: %s (handle %d)", 
-                 has_write ? "FOUND" : "NOT FOUND", device->primary_write_handle);
+                 has_write ? "FOUND" : "NOT FOUND", device->working_write_handle);
         ESP_LOGI(TAG, "  Response characteristic: %s (handle %d/%d)", 
                  has_response ? "FOUND" : "NOT FOUND", 
-                 device->primary_notify_handle, device->primary_read_handle);
+                 device->working_notify_handle, device->working_read_handle);
         
         if (has_write && has_response) {
             ESP_LOGI(TAG, "✅ ALL REQUIRED CHARACTERISTICS FOUND!");
@@ -340,14 +337,6 @@ static int targeted_gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt
             // Skip smart detection entirely and go straight to ELM327 testing
             device->has_elm327_service = true;
             device->is_elm327 = false; // Will be validated by ELM327 test
-            
-            // Populate final handles for ELM327 use
-            device->write_char_handle = device->primary_write_handle;
-            if (device->primary_notify_handle > 0) {
-                device->notify_char_handle = device->primary_notify_handle;
-            } else {
-                device->read_char_handle = device->primary_read_handle;
-            }
             
             ESP_LOGI(TAG, "🧪 Starting ELM327 device test with saved config");
             current_state = BLE_STATE_TESTING_ELM327;
@@ -441,44 +430,44 @@ void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle,
     ESP_LOGI(TAG, "📋 EXTRACTING ALL AVAILABLE CHARACTERISTICS:");
     
     // Extract ALL write handles (both primary and fallback)
-    if (device->primary_write_handle > 0) {
-        write_handles[(*write_count)++] = device->primary_write_handle;
-        ESP_LOGI(TAG, "  ✍️ Primary write: handle %d", device->primary_write_handle);
+    if (device->working_write_handle > 0) {
+        write_handles[(*write_count)++] = device->working_write_handle;
+        ESP_LOGI(TAG, "  ✍️ Primary write: handle %d", device->working_write_handle);
     }
     
     // Extract ALL notify handles
-    if (device->primary_notify_handle > 0) {
-        notify_handles[(*notify_count)++] = device->primary_notify_handle;
-        ESP_LOGI(TAG, "  📢 Primary notify: handle %d", device->primary_notify_handle);
+    if (device->working_notify_handle > 0) {
+        notify_handles[(*notify_count)++] = device->working_notify_handle;
+        ESP_LOGI(TAG, "  📢 Primary notify: handle %d", device->working_notify_handle);
     }
     
     // NEW: Check if any notify handles also have write capability
     ESP_LOGI(TAG, "🔍 CHECKING FOR WRITE+NOTIFY CHARACTERISTICS:");
     
     // Check primary notify handle for write capability
-    if (device->primary_notify_handle > 0) {
-        if (characteristic_has_write_property_improved(device, device->primary_notify_handle)) {
+    if (device->working_notify_handle > 0) {
+        if (characteristic_has_write_property_improved(device, device->working_notify_handle)) {
             // Add as write handle if not already added
             bool already_added = false;
             for (int i = 0; i < *write_count; i++) {
-                if (write_handles[i] == device->primary_notify_handle) {
+                if (write_handles[i] == device->working_notify_handle) {
                     already_added = true;
                     break;
                 }
             }
             if (!already_added && *write_count < MAX_DISCOVERED_CHARACTERISTICS) {
-                write_handles[(*write_count)++] = device->primary_notify_handle;
+                write_handles[(*write_count)++] = device->working_notify_handle;
                 ESP_LOGI(TAG, "  ✍️ Added notify handle %d as WRITABLE (write+notify)", 
-                         device->primary_notify_handle);
+                         device->working_notify_handle);
             }
         }
     }
     
     
     // Extract ALL read handles
-    if (device->primary_read_handle > 0) {
-        read_handles[(*read_count)++] = device->primary_read_handle;
-        ESP_LOGI(TAG, "  📖 Primary read: handle %d", device->primary_read_handle);
+    if (device->working_read_handle > 0) {
+        read_handles[(*read_count)++] = device->working_read_handle;
+        ESP_LOGI(TAG, "  📖 Primary read: handle %d", device->working_read_handle);
     }
     
     ESP_LOGI(TAG, "📊 COMPREHENSIVE EXTRACTION SUMMARY:");
@@ -627,9 +616,9 @@ static void on_direct_connection_complete(uint16_t conn_handle, const device_con
         device->has_elm327_service = true; // We know this from saved config
         
         // Initialize all characteristic handles to 0
-        device->primary_write_handle = 0;
-        device->primary_notify_handle = 0;
-        device->primary_read_handle = 0;
+        device->working_write_handle = 0;
+        device->working_notify_handle = 0;
+        device->working_read_handle = 0;
         device->all_char_count = 0;
         
         // Increment discovered count
@@ -691,7 +680,7 @@ static bool characteristic_has_write_property_improved(discovered_device_t *devi
     }
     
     // For unknown handles, assume they might be writable if they're not obviously read-only
-    if (handle != device->primary_read_handle) {
+    if (handle != device->working_read_handle) {
         ESP_LOGI(TAG, "    Handle %d: Unknown - assuming potentially writable", handle);
         return true;
     }
@@ -781,38 +770,26 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
             // ELM327 characteristics get PRIMARY assignment
             if ((chr->properties & BLE_GATT_CHR_PROP_WRITE_NO_RSP) || 
                 (chr->properties & BLE_GATT_CHR_PROP_WRITE)) {
-                
-                if (device->primary_write_handle == 0) {
-                    device->primary_write_handle = chr->val_handle;
-                    ESP_LOGI(TAG, "  [ELM327] SET PRIMARY WRITE: handle=%d", chr->val_handle);
-                } 
+
+                if (device->working_write_handle == 0) {
+                    device->working_write_handle = chr->val_handle;
+                    ESP_LOGI(TAG, "  [ELM327] SET WORKING WRITE: handle=%d", chr->val_handle);
+                }
             }
             
             if (chr->properties & BLE_GATT_CHR_PROP_NOTIFY) {
-                if (device->primary_notify_handle == 0) {
-                    device->primary_notify_handle = chr->val_handle;
-                    ESP_LOGI(TAG, "  [ELM327] SET PRIMARY NOTIFY: handle=%d", chr->val_handle);
+                if (device->working_notify_handle == 0) {
+                    device->working_notify_handle = chr->val_handle;
+                    ESP_LOGI(TAG, "  [ELM327] SET WORKING NOTIFY: handle=%d", chr->val_handle);
                 }
             }
             
             if (chr->properties & BLE_GATT_CHR_PROP_READ) {
-                if (device->primary_read_handle == 0) {
-                    device->primary_read_handle = chr->val_handle;
-                    ESP_LOGI(TAG, "  [ELM327] SET PRIMARY READ: handle=%d", chr->val_handle);
+                if (device->working_read_handle == 0) {
+                    device->working_read_handle = chr->val_handle;
+                    ESP_LOGI(TAG, "  [ELM327] SET WORKING READ: handle=%d", chr->val_handle);
                 }
             }
-        }
-        
-        // Special logging for ELM327 characteristics
-        if (strstr(uuid_str, "fff1") != NULL || strstr(uuid_str, "FFF1") != NULL) {
-            ESP_LOGI(TAG, "  [ELM327] 🎯 DETECTED ELM327 MAIN CHARACTERISTIC (FFF1)");
-            ESP_LOGI(TAG, "  [ELM327] This should be the primary write+notify characteristic");
-        } else if (strstr(uuid_str, "fff2") != NULL || strstr(uuid_str, "FFF2") != NULL) {
-            ESP_LOGI(TAG, "  [ELM327] 🎯 DETECTED ELM327 WRITE CHARACTERISTIC (FFF2)");
-        } else if (strstr(uuid_str, "fff3") != NULL || strstr(uuid_str, "FFF3") != NULL) {
-            ESP_LOGI(TAG, "  [ELM327] 🎯 DETECTED ELM327 READ CHARACTERISTIC (FFF3)");
-        } else if (is_elm327_service) {
-            ESP_LOGI(TAG, "  [ELM327] ⚠️ UNKNOWN ELM327 SERVICE CHARACTERISTIC: %s", uuid_str);
         }
         
     } else if (error->status == BLE_HS_EDONE) {
@@ -872,23 +849,18 @@ void process_next_service_discovery(uint16_t conn_handle) {
                 ESP_LOGI(TAG, "  Device address: %s", addr_str);
                 
                 // SMART HANDLE SELECTION: Primary first, fallback second
-                uint16_t final_write = device->primary_write_handle;
-                uint16_t final_notify = device->primary_notify_handle;
-                uint16_t final_read = device->primary_read_handle;
+                uint16_t final_write = device->working_write_handle;
+                uint16_t final_notify = device->working_notify_handle;
+                uint16_t final_read = device->working_read_handle;
 
                 ESP_LOGI(TAG, "  [SELECTION] FINAL HANDLE ASSIGNMENT:");
                 ESP_LOGI(TAG, "  [WRITE] Write: %d %s", final_write,
-                         (final_write == device->primary_write_handle) ? "(PRIMARY)" : "(NONE)");
+                         (final_write == device->working_write_handle) ? "(WORKING)" : "(NONE)");
                 ESP_LOGI(TAG, "  [NOTIFY] Notify: %d %s", final_notify,
-                         (final_notify == device->primary_notify_handle) ? "(PRIMARY)" : "(NONE)");
+                         (final_notify == device->working_notify_handle) ? "(WORKING)" : "(NONE)");
                 ESP_LOGI(TAG, "  [READ] Read: %d %s", final_read,
-                         (final_read == device->primary_read_handle) ? "(PRIMARY)" : "(NONE)");
-                
-                // Update device with final selections (maintain legacy interface)
-                device->write_char_handle = final_write;
-                device->notify_char_handle = final_notify;
-                device->read_char_handle = final_read;
-                
+                         (final_read == device->working_read_handle) ? "(WORKING)" : "(NONE)");
+
                 if (final_write > 0) {
                     ESP_LOGI(TAG, "[OK] Device has write capability - starting ELM327 test");
                     ESP_LOGI(TAG, "[TEST] STARTING ELM327 DEVICE TEST");
@@ -1235,9 +1207,9 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
                         device->is_elm327 = false;
                         
                         // Initialize handles
-                        device->primary_write_handle = 0;
-                        device->primary_notify_handle = 0;
-                        device->primary_read_handle = 0;
+                        device->working_write_handle = 0;
+                        device->working_notify_handle = 0;
+                        device->working_read_handle = 0;
 
                         device->all_char_count = 0;
                         
@@ -1899,20 +1871,20 @@ void ble_cleanup_all_characteristic_subscriptions(uint16_t conn_handle) {
     
     // Disable notifications on ALL characteristics that were tested
     ESP_LOGI(TAG, "📢 Disabling notifications on all tested characteristics:");
-    
-    // Clean up primary characteristics
-    if (device->primary_notify_handle > 0) {
-        ESP_LOGI(TAG, "  Disabling primary notify handle: %d", device->primary_notify_handle);
-        ble_disable_notifications(conn_handle, device->primary_notify_handle);
+
+    // Clean up working characteristics
+    if (device->working_notify_handle > 0) {
+        ESP_LOGI(TAG, "  Disabling working notify handle: %d", device->working_notify_handle);
+        ble_disable_notifications(conn_handle, device->working_notify_handle);
         cleanup_count++;
     }
     
     // NEW: Stop read operations on all read characteristics
     ESP_LOGI(TAG, "📖 Stopping read operations on all tested characteristics:");
-    
-    if (device->primary_read_handle > 0) {
-        ESP_LOGI(TAG, "  Stopping primary read handle: %d", device->primary_read_handle);
-        ble_stop_read_operations(conn_handle, device->primary_read_handle);
+
+    if (device->working_read_handle > 0) {
+        ESP_LOGI(TAG, "  Stopping working read handle: %d", device->working_read_handle);
+        ble_stop_read_operations(conn_handle, device->working_read_handle);
         cleanup_count++;
     }
 

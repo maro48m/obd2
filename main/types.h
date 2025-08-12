@@ -100,19 +100,10 @@ typedef struct {
     int8_t rssi;
     bool is_elm327;
     
-    // Primary characteristics (highest priority)
-    uint16_t primary_write_handle;
-    uint16_t primary_notify_handle;
-    uint16_t primary_read_handle;
-    
-    // All discovered characteristics with properties
+        // All discovered characteristics with properties
     char_info_t all_characteristics[MAX_DISCOVERED_CHARACTERISTICS];
     int all_char_count;
     
-    // Legacy compatibility
-    uint16_t write_char_handle;
-    uint16_t notify_char_handle;
-    uint16_t read_char_handle;
     bool has_elm327_service;
     uint8_t service_count;
     

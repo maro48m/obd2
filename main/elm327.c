@@ -23,6 +23,9 @@
 #define MAX_UNIVERSAL_BUFFERS 10
 #define UNIVERSAL_BUFFER_SIZE 1024
 
+extern service_queue_t service_queue[MAX_SERVICES];
+extern int service_queue_count;
+
 // Static state variables
 static elm327_state_t current_state = ELM327_STATE_DISCONNECTED;
 static QueueHandle_t command_queue = NULL;
@@ -335,7 +338,8 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
         current_state = ELM327_STATE_READY;
         
         ESP_LOGI(TAG, "🎉 SMART DETECTION COMPLETE - SWITCHED TO OPERATIONAL MODE");
-        ble_set_elm327_validated(active_device->conn_handle, true);
+        device_config_t new_config = create_device_config_from_discovery(active_device);
+        //ble_set_elm327_validated(active_device->conn_handle, true);
         
     } else {
         ESP_LOGI(TAG, "  ❌ Response not recognized as valid ELM327");
@@ -1426,6 +1430,20 @@ esp_err_t elm327_set_active_device(const discovered_device_t* device) {
     return ESP_OK;
 }
 
+static bool find_service_uuid_for_handle(uint16_t char_handle, char* service_uuid_out, size_t max_len) {
+    // Search through service queue to find which service contains this handle
+    for (int i = 0; i < service_queue_count; i++) {
+        if (char_handle >= service_queue[i].start_handle && 
+            char_handle <= service_queue[i].end_handle) {
+            strncpy(service_uuid_out, service_queue[i].uuid_str, max_len - 1);
+            service_uuid_out[max_len - 1] = '\0';
+            return true;
+        }
+    }
+    return false;
+}
+
+// Helper function to create device config from discovered active device
 static device_config_t create_device_config_from_discovery(const discovered_device_t* device) {
     ESP_LOGI(TAG, "🏗️ CREATING DEVICE CONFIG FROM DISCOVERED DEVICE");
     
@@ -1438,7 +1456,7 @@ static device_config_t create_device_config_from_discovery(const discovered_devi
     
     // Copy device basic info
     strncpy(config.device_name, device->name, sizeof(config.device_name) - 1);
-    config.device_name[sizeof(config.device_name) - 1] = '\0';  // Ensure null termination
+    config.device_name[sizeof(config.device_name) - 1] = '\0';
     
     // Convert address to string
     char addr_str[18];
@@ -1448,27 +1466,31 @@ static device_config_t create_device_config_from_discovery(const discovered_devi
     
     ESP_LOGI(TAG, "  📱 Device: %s (%s)", config.device_name, config.device_address);
     
-    // Find and store the service UUID and write characteristic UUID
+    // Find service UUID using the working write handle
+    bool service_found = find_service_uuid_for_handle(device->working_write_handle, 
+                                                     config.service_uuid, 
+                                                     sizeof(config.service_uuid));
+    if (service_found) {
+        ESP_LOGI(TAG, "  🔧 Service: %s", config.service_uuid);
+    } else {
+        ESP_LOGW(TAG, "  ⚠️ Service UUID not found for write handle %d", device->working_write_handle);
+    }
+    
+    // Find write characteristic UUID
     bool write_char_found = false;
     for (int i = 0; i < device->all_char_count; i++) {
         if (device->all_characteristics[i].handle == device->working_write_handle) {
-            strncpy(config.service_uuid, device->all_characteristics[i].service_uuid, 
-                    sizeof(config.service_uuid) - 1);
-            config.service_uuid[sizeof(config.service_uuid) - 1] = '\0';
-            
             strncpy(config.write_char_uuid, device->all_characteristics[i].uuid_str, 
                     sizeof(config.write_char_uuid) - 1);
             config.write_char_uuid[sizeof(config.write_char_uuid) - 1] = '\0';
-            
             write_char_found = true;
-            ESP_LOGI(TAG, "  🔧 Service: %s", config.service_uuid);
             ESP_LOGI(TAG, "  ✍️ Write Char: %s", config.write_char_uuid);
             break;
         }
     }
     
     if (!write_char_found) {
-        ESP_LOGW(TAG, "  ⚠️ Write characteristic UUID not found in discovery data");
+        ESP_LOGW(TAG, "  ⚠️ Write characteristic UUID not found for handle %d", device->working_write_handle);
     }
     
     // Find response characteristic UUID
@@ -1481,7 +1503,6 @@ static device_config_t create_device_config_from_discovery(const discovered_devi
             strncpy(config.response_char_uuid, device->all_characteristics[i].uuid_str, 
                     sizeof(config.response_char_uuid) - 1);
             config.response_char_uuid[sizeof(config.response_char_uuid) - 1] = '\0';
-            
             response_char_found = true;
             ESP_LOGI(TAG, "  📨 Response Char: %s", config.response_char_uuid);
             break;
@@ -1489,7 +1510,7 @@ static device_config_t create_device_config_from_discovery(const discovered_devi
     }
     
     if (!response_char_found) {
-        ESP_LOGW(TAG, "  ⚠️ Response characteristic UUID not found in discovery data");
+        ESP_LOGW(TAG, "  ⚠️ Response characteristic UUID not found for handle %d", response_handle);
     }
     
     // Set response method based on what was found working
@@ -1504,6 +1525,17 @@ static device_config_t create_device_config_from_discovery(const discovered_devi
         ESP_LOGW(TAG, "  ⚠️ No working response handle found, defaulting to NOTIFY");
     }
     
-    ESP_LOGI(TAG, "✅ Device config created successfully");
+    // Mark as valid if we have minimum required data
+    config.valid = (strlen(config.device_name) > 0 && 
+                   strlen(config.device_address) > 0 && 
+                   write_char_found && 
+                   response_char_found);
+    
+    if (config.valid) {
+        ESP_LOGI(TAG, "✅ Device config created successfully");
+    } else {
+        ESP_LOGW(TAG, "⚠️ Device config created but marked as invalid due to missing data");
+    }
+    
     return config;
 }
