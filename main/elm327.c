@@ -214,6 +214,13 @@ void elm327_handle_notification(uint16_t conn_handle, uint16_t attr_handle, stru
         ESP_LOGW(TAG, "⚠️ Notification for different connection handle");
         return;
     }
+
+    if (attr_handle != active_device->working_notify_handle) {
+        ESP_LOGD(TAG, "🔇 FILTERED OUT: Handle %d (expected: %d)", 
+                    attr_handle, active_device->working_notify_handle);
+        ESP_LOGD(TAG, "   This prevents doubled responses from unused subscriptions");
+        return; // Silently ignore responses from other handles
+    }
     
     // Extract data from mbuf
     uint16_t data_len = OS_MBUF_PKTLEN(om);
@@ -241,6 +248,12 @@ int elm327_read_callback(uint16_t conn_handle, const struct ble_gatt_error *erro
         uint16_t data_len = OS_MBUF_PKTLEN(attr->om);
         ESP_LOGI(TAG, "  Read data length: %d bytes", data_len);
         ESP_LOGI(TAG, "  Attribute handle: %d", attr->handle);
+        if (attr->handle != active_device->working_read_handle) {
+            ESP_LOGD(TAG, "🔇 FILTERED OUT: Handle %d (expected: %d)", 
+                     attr->handle, active_device->working_read_handle);
+            ESP_LOGD(TAG, "   This prevents doubled responses from unused subscriptions");
+            return 0; // Silently ignore responses from other handles
+        }
         
         if (data_len > 0) {
             uint8_t data[MAX_RESPONSE_SIZE];
@@ -313,14 +326,14 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
         
         // Clean up unused subscriptions
         ESP_LOGI(TAG, "🧹 PERFORMING SUBSCRIPTION CLEANUP");
-        ble_cleanup_all_characteristic_subscriptions(active_device->conn_handle);
+        //ble_cleanup_all_characteristic_subscriptions(active_device->conn_handle);
         
         vTaskDelay(pdMS_TO_TICKS(100));
         
         // Subscribe ONLY to the final working characteristic
         ESP_LOGI(TAG, "🎯 SUBSCRIBING TO FINAL WORKING CHARACTERISTIC");
         
-        /*ble_subscribe_to_final_characteristic(active_device->conn_handle, 
+        ble_subscribe_to_final_characteristic(active_device->conn_handle, 
                                             active_device->working_notify_handle,
                                             active_device->working_read_handle);
         
@@ -329,8 +342,8 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
                                    active_device->working_write_handle,
                                    active_device->working_notify_handle,
                                    active_device->working_read_handle,
-                                   active_device->last_command_format);
-        */
+                                   active_device->last_command_format);                                   
+
         // Mark as validated and proceed to initialization
         device_validated = true;
         current_state = ELM327_STATE_READY;
@@ -339,10 +352,13 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
         device_config_t new_config = create_device_config_from_discovery(active_device);
         //ble_set_elm327_validated(active_device->conn_handle, true);
         
+        /*
         ble_gap_terminate(active_device->conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         cleanup_universal_buffers();
         elm327_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(2000));
         start_direct_connection(&new_config);
+        */
         
     } else {
         ESP_LOGI(TAG, "  ❌ Response not recognized as valid ELM327");
@@ -940,6 +956,7 @@ void elm327_disconnect(void) {
     
     // Reset device info structure
     memset(&active_device, 0, sizeof(active_device));
+    active_device = NULL;
 
     ESP_LOGI(TAG, "✅ ELM327 state completely reset");
 }
