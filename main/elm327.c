@@ -1018,6 +1018,11 @@ void elm327_test_device(uint16_t conn_handle, void *device_info) {
         ble_set_elm327_validated(conn_handle, false);
         return;
     }
+    discovered_device_t *device = (discovered_device_t *)device_info;
+    ESP_LOGI(TAG, "🎯 Setting device as active: %s", device->name);
+    
+    esp_err_t ret = elm327_set_active_device(device);
+
     active_device->conn_handle = conn_handle;
     ESP_LOGI(TAG, "✅ Set active_device.conn_handle to %d", conn_handle);
 

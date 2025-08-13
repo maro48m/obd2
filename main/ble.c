@@ -635,6 +635,8 @@ static void on_direct_connection_complete(uint16_t conn_handle, const device_con
         ESP_LOGI(TAG, "   Service: %s", config->service_uuid);
         ESP_LOGI(TAG, "   Write: %s", config->write_char_uuid);
         ESP_LOGI(TAG, "   Response: %s", config->response_char_uuid);
+
+        elm327_set_active_device(device);
         
         current_state = BLE_STATE_DISCOVERING_SERVICES;
         start_targeted_gatt_discovery(conn_handle, config);
