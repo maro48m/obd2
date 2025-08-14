@@ -182,9 +182,6 @@ bool start_direct_connection(const device_config_t* config) {
              target_addr.val[5], target_addr.val[4], target_addr.val[3],
              target_addr.val[2], target_addr.val[1], target_addr.val[0]);
     
-    // Update main module with current device info
-    update_current_device_info(config->device_name, config->device_address);
-    
     // Set connection state
     current_state = BLE_STATE_CONNECTING;
     direct_connection_attempts++;
@@ -935,17 +932,6 @@ void ble_set_elm327_validated(uint16_t conn_handle, bool is_elm327) {
             ESP_LOGI(TAG, "  📱 Updated device %d ('%s' - %s): ELM327 = %s", 
                      i + 1, discovered_devices[i].name, addr_str, is_elm327 ? "YES" : "NO");
             
-            if (is_elm327) {
-                ESP_LOGI(TAG, "🔄 UPDATING MAIN MODULE WITH VALIDATED DEVICE INFO");
-                ESP_LOGI(TAG, "   This device can now be saved to configuration");
-                ESP_LOGI(TAG, "   Device: %s (%s)", discovered_devices[i].name, addr_str);
-                
-                // Update main module with current device info and mark as validated
-                update_current_device_info(discovered_devices[i].name, addr_str);
-                mark_current_device_validated(true);
-                
-            }
-            
             device_found = true;
             break;
         }
@@ -1180,10 +1166,6 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
             if (is_potential_elm327) {
                 ESP_LOGI(TAG, "🎯 POTENTIAL ELM327 DEVICE FOUND!");
                 
-                // Update main module with discovered device info
-                ESP_LOGI(TAG, "📝 Updating main module with discovered device");
-                update_current_device_info(device_name, addr_str);
-                
                 // Check for duplicates before adding
                 bool is_duplicate = false;
                 for (int i = 0; i < discovered_count; i++) {
@@ -1284,11 +1266,6 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
                     // Update the device with connection handle
                     if (current_test_device < discovered_count) {
                         discovered_devices[current_test_device].conn_handle = current_conn_handle;
-                        
-                        char addr_str[18];
-                        addr_to_string(&discovered_devices[current_test_device].addr, addr_str, sizeof(addr_str));
-                        ESP_LOGI(TAG, "📝 Updating main module with connecting device");
-                        update_current_device_info(discovered_devices[current_test_device].name, addr_str);
                     }
                     
                     ESP_LOGI(TAG, "✅ Connected successfully, starting service discovery");
