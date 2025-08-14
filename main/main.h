@@ -144,17 +144,6 @@ void display_task(void *arg);
 void update_pid_value(const char *name, const char *value);
 
 // =============================================================================
-// CONFIGURATION TRACKING FUNCTIONS
-// =============================================================================
-
-// Called by BLE module to track current device
-void mark_current_device_validated(bool validated);
-void update_current_device_info(const char* name, const char* address);
-void get_current_device_info(char* name_out, size_t name_size, 
-                            char* address_out, size_t address_size, 
-                            bool* is_validated_out);
-
-// =============================================================================
 // WIFI FUNCTIONS
 // =============================================================================
 
