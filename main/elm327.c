@@ -1567,3 +1567,7 @@ device_config_t create_device_config_from_discovery(const discovered_device_t* d
     
     return config;
 }
+
+const discovered_device_t* elm327_get_active_device(void) {
+    return active_device;
+}
