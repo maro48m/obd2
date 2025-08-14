@@ -83,11 +83,6 @@ static touch_state_t touch_state = {0};
 static debug_info_t debug_info = {0};
 static connection_status_t current_connection_status = STATUS_SCANNING;
 
-// Global variables to track current device for config saving
-static char g_current_device_name[64] = {0};
-static char g_current_device_address[18] = {0};
-static bool g_current_device_validated = false;
-
 // Memory management variables
 static uint32_t last_memory_check = 0;
 static uint32_t memory_warning_count = 0;
@@ -695,36 +690,6 @@ static void clear_device_config(void) {
     }
 }
 
-// Function to update current device info (call this when device is discovered/validated)
-void update_current_device_info(const char* name, const char* address) {
-    ESP_LOGI(TAG, "📝 UPDATING CURRENT DEVICE INFO");
-    ESP_LOGI(TAG, "   Name: %s", name ? name : "NULL");
-    ESP_LOGI(TAG, "   Address: %s", address ? address : "NULL");
-    
-    if (name) {
-        strncpy(g_current_device_name, name, sizeof(g_current_device_name) - 1);
-        g_current_device_name[sizeof(g_current_device_name) - 1] = '\0';
-    }
-    
-    if (address) {
-        strncpy(g_current_device_address, address, sizeof(g_current_device_address) - 1);
-        g_current_device_address[sizeof(g_current_device_address) - 1] = '\0';
-    }
-    
-    ESP_LOGI(TAG, "✅ Current device info updated");
-}
-
-// Function to mark current device as validated (call this when ELM327 validation succeeds)
-void mark_current_device_validated(bool validated) {
-    ESP_LOGI(TAG, "✅ MARKING CURRENT DEVICE AS VALIDATED: %s", validated ? "YES" : "NO");
-    g_current_device_validated = validated;
-    
-    if (validated) {
-        ESP_LOGI(TAG, "🎉 Device validation successful!");
-        ESP_LOGI(TAG, "   Device: %s (%s)", g_current_device_name, g_current_device_address);
-        ESP_LOGI(TAG, "   💡 Long press (3s) to save this device configuration");
-    }
-}
 
 void update_connection_status(connection_status_t status) {
     if (current_connection_status != status) {
@@ -1177,30 +1142,6 @@ esp_err_t app_wifi_deinit(void) {
     wifi_initialized = false;
     ESP_LOGI(TAG, "✅ WiFi cleanup complete");
     return ESP_OK;
-}
-
-// Function to get current device info (for config saving)
-void get_current_device_info(char* name_out, size_t name_size, 
-                            char* address_out, size_t address_size, 
-                            bool* is_validated_out) {
-    if (name_out && name_size > 0) {
-        strncpy(name_out, g_current_device_name, name_size - 1);
-        name_out[name_size - 1] = '\0';
-    }
-    
-    if (address_out && address_size > 0) {
-        strncpy(address_out, g_current_device_address, address_size - 1);
-        address_out[address_size - 1] = '\0';
-    }
-    
-    if (is_validated_out) {
-        *is_validated_out = g_current_device_validated;
-    }
-    
-    ESP_LOGI(TAG, "📋 Current device info requested:");
-    ESP_LOGI(TAG, "   Name: '%s'", g_current_device_name);
-    ESP_LOGI(TAG, "   Address: '%s'", g_current_device_address);
-    ESP_LOGI(TAG, "   Validated: %s", g_current_device_validated ? "YES" : "NO");
 }
 
 void obd2_response_cb(const char *pid, const char *value) {
