@@ -35,6 +35,210 @@ static char g_data_part[256];
 // PID parsing function type
 typedef void (*pid_parse_fn_t)(const char *value, char *output, size_t output_size);
 
+// Forward declarations for custom parsing functions
+static void parse_supported_pids(const char *value, char *output, size_t output_size);
+static void parse_monitor_status(const char *value, char *output, size_t output_size);
+static void parse_freeze_frame_dtc(const char *value, char *output, size_t output_size);
+static void parse_fuel_system_status(const char *value, char *output, size_t output_size);
+static void parse_secondary_air_status(const char *value, char *output, size_t output_size);
+static void parse_oxygen_sensors_present(const char *value, char *output, size_t output_size);
+static void parse_obd_standards(const char *value, char *output, size_t output_size);
+static void parse_fuel_type(const char *value, char *output, size_t output_size);
+static void parse_oxygen_sensor_voltage(const char *value, char *output, size_t output_size);
+static void parse_oxygen_sensor_lambda(const char *value, char *output, size_t output_size);
+static void parse_max_values_record(const char *value, char *output, size_t output_size);
+static void parse_engine_percent_torque(const char *value, char *output, size_t output_size);
+static void parse_auxiliary_io(const char *value, char *output, size_t output_size);
+
+// Comprehensive OBD-II PID table using enhanced structure
+static pid_info_t pid_table[] = {
+    // ==================== MODE 01 SERVICE PIDs ====================
+    
+    // PID Support and Status PIDs (require custom parsing)
+    {"PIDs Supported 01-20",     "0100", "4100", "",      NULL, 4, 0, 0, 0, parse_supported_pids},
+    {"Monitor Status",           "0101", "4101", "",      NULL, 4, 0, 0, 0, parse_monitor_status},
+    {"Freeze Frame DTC",         "0102", "4102", "",      NULL, 2, 0, 0, 0, parse_freeze_frame_dtc},
+    {"Fuel System Status",       "0103", "4103", "",      NULL, 2, 0, 0, 0, parse_fuel_system_status},
+    
+    // Engine Performance PIDs (universal formula)
+    {"Engine Load",              "0104", "4104", "%%",     NULL, 1, 0, 0.3922, 0, NULL},        // A*100/255
+    {"Coolant Temperature",      "0105", "4105", "°C",    NULL, 1, 0, 1, -40, NULL},           // A-40
+    {"Short Fuel Trim Bank 1",   "0106", "4106", "%%",     NULL, 1, -128, 0.78125, 0, NULL},    // (A-128)*100/128
+    {"Long Fuel Trim Bank 1",    "0107", "4107", "%%",     NULL, 1, -128, 0.78125, 0, NULL},    // (A-128)*100/128
+    {"Short Fuel Trim Bank 2",   "0108", "4108", "%%",     NULL, 1, -128, 0.78125, 0, NULL},    // (A-128)*100/128
+    {"Long Fuel Trim Bank 2",    "0109", "4109", "%%",     NULL, 1, -128, 0.78125, 0, NULL},    // (A-128)*100/128
+    {"Fuel Pressure",            "010A", "410A", "kPa",   NULL, 1, 0, 3, 0, NULL},             // A*3
+    {"Intake Manifold Pressure", "010B", "410B", "kPa",   NULL, 1, 0, 1, 0, NULL},             // A
+    {"Engine RPM",               "010C", "410C", "rpm",   NULL, 2, 0, 0.25, 0, NULL},          // (A*256+B)/4
+    {"Vehicle Speed",            "010D", "410D", "km/h",  NULL, 1, 0, 1, 0, NULL},             // A
+    {"Timing Advance",           "010E", "410E", "°",     NULL, 1, -128, 0.5, 0, NULL},        // (A-128)/2
+    {"Intake Air Temperature",   "010F", "410F", "°C",    NULL, 1, 0, 1, -40, NULL},           // A-40
+    {"MAF Air Flow Rate",        "0110", "4110", "g/s",   NULL, 2, 0, 0.01, 0, NULL},          // (A*256+B)/100
+    {"Throttle Position",        "0111", "4111", "%%",     NULL, 1, 0, 0.3922, 0, NULL},        // A*100/255
+    
+    // Secondary Air and Oxygen Sensor PIDs
+    {"Secondary Air Status",     "0112", "4112", "",      NULL, 1, 0, 0, 0, parse_secondary_air_status},
+    {"Oxygen Sensors Present",   "0113", "4113", "",      NULL, 1, 0, 0, 0, parse_oxygen_sensors_present},
+    {"O2 Sensor 1 Bank 1",       "0114", "4114", "V/%%",   NULL, 2, 0, 0, 0, parse_oxygen_sensor_voltage},
+    {"O2 Sensor 2 Bank 1",       "0115", "4115", "V/%%",   NULL, 2, 0, 0, 0, parse_oxygen_sensor_voltage},
+    {"O2 Sensor 3 Bank 1",       "0116", "4116", "V/%%",   NULL, 2, 0, 0, 0, parse_oxygen_sensor_voltage},
+    {"O2 Sensor 4 Bank 1",       "0117", "4117", "V/%%",   NULL, 2, 0, 0, 0, parse_oxygen_sensor_voltage},
+    {"O2 Sensor 1 Bank 2",       "0118", "4118", "V/%%",   NULL, 2, 0, 0, 0, parse_oxygen_sensor_voltage},
+    {"O2 Sensor 2 Bank 2",       "0119", "4119", "V/%%",   NULL, 2, 0, 0, 0, parse_oxygen_sensor_voltage},
+    {"O2 Sensor 3 Bank 2",       "011A", "411A", "V/%%",   NULL, 2, 0, 0, 0, parse_oxygen_sensor_voltage},
+    {"O2 Sensor 4 Bank 2",       "011B", "411B", "V/%%",   NULL, 2, 0, 0, 0, parse_oxygen_sensor_voltage},
+    {"OBD Standards",            "011C", "411C", "",      NULL, 1, 0, 0, 0, parse_obd_standards},
+    {"O2 Sensors Present",       "011D", "411D", "",      NULL, 1, 0, 0, 0, parse_oxygen_sensors_present},
+    {"Auxiliary Input Status",   "011E", "411E", "",      NULL, 1, 0, 1, 0, NULL},             // A (bitfield)
+    {"Run Time Since Start",     "011F", "411F", "s",     NULL, 2, 0, 1, 0, NULL},             // A*256+B
+    
+    // Next block of supported PIDs
+    {"PIDs Supported 21-40",     "0120", "4120", "",      NULL, 4, 0, 0, 0, parse_supported_pids},
+    
+    // Distance and Fuel Rail PIDs
+    {"Distance with MIL On",     "0121", "4121", "km",    NULL, 2, 0, 1, 0, NULL},             // A*256+B
+    {"Fuel Rail Pressure",       "0122", "4122", "kPa",   NULL, 2, 0, 0.079, 0, NULL},         // (A*256+B)*0.079
+    {"Fuel Rail Gauge Pressure", "0123", "4123", "kPa",   NULL, 2, 0, 10, 0, NULL},            // (A*256+B)*10
+    
+    // Lambda Oxygen Sensors (complex 4-byte responses)
+    {"O2 Sensor 1 Bank 1 Lambda", "0124", "4124", "",     NULL, 4, 0, 0, 0, parse_oxygen_sensor_lambda},
+    {"O2 Sensor 2 Bank 1 Lambda", "0125", "4125", "",     NULL, 4, 0, 0, 0, parse_oxygen_sensor_lambda},
+    {"O2 Sensor 3 Bank 1 Lambda", "0126", "4126", "",     NULL, 4, 0, 0, 0, parse_oxygen_sensor_lambda},
+    {"O2 Sensor 4 Bank 1 Lambda", "0127", "4127", "",     NULL, 4, 0, 0, 0, parse_oxygen_sensor_lambda},
+    {"O2 Sensor 1 Bank 2 Lambda", "0128", "4128", "",     NULL, 4, 0, 0, 0, parse_oxygen_sensor_lambda},
+    {"O2 Sensor 2 Bank 2 Lambda", "0129", "4129", "",     NULL, 4, 0, 0, 0, parse_oxygen_sensor_lambda},
+    {"O2 Sensor 3 Bank 2 Lambda", "012A", "412A", "",     NULL, 4, 0, 0, 0, parse_oxygen_sensor_lambda},
+    {"O2 Sensor 4 Bank 2 Lambda", "012B", "412B", "",     NULL, 4, 0, 0, 0, parse_oxygen_sensor_lambda},
+    
+    // EGR and Evaporative System PIDs
+    {"Commanded EGR",            "012C", "412C", "%%",     NULL, 1, 0, 0.3922, 0, NULL},        // A*100/255
+    {"EGR Error",                "012D", "412D", "%%",     NULL, 1, -128, 0.78125, 0, NULL},    // (A-128)*100/128
+    {"Commanded Evap Purge",     "012E", "412E", "%%",     NULL, 1, 0, 0.3922, 0, NULL},        // A*100/255
+    {"Fuel Tank Level",          "012F", "412F", "%%",     NULL, 1, 0, 0.3922, 0, NULL},        // A*100/255
+    {"Warm-ups Since Clear",     "0130", "4130", "",      NULL, 1, 0, 1, 0, NULL},             // A
+    {"Distance Since Clear",     "0131", "4131", "km",    NULL, 2, 0, 1, 0, NULL},             // A*256+B
+    {"Evap System Vapor Pressure", "0132", "4132", "Pa",  NULL, 2, -8192, 0.25, 0, NULL},     // (A*256+B)/4-8192
+    {"Absolute Barometric Pressure", "0133", "4133", "kPa", NULL, 1, 0, 1, 0, NULL},          // A
+    
+    // More Lambda Oxygen Sensors
+    {"O2 Sensor 1 Bank 1 Lambda2", "0134", "4134", "",    NULL, 4, 0, 0, 0, parse_oxygen_sensor_lambda},
+    {"O2 Sensor 2 Bank 1 Lambda2", "0135", "4135", "",    NULL, 4, 0, 0, 0, parse_oxygen_sensor_lambda},
+    {"O2 Sensor 3 Bank 1 Lambda2", "0136", "4136", "",    NULL, 4, 0, 0, 0, parse_oxygen_sensor_lambda},
+    {"O2 Sensor 4 Bank 1 Lambda2", "0137", "4137", "",    NULL, 4, 0, 0, 0, parse_oxygen_sensor_lambda},
+    {"O2 Sensor 1 Bank 2 Lambda2", "0138", "4138", "",    NULL, 4, 0, 0, 0, parse_oxygen_sensor_lambda},
+    {"O2 Sensor 2 Bank 2 Lambda2", "0139", "4139", "",    NULL, 4, 0, 0, 0, parse_oxygen_sensor_lambda},
+    {"O2 Sensor 3 Bank 2 Lambda2", "013A", "413A", "",    NULL, 4, 0, 0, 0, parse_oxygen_sensor_lambda},
+    {"O2 Sensor 4 Bank 2 Lambda2", "013B", "413B", "",    NULL, 4, 0, 0, 0, parse_oxygen_sensor_lambda},
+    
+    // Catalyst Temperature PIDs
+    {"Catalyst Temp Bank 1 S1",  "013C", "413C", "°C",   NULL, 2, -40, 0.1, 0, NULL},         // (A*256+B)/10-40
+    {"Catalyst Temp Bank 2 S1",  "013D", "413D", "°C",   NULL, 2, -40, 0.1, 0, NULL},         // (A*256+B)/10-40
+    {"Catalyst Temp Bank 1 S2",  "013E", "413E", "°C",   NULL, 2, -40, 0.1, 0, NULL},         // (A*256+B)/10-40
+    {"Catalyst Temp Bank 2 S2",  "013F", "413F", "°C",   NULL, 2, -40, 0.1, 0, NULL},         // (A*256+B)/10-40
+    
+    // Next block of supported PIDs
+    {"PIDs Supported 41-60",     "0140", "4140", "",      NULL, 4, 0, 0, 0, parse_supported_pids},
+    
+    // Monitor Status and Control PIDs
+    {"Monitor Status Drive Cycle", "0141", "4141", "",    NULL, 4, 0, 0, 0, parse_monitor_status},
+    {"Control Module Voltage",   "0142", "4142", "V",     NULL, 2, 0, 0.001, 0, NULL},         // (A*256+B)/1000
+    {"Absolute Load Value",      "0143", "4143", "%%",     NULL, 2, 0, 0.3922, 0, NULL},        // (A*256+B)*100/255
+    {"Air-Fuel Equivalence Ratio", "0144", "4144", "",    NULL, 2, 0, 0.0000305, 0, NULL},     // (A*256+B)/32768
+    {"Relative Throttle Position", "0145", "4145", "%%",   NULL, 1, 0, 0.3922, 0, NULL},        // A*100/255
+    {"Ambient Air Temperature",  "0146", "4146", "°C",    NULL, 1, 0, 1, -40, NULL},           // A-40
+    {"Absolute Throttle Pos B",  "0147", "4147", "%%",     NULL, 1, 0, 0.3922, 0, NULL},        // A*100/255
+    {"Absolute Throttle Pos C",  "0148", "4148", "%%",     NULL, 1, 0, 0.3922, 0, NULL},        // A*100/255
+    {"Accelerator Pedal Pos D",  "0149", "4149", "%%",     NULL, 1, 0, 0.3922, 0, NULL},        // A*100/255
+    {"Accelerator Pedal Pos E",  "014A", "414A", "%%",     NULL, 1, 0, 0.3922, 0, NULL},        // A*100/255
+    {"Accelerator Pedal Pos F",  "014B", "414B", "%%",     NULL, 1, 0, 0.3922, 0, NULL},        // A*100/255
+    {"Commanded Throttle Actuator", "014C", "414C", "%%",  NULL, 1, 0, 0.3922, 0, NULL},        // A*100/255
+    {"Time Run with MIL On",     "014D", "414D", "min",   NULL, 2, 0, 1, 0, NULL},             // A*256+B
+    {"Time Since Codes Cleared", "014E", "414E", "min",   NULL, 2, 0, 1, 0, NULL},             // A*256+B
+    
+    // Maximum Values Records (complex multi-field)
+    {"Max Values Record",        "014F", "414F", "",      NULL, 4, 0, 0, 0, parse_max_values_record},
+    {"Max Air Flow Rate Record", "0150", "4150", "",      NULL, 4, 0, 0, 0, parse_max_values_record},
+    
+    // Fuel Type and Advanced PIDs
+    {"Fuel Type",                "0151", "4151", "",      NULL, 1, 0, 0, 0, parse_fuel_type},
+    {"Ethanol Fuel Percentage",  "0152", "4152", "%%",     NULL, 1, 0, 0.3922, 0, NULL},        // A*100/255
+    {"Absolute Evap Vapor Pressure", "0153", "4153", "kPa", NULL, 2, 0, 0.005, 0, NULL},       // (A*256+B)/200
+    {"Evap Vapor Pressure",      "0154", "4154", "Pa",    NULL, 2, -32767, 1, 0, NULL},        // (A*256+B)-32767
+    {"Short Term O2 Trim Bank 1", "0155", "4155", "%%",    NULL, 1, -128, 0.78125, 0, NULL},    // (A-128)*100/128
+    {"Long Term O2 Trim Bank 1", "0156", "4156", "%%",     NULL, 1, -128, 0.78125, 0, NULL},    // (A-128)*100/128
+    {"Short Term O2 Trim Bank 2", "0157", "4157", "%%",    NULL, 1, -128, 0.78125, 0, NULL},    // (A-128)*100/128
+    {"Long Term O2 Trim Bank 2", "0158", "4158", "%%",     NULL, 1, -128, 0.78125, 0, NULL},    // (A-128)*100/128
+    {"Fuel Rail Pressure Abs",  "0159", "4159", "kPa",    NULL, 2, 0, 10, 0, NULL},            // (A*256+B)*10
+    {"Relative Accel Pedal Pos", "015A", "415A", "%%",     NULL, 1, 0, 0.3922, 0, NULL},        // A*100/255
+    {"Hybrid Battery Life",      "015B", "415B", "%%",     NULL, 1, 0, 0.3922, 0, NULL},        // A*100/255
+    {"Engine Oil Temperature",   "015C", "415C", "°C",    NULL, 1, 0, 1, -40, NULL},           // A-40
+    {"Fuel Injection Timing",    "015D", "415D", "°",     NULL, 2, -210, 0.0078125, 0, NULL},  // (A*256+B)/128-210
+    {"Engine Fuel Rate",         "015E", "415E", "L/h",   NULL, 2, 0, 0.05, 0, NULL},          // (A*256+B)*0.05
+    {"Emission Requirements",    "015F", "415F", "",      NULL, 1, 0, 0, 0, parse_obd_standards},
+    
+    // Next block of supported PIDs
+    {"PIDs Supported 61-80",     "0160", "4160", "",      NULL, 4, 0, 0, 0, parse_supported_pids},
+    
+    // Torque and Advanced Engine PIDs
+    {"Driver Demand Torque",     "0161", "4161", "%%",     NULL, 1, -125, 1, 0, NULL},          // A-125
+    {"Actual Engine Torque",     "0162", "4162", "%%",     NULL, 1, -125, 1, 0, NULL},          // A-125
+    {"Engine Reference Torque",  "0163", "4163", "Nm",    NULL, 2, 0, 1, 0, NULL},             // A*256+B
+    {"Engine Percent Torque",    "0164", "4164", "",      NULL, 5, 0, 0, 0, parse_engine_percent_torque},
+    {"Auxiliary Input/Output",   "0165", "4165", "",      NULL, 2, 0, 0, 0, parse_auxiliary_io},
+    
+    // Advanced Sensor PIDs (require complex parsing for multi-sensor data)
+    {"Mass Air Flow Sensor",     "0166", "4166", "",      NULL, 6, 0, 0, 0, NULL}, // Complex multi-sensor
+    {"Engine Coolant Temp Sensor", "0167", "4167", "",    NULL, 3, 0, 0, 0, NULL}, // Complex multi-sensor  
+    {"Intake Air Temp Sensor",   "0168", "4168", "",      NULL, 7, 0, 0, 0, NULL}, // Complex multi-sensor
+    
+    // ==================== DIESEL-SPECIFIC PIDs ====================
+    
+    {"Commanded EGR and Error",  "0169", "4169", "",      NULL, 7, 0, 0, 0, NULL}, // Complex
+    {"Commanded Diesel Intake",  "016A", "416A", "",      NULL, 5, 0, 0, 0, NULL}, // Complex
+    {"EGR Temperature",          "016B", "416B", "",      NULL, 7, 0, 0, 0, NULL}, // Complex
+    {"Commanded Throttle Control", "016C", "416C", "",    NULL, 5, 0, 0, 0, NULL}, // Complex
+    {"Fuel Pressure Control",    "016D", "416D", "",      NULL, 6, 0, 0, 0, NULL}, // Complex
+    {"Injection Pressure Control", "016E", "416E", "",    NULL, 5, 0, 0, 0, NULL}, // Complex
+    
+    // ==================== TURBOCHARGER PIDs ====================
+    
+    {"Turbo Compressor Inlet Pressure", "016F", "416F", "",  NULL, 3, 0, 0, 0, NULL}, // Complex
+    {"Boost Pressure Control",  "0170", "4170", "",      NULL, 9, 0, 0, 0, NULL}, // Complex
+    {"Variable Geometry Turbo", "0171", "4171", "",      NULL, 7, 0, 0, 0, NULL}, // Complex
+    {"Wastegate Control",        "0172", "4172", "",      NULL, 5, 0, 0, 0, NULL}, // Complex
+    {"Exhaust Pressure",         "0173", "4173", "",      NULL, 9, 0, 0, 0, NULL}, // Complex
+    {"Turbocharger RPM",         "0174", "4174", "",      NULL, 5, 0, 0, 0, NULL}, // Complex
+    {"Turbocharger Temperature", "0175", "4175", "",      NULL, 7, 0, 0, 0, NULL}, // Complex
+    {"Turbocharger Temperature B", "0176", "4176", "",    NULL, 7, 0, 0, 0, NULL}, // Complex
+    {"Charge Air Cooler Temp",   "0177", "4177", "",      NULL, 5, 0, 0, 0, NULL}, // Complex
+    
+    // ==================== EXHAUST GAS TEMPERATURE PIDs ====================
+    
+    {"EGT Bank 1",               "0178", "4178", "",      NULL, 9, 0, 0, 0, NULL}, // Complex EGT parsing
+    {"EGT Bank 2",               "0179", "4179", "",      NULL, 9, 0, 0, 0, NULL}, // Complex EGT parsing
+    
+    // PID support ranges
+    {"PIDs Supported 7A-80",     "017A", "417A", "",      NULL, 4, 0, 0, 0, parse_supported_pids},
+    {"DPF Temperature",          "017B", "417B", "",      NULL, 9, 0, 0, 0, NULL}, // Complex
+    {"PIDs Supported 7C-9F",     "017C", "417C", "",      NULL, 4, 0, 0, 0, parse_supported_pids},
+    {"PIDs Supported 7D-9F",     "017D", "417D", "",      NULL, 4, 0, 0, 0, parse_supported_pids},
+    {"PIDs Supported 7E-9F",     "017E", "417E", "",      NULL, 4, 0, 0, 0, parse_supported_pids},
+    
+    // ==================== LONG-TERM PIDs ====================
+    
+    {"Engine Run Time",          "017F", "417F", "s",     NULL, 4, 0, 1, 0, NULL}, // A*16777216+B*65536+C*256+D
+    
+    // ==================== EXTENDED PIDs (80+) ====================
+    
+    {"PIDs Supported 81-A0",     "0180", "4180", "",      NULL, 4, 0, 0, 0, parse_supported_pids},
+    {"PIDs Supported A1-C0",     "01A0", "41A0", "",      NULL, 4, 0, 0, 0, parse_supported_pids},
+    {"PIDs Supported C1-E0",     "01C0", "41C0", "",      NULL, 4, 0, 0, 0, parse_supported_pids},
+    
+    // ==================== MANUFACTURER-SPECIFIC PLACEHOLDER SECTION ====================
+    // Note: These would be added separately based on vehicle manufacturer
+};
+static const size_t pid_table_size = sizeof(pid_table) / sizeof(pid_table[0]);
+
 // Helper function to log hex data
 static void log_hex_data(const char* prefix, const uint8_t *data, uint16_t len) {
     ESP_LOGI(TAG, "%s (%d bytes):", prefix, len);
@@ -60,202 +264,6 @@ static void log_hex_data(const char* prefix, const uint8_t *data, uint16_t len) 
         ESP_LOGI(TAG, "%s|%s|", hex_line, ascii_line);
     }
 }
-
-// Parsing functions with enhanced debugging
-static void parse_rpm(const char *value, char *output, size_t output_size) {
-    ESP_LOGI(TAG, "🔧 PARSING RPM");
-    ESP_LOGI(TAG, "  Input value: '%s'", value ? value : "NULL");
-    ESP_LOGI(TAG, "  Input length: %zu", value ? strlen(value) : 0);
-    
-    if (!value || strlen(value) < 4) {
-        ESP_LOGW(TAG, "  ❌ Insufficient data for RPM parsing");
-        snprintf(output, output_size, "0");
-        return;
-    }
-    
-    unsigned int hex_value;
-    int parsed = sscanf(value, "%4x", &hex_value);
-    
-    ESP_LOGI(TAG, "  Hex value parsed: 0x%04X (%u decimal)", hex_value, hex_value);
-    ESP_LOGI(TAG, "  sscanf result: %d", parsed);
-    
-    if (parsed == 1) {
-        uint16_t rpm = hex_value / 4;
-        snprintf(output, output_size, "%u", rpm);
-        ESP_LOGI(TAG, "  ✅ RPM calculated: %u rpm", rpm);
-    } else {
-        ESP_LOGW(TAG, "  ❌ Failed to parse hex value");
-        snprintf(output, output_size, "0");
-    }
-}
-
-static void parse_speed(const char *value, char *output, size_t output_size) {
-    ESP_LOGI(TAG, "🔧 PARSING SPEED");
-    ESP_LOGI(TAG, "  Input value: '%s'", value ? value : "NULL");
-    
-    if (!value || strlen(value) < 2) {
-        ESP_LOGW(TAG, "  ❌ Insufficient data for speed parsing");
-        snprintf(output, output_size, "0");
-        return;
-    }
-    
-    unsigned int speed;
-    int parsed = sscanf(value, "%2x", &speed);
-    
-    ESP_LOGI(TAG, "  Hex value: 0x%02X (%u decimal)", speed, speed);
-    ESP_LOGI(TAG, "  sscanf result: %d", parsed);
-    
-    if (parsed == 1) {
-        snprintf(output, output_size, "%u", speed);
-        ESP_LOGI(TAG, "  ✅ Speed: %u km/h", speed);
-    } else {
-        ESP_LOGW(TAG, "  ❌ Failed to parse speed value");
-        snprintf(output, output_size, "0");
-    }
-}
-
-static void parse_coolant_temp(const char *value, char *output, size_t output_size) {
-    ESP_LOGI(TAG, "🔧 PARSING COOLANT TEMPERATURE");
-    ESP_LOGI(TAG, "  Input value: '%s'", value ? value : "NULL");
-    
-    if (!value || strlen(value) < 2) {
-        ESP_LOGW(TAG, "  ❌ Insufficient data for coolant temp parsing");
-        snprintf(output, output_size, "0");
-        return;
-    }
-    
-    unsigned int temp;
-    int parsed = sscanf(value, "%2x", &temp);
-    
-    ESP_LOGI(TAG, "  Raw hex value: 0x%02X (%u decimal)", temp, temp);
-    ESP_LOGI(TAG, "  sscanf result: %d", parsed);
-    
-    if (parsed == 1) {
-        int16_t coolant_temp = temp - 40;
-        snprintf(output, output_size, "%d", coolant_temp);
-        ESP_LOGI(TAG, "  ✅ Coolant temp: %d°C (raw: %u - 40)", coolant_temp, temp);
-    } else {
-        ESP_LOGW(TAG, "  ❌ Failed to parse coolant temp value");
-        snprintf(output, output_size, "0");
-    }
-}
-
-static void parse_throttle_position(const char *value, char *output, size_t output_size) {
-    ESP_LOGI(TAG, "🔧 PARSING THROTTLE POSITION");
-    ESP_LOGI(TAG, "  Input value: '%s'", value ? value : "NULL");
-    
-    if (!value || strlen(value) < 2) {
-        ESP_LOGW(TAG, "  ❌ Insufficient data for throttle position parsing");
-        snprintf(output, output_size, "0.0");
-        return;
-    }
-    
-    unsigned int throttle;
-    int parsed = sscanf(value, "%2x", &throttle);
-    
-    ESP_LOGI(TAG, "  Raw hex value: 0x%02X (%u decimal)", throttle, throttle);
-    ESP_LOGI(TAG, "  sscanf result: %d", parsed);
-    
-    if (parsed == 1) {
-        float throttle_percent = (throttle * 100.0) / 255.0;
-        snprintf(output, output_size, "%.1f", throttle_percent);
-        ESP_LOGI(TAG, "  ✅ Throttle position: %.1f%% (raw: %u/255)", throttle_percent, throttle);
-    } else {
-        ESP_LOGW(TAG, "  ❌ Failed to parse throttle position value");
-        snprintf(output, output_size, "0.0");
-    }
-}
-
-static void parse_engine_load(const char *value, char *output, size_t output_size) {
-    ESP_LOGI(TAG, "🔧 PARSING ENGINE LOAD");
-    ESP_LOGI(TAG, "  Input value: '%s'", value ? value : "NULL");
-    
-    if (!value || strlen(value) < 2) {
-        ESP_LOGW(TAG, "  ❌ Insufficient data for engine load parsing");
-        snprintf(output, output_size, "0.0");
-        return;
-    }
-    
-    unsigned int load;
-    int parsed = sscanf(value, "%2x", &load);
-    
-    ESP_LOGI(TAG, "  Raw hex value: 0x%02X (%u decimal)", load, load);
-    ESP_LOGI(TAG, "  sscanf result: %d", parsed);
-    
-    if (parsed == 1) {
-        float load_percent = (load * 100.0) / 255.0;
-        snprintf(output, output_size, "%.1f", load_percent);
-        ESP_LOGI(TAG, "  ✅ Engine load: %.1f%% (raw: %u/255)", load_percent, load);
-    } else {
-        ESP_LOGW(TAG, "  ❌ Failed to parse engine load value");
-        snprintf(output, output_size, "0.0");
-    }
-}
-
-static void parse_intake_air_temp(const char *value, char *output, size_t output_size) {
-    ESP_LOGI(TAG, "🔧 PARSING INTAKE AIR TEMPERATURE");
-    ESP_LOGI(TAG, "  Input value: '%s'", value ? value : "NULL");
-    
-    if (!value || strlen(value) < 2) {
-        ESP_LOGW(TAG, "  ❌ Insufficient data for intake air temp parsing");
-        snprintf(output, output_size, "0");
-        return;
-    }
-    
-    unsigned int temp;
-    int parsed = sscanf(value, "%2x", &temp);
-    
-    ESP_LOGI(TAG, "  Raw hex value: 0x%02X (%u decimal)", temp, temp);
-    ESP_LOGI(TAG, "  sscanf result: %d", parsed);
-    
-    if (parsed == 1) {
-        int16_t air_temp = temp - 40;
-        snprintf(output, output_size, "%d", air_temp);
-        ESP_LOGI(TAG, "  ✅ Intake air temp: %d°C (raw: %u - 40)", air_temp, temp);
-    } else {
-        ESP_LOGW(TAG, "  ❌ Failed to parse intake air temp value");
-        snprintf(output, output_size, "0");
-    }
-}
-
-static void parse_fuel_pressure(const char *value, char *output, size_t output_size) {
-    ESP_LOGI(TAG, "🔧 PARSING FUEL PRESSURE");
-    ESP_LOGI(TAG, "  Input value: '%s'", value ? value : "NULL");
-    
-    if (!value || strlen(value) < 2) {
-        ESP_LOGW(TAG, "  ❌ Insufficient data for fuel pressure parsing");
-        snprintf(output, output_size, "0");
-        return;
-    }
-    
-    unsigned int pressure;
-    int parsed = sscanf(value, "%2x", &pressure);
-    
-    ESP_LOGI(TAG, "  Raw hex value: 0x%02X (%u decimal)", pressure, pressure);
-    ESP_LOGI(TAG, "  sscanf result: %d", parsed);
-    
-    if (parsed == 1) {
-        uint16_t fuel_pressure = pressure * 3;
-        snprintf(output, output_size, "%u", fuel_pressure);
-        ESP_LOGI(TAG, "  ✅ Fuel pressure: %u kPa (raw: %u * 3)", fuel_pressure, pressure);
-    } else {
-        ESP_LOGW(TAG, "  ❌ Failed to parse fuel pressure value");
-        snprintf(output, output_size, "0");
-    }
-}
-
-// PID definitions with statistics tracking
-static pid_info_t pid_table[] = {
-    {"RPM", "010C", "410C", "rpm", parse_rpm, 0, 0, 0},
-    {"Speed", "010D", "410D", "km/h", parse_speed, 0, 0, 0},
-    {"Coolant Temp", "0105", "4105", "°C", parse_coolant_temp, 0, 0, 0},
-    {"Throttle Position", "0111", "4111", "%", parse_throttle_position, 0, 0, 0},
-    {"Engine Load", "0104", "4104", "%", parse_engine_load, 0, 0, 0},
-    {"Intake Air Temp", "010F", "410F", "°C", parse_intake_air_temp, 0, 0, 0},
-    {"Fuel Pressure", "010A", "410A", "kPa", parse_fuel_pressure, 0, 0, 0},
-};
-
-static const size_t pid_table_size = sizeof(pid_table) / sizeof(pid_table[0]);
 
 // STATE-AWARE PARSER: Track ELM327 command and update state
 void obd2_track_elm327_command(const char *command) {
@@ -637,13 +645,7 @@ esp_err_t obd2_init(obd2_response_cb_t callback) {
     ESP_LOGI(TAG, "    Headers: %s", elm327_state.headers_enabled ? "OFF" : "OFF");
     ESP_LOGI(TAG, "    Protocol: %d (auto)", elm327_state.protocol);
     
-    // Initialize PID statistics
-    for (size_t i = 0; i < pid_table_size; i++) {
-        pid_table[i].request_count = 0;
-        pid_table[i].success_count = 0;
-        pid_table[i].last_request_time = 0;
-    }
-    
+   
     ESP_LOGI(TAG, "  📋 Available PIDs:");
     for (size_t i = 0; i < pid_table_size; i++) {
         ESP_LOGI(TAG, "    %zu: %s (%s -> %s) [%s]", i, 
@@ -718,20 +720,9 @@ esp_err_t obd2_send_pid_by_index(size_t index) {
     ESP_LOGI(TAG, "    Request: %s", pid_info->request_pid);
     ESP_LOGI(TAG, "    Expected response: %s", pid_info->response_pid);
     ESP_LOGI(TAG, "    Unit: %s", pid_info->unit);
-    ESP_LOGI(TAG, "    Previous requests: %d", pid_info->request_count);
-    ESP_LOGI(TAG, "    Previous successes: %d", pid_info->success_count);
     
-    if (pid_info->request_count > 0) {
-        float success_rate = (100.0 * pid_info->success_count) / pid_info->request_count;
-        uint32_t time_since_last = request_time - pid_info->last_request_time;
-        ESP_LOGI(TAG, "    Success rate: %.1f%%", success_rate);
-        ESP_LOGI(TAG, "    Time since last request: %lu ms", time_since_last);
-    }
     
-    // Update statistics
-    pid_info->request_count++;
-    pid_info->last_request_time = request_time;
-    
+  
     const char *pid = pid_info->request_pid;
     esp_err_t result = obd2_send_pid(pid);
     
@@ -884,22 +875,21 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
             ESP_LOGI(TAG, "  Unit: %s", pid_table[i].unit);
             
             // Update PID statistics
-            pid_table[i].success_count++;
             strncpy(parse_stats.last_successful_pid, g_pid_code, sizeof(parse_stats.last_successful_pid) - 1);
             parse_stats.last_successful_pid[sizeof(parse_stats.last_successful_pid) - 1] = '\0';
             
-            ESP_LOGI(TAG, "  📊 PID statistics:");
-            ESP_LOGI(TAG, "    Requests: %d", pid_table[i].request_count);
-            ESP_LOGI(TAG, "    Successes: %d", pid_table[i].success_count);
-            if (pid_table[i].request_count > 0) {
-                float pid_success_rate = (100.0 * pid_table[i].success_count) / pid_table[i].request_count;
-                ESP_LOGI(TAG, "    Success rate: %.1f%%", pid_success_rate);
-            }
-            
+          
             ESP_LOGI(TAG, "🔧 Calling parsing function...");
             char parsed_value[64];
-            pid_table[i].parse_fn(g_data_part, parsed_value, sizeof(parsed_value));
-            
+            if (pid_table[i].parse_fn) {
+                pid_table[i].parse_fn(g_data_part, parsed_value, sizeof(parsed_value));
+            }
+            else{
+                transform_pid_value(g_data_part,pid_table[i].data_bytes, 
+                                    pid_table[i].pre_offset, pid_table[i].scale, 
+                                    pid_table[i].post_offset, parsed_value, sizeof(parsed_value));
+            }
+
             char final_value[128];
             snprintf(final_value, sizeof(final_value), "%s %s", parsed_value, pid_table[i].unit);
             
@@ -972,4 +962,161 @@ void clear_obd2_static_buffers(void) {
     memset(g_data_part, 0, sizeof(g_data_part));
     
     ESP_LOGD(TAG, "🧹 Cleared OBD2 static buffers");
+}
+
+esp_err_t transform_pid_value(const char *hex_data, 
+                              uint8_t data_bytes,
+                              float pre_offset,
+                              float scale, 
+                              float post_offset,
+                              char *output, 
+                              size_t output_size) {
+    unsigned int raw_value = 0;
+    float result;
+    
+    if (data_bytes == 1) {
+        sscanf(hex_data, "%2x", &raw_value);
+    } else if (data_bytes == 2) {
+        unsigned int byte_a, byte_b;
+        sscanf(hex_data, "%2x%2x", &byte_a, &byte_b);
+        raw_value = (byte_a * 256) + byte_b;
+    } else {
+        return ESP_ERR_INVALID_ARG;
+    }
+    
+    // Universal formula: (raw + pre_offset) * scale + post_offset
+    result = (raw_value + pre_offset) * scale + post_offset;
+    
+    snprintf(output, output_size, "%.1f", result);
+    return ESP_OK;
+}
+
+static void parse_supported_pids(const char *value, char *output, size_t output_size) {
+    // Parse 4-byte bitfield showing which PIDs are supported
+    // Implementation needed
+    snprintf(output, output_size, "PID Support Bitfield");
+}
+
+static void parse_monitor_status(const char *value, char *output, size_t output_size) {
+    // Parse 4-byte monitor status
+    unsigned int a, b, c, d;
+    if (sscanf(value, "%2x%2x%2x%2x", &a, &b, &c, &d) == 4) {
+        bool mil_on = (a & 0x80) != 0;
+        uint8_t dtc_count = a & 0x7F;
+        snprintf(output, output_size, "MIL:%s DTCs:%d", 
+                 mil_on ? "ON" : "OFF", dtc_count);
+    } else {
+        snprintf(output, output_size, "Parse Error");
+    }
+}
+
+static void parse_fuel_system_status(const char *value, char *output, size_t output_size) {
+    // Parse fuel system status bytes
+    unsigned int sys1, sys2;
+    if (sscanf(value, "%2x%2x", &sys1, &sys2) == 2) {
+        const char* status_names[] = {"Off", "Open Loop-Cold", "Closed Loop", "", 
+                                      "Open Loop-Load", "", "", "", "Open Loop-Fault"};
+        if (sys1 < 9) {
+            snprintf(output, output_size, "Sys1:%s", status_names[sys1]);
+        } else {
+            snprintf(output, output_size, "Sys1:Unknown");
+        }
+    } else {
+        snprintf(output, output_size, "Parse Error");
+    }
+}
+
+static void parse_secondary_air_status(const char *value, char *output, size_t output_size) {
+    unsigned int status;
+    if (sscanf(value, "%2x", &status) == 1) {
+        const char* air_status[] = {"", "Upstream", "Downstream", "", "Outside/Off", "", "", "", "Pump On"};
+        if (status < 9) {
+            snprintf(output, output_size, "%s", air_status[status]);
+        } else {
+            snprintf(output, output_size, "Unknown");
+        }
+    } else {
+        snprintf(output, output_size, "Parse Error");
+    }
+}
+
+static void parse_oxygen_sensors_present(const char *value, char *output, size_t output_size) {
+    int sensors;
+    if (sscanf(value, "%2x", &sensors) == 1) {
+        snprintf(output, output_size, "Bank1:%d Bank2:%d", 
+                 __builtin_popcount(sensors & 0x0F),
+                 __builtin_popcount(sensors & 0xF0) >> 4);
+    } else {
+        snprintf(output, output_size, "Parse Error");
+    }
+}
+
+static void parse_obd_standards(const char *value, char *output, size_t output_size) {
+    int standard;
+    if (sscanf(value, "%2x", &standard) == 1) {
+        const char* standards[] = {"Unknown", "OBD-II CARB", "OBD EPA", "OBD/OBD-II", 
+                                   "OBD-I", "NO OBD", "EOBD", "EOBD/OBD-II", "EOBD/OBD", 
+                                   "EOBD/OBD/OBD-II", "JOBD", "JOBD/OBD-II", "JOBD/EOBD", 
+                                   "JOBD/EOBD/OBD-II"};
+        if (standard < 14) {
+            snprintf(output, output_size, "%s", standards[standard]);
+        } else {
+            snprintf(output, output_size, "Standard %d", standard);
+        }
+    } else {
+        snprintf(output, output_size, "Parse Error");
+    }
+}
+
+static void parse_fuel_type(const char *value, char *output, size_t output_size) {
+    int fuel_type;
+    if (sscanf(value, "%2x", &fuel_type) == 1) {
+        const char* fuels[] = {"N/A", "Gasoline", "Methanol", "Ethanol", "Diesel", 
+                               "LPG", "CNG", "Propane", "Electric", "Bifuel-Gas", 
+                               "Bifuel-Methanol", "Bifuel-Ethanol", "Bifuel-LPG", 
+                               "Bifuel-CNG", "Bifuel-Propane", "Bifuel-Electric"};
+        if (fuel_type < 16) {
+            snprintf(output, output_size, "%s", fuels[fuel_type]);
+        } else {
+            snprintf(output, output_size, "Type %d", fuel_type);
+        }
+    } else {
+        snprintf(output, output_size, "Parse Error");
+    }
+}
+
+// Placeholder implementations for complex parsing functions
+static void parse_freeze_frame_dtc(const char *value, char *output, size_t output_size) {
+    snprintf(output, output_size, "DTC:%s", value); // Simplified
+}
+
+static void parse_oxygen_sensor_voltage(const char *value, char *output, size_t output_size) {
+    unsigned int volt, trim;
+    if (sscanf(value, "%2x%2x", &volt, &trim) == 2) {
+        float voltage = volt * 0.005; // 5mV per count
+        float fuel_trim = (trim == 0xFF) ? 0 : (trim - 128) * 100.0 / 128;
+        snprintf(output, output_size, "%.3fV %.1f%%", voltage, fuel_trim);
+    } else {
+        snprintf(output, output_size, "Parse Error");
+    }
+}
+
+static void parse_oxygen_sensor_lambda(const char *value, char *output, size_t output_size) {
+    // Complex 4-byte lambda + voltage parsing - simplified implementation
+    snprintf(output, output_size, "Lambda:%s", value);
+}
+
+static void parse_max_values_record(const char *value, char *output, size_t output_size) {
+    // Complex multi-field record - simplified implementation  
+    snprintf(output, output_size, "MaxRec:%s", value);
+}
+
+static void parse_engine_percent_torque(const char *value, char *output, size_t output_size) {
+    // 5-byte torque data - simplified implementation
+    snprintf(output, output_size, "TorqueData:%s", value);
+}
+
+static void parse_auxiliary_io(const char *value, char *output, size_t output_size) {
+    // 2-byte auxiliary I/O bitfield - simplified implementation
+    snprintf(output, output_size, "AuxIO:%s", value);
 }

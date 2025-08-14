@@ -973,7 +973,7 @@ static void start_elm327_initialization(void) {
     ESP_LOGI(TAG, "  📤 Write handle: %d", active_device->working_write_handle);
     ESP_LOGI(TAG, "  📢 Notify handle: %d", active_device->working_notify_handle);
     ESP_LOGI(TAG, "  📖 Read handle: %d", active_device->working_read_handle);
-    update_connection_status(STATUS_TESTING);
+    update_connection_status(active_device->name,STATUS_TESTING);
     send_next_init_command();
 }
 
@@ -1020,7 +1020,7 @@ static void send_next_init_command(void) {
         
         ESP_LOGI(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
         ESP_LOGI(TAG, "🎉 ELM327 READY FOR OBD2 COMMANDS");
-        update_connection_status(STATUS_CONNECTED);
+        update_connection_status(active_device->name, STATUS_CONNECTED);
     }
 }
 

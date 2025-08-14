@@ -174,14 +174,16 @@ typedef void (*pid_parse_fn_t)(const char *value, char *output, size_t output_si
 
 // PID metadata structure
 typedef struct {
-    const char *name;                    // e.g., "RPM"
-    const char *request_pid;             // e.g., "010C"
-    const char *response_pid;            // e.g., "410C"
-    const char *unit;                    // e.g., "rpm"
-    pid_parse_fn_t parse_fn;             // FIXED: Changed from parse_function to parse_fn
-    int request_count;                   // FIXED: Changed from uint32_t to int
-    int success_count;                   // FIXED: Changed from uint32_t to int
-    uint32_t last_request_time;          // Keep as uint32_t for timestamp
+    const char *name;
+    const char *request_pid;
+    const char *response_pid; 
+    const char *unit;
+    const char *header;        // For manufacturer PIDs
+    uint8_t data_bytes;        // 1 or 2
+    float pre_offset;          // Applied before scaling
+    float scale;
+    float post_offset;         // Applied after scaling
+    pid_parse_fn_t parse_fn;
 } pid_info_t;
 
 // =============================================================================

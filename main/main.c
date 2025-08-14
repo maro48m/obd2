@@ -620,15 +620,8 @@ static void handle_long_press_config_operation(void) {
 static void save_current_device_to_config(void) {
     ESP_LOGI(TAG, "💾 SAVING CURRENT ACTIVE DEVICE TO CONFIG");
     
-    // Check if we have validated device
-    if (!g_current_device_validated) {
-        ESP_LOGW(TAG, "⚠️ No validated ELM327 device to save");
-        lvgl_ui_update_pid("Config", "No device to save");
-        return;
-    }
-    
-    // Get active device from ELM327 module
     const discovered_device_t* active_device = elm327_get_active_device();
+
     
     if (!active_device) {
         ESP_LOGE(TAG, "❌ No active device available");
@@ -641,9 +634,17 @@ static void save_current_device_to_config(void) {
         lvgl_ui_update_pid("Config", "Detection incomplete");
         return;
     }
+
+    if (!active_device->is_elm327) {
+        ESP_LOGW(TAG, "⚠️ No validated ELM327 device to save");
+        lvgl_ui_update_pid("Config", "No device to save");
+        return;
+    }
+
+
     
     ESP_LOGI(TAG, "✅ Saving real device configuration:");
-    ESP_LOGI(TAG, "   Device: %s (%s)", active_device->name, active_device->addr_str);
+    ESP_LOGI(TAG, "   Device: %s", active_device->name);
     ESP_LOGI(TAG, "   Write: %d, Notify: %d, Read: %d", 
              active_device->working_write_handle,
              active_device->working_notify_handle, 
@@ -691,7 +692,7 @@ static void clear_device_config(void) {
 }
 
 
-void update_connection_status(connection_status_t status) {
+void update_connection_status(const char *name,connection_status_t status) {
     if (current_connection_status != status) {
         ESP_LOGI(TAG, "🔄 CONNECTION STATUS CHANGE: %d -> %d", current_connection_status, status);
         current_connection_status = status;
@@ -703,16 +704,16 @@ void update_connection_status(connection_status_t status) {
                 break;
                 
             case STATUS_CONNECTING:
-                send_ui_connection_update(STATUS_CONNECTING, g_current_device_name, "Connecting...");
+                send_ui_connection_update(STATUS_CONNECTING, name, "Connecting...");
                 break;
                 
             case STATUS_TESTING:
-                send_ui_connection_update(STATUS_TESTING, g_current_device_name, "Testing ELM327...");
+                send_ui_connection_update(STATUS_TESTING, name, "Testing ELM327...");
                 break;
                 
             case STATUS_CONNECTED:
                 ESP_LOGI(TAG, "✅ Status: CONNECTED");
-                send_ui_connection_update(STATUS_CONNECTED, g_current_device_name, "Connected! Switching to gauge...");
+                send_ui_connection_update(STATUS_CONNECTED, name, "Connected! Switching to gauge...");
                 // Send command to switch to gauge screen
                 ui_command_t cmd = {0};
                 cmd.cmd_type = UI_CMD_SHOW_PID_SCREEN;
@@ -1074,9 +1075,6 @@ void app_main(void) {
             ESP_LOGI(TAG, "   BLE connected: %s", ble_is_connected() ? "YES" : "NO");
             ESP_LOGI(TAG, "   Configuration: %s", config_is_device_valid() ? "Device configured" : "Discovery mode");
             ESP_LOGI(TAG, "   Config file size: %zu bytes", config_get_file_size());
-            ESP_LOGI(TAG, "   Current device: %s (%s) - %s", 
-                     g_current_device_name, g_current_device_address,
-                     g_current_device_validated ? "VALIDATED" : "NOT VALIDATED");
             ESP_LOGI(TAG, "   Free heap: %lu bytes", esp_get_free_heap_size());
             ESP_LOGI(TAG, "   Memory warnings: %lu", memory_warning_count);
             ESP_LOGI(TAG, "   Memory critical mode: %s", memory_critical_mode ? "ENABLED" : "DISABLED");
@@ -1152,7 +1150,7 @@ void obd2_response_cb(const char *pid, const char *value) {
     debug_info.last_status_update = esp_timer_get_time() / 1000;
     
     if (current_connection_status != STATUS_CONNECTED) {
-        update_connection_status(STATUS_CONNECTED);
+        update_connection_status("", STATUS_CONNECTED);
     }
 
     // Update UI via command queue (thread-safe)

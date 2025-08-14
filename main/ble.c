@@ -954,8 +954,8 @@ void ble_set_elm327_validated(uint16_t conn_handle, bool is_elm327) {
         }
     } else {
         ESP_LOGW(TAG, "❌ Device failed ELM327 validation");
-        update_connection_status(STATUS_ERROR);
-        
+        update_connection_status("", STATUS_ERROR);
+
         if (using_saved_device) {
             ESP_LOGE(TAG, "❌ SAVED DEVICE FAILED ELM327 VALIDATION!");
             ESP_LOGE(TAG, "   This indicates the saved device is not ELM327 compatible");
@@ -1251,7 +1251,6 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
             
             if (event->connect.status == 0) {
                 current_conn_handle = event->connect.conn_handle;
-                //update_connection_status(STATUS_TESTING);
                 
                 if (using_saved_device) {
                     ESP_LOGI(TAG, "✅ DIRECT CONNECTION SUCCESSFUL");
@@ -1273,7 +1272,7 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
                 }
             } else {
                 ESP_LOGE(TAG, "❌ Connection failed: %d", event->connect.status);
-                update_connection_status(STATUS_ERROR);
+                update_connection_status("", STATUS_ERROR);
                 
                 if (using_saved_device) {
                     ESP_LOGE(TAG, "❌ Direct connection to saved device failed");
@@ -1318,8 +1317,7 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
             discovered_count = 0; // ADDED: Reset discovered device count
             
             // FIXED: Update status after cleanup
-            update_connection_status(STATUS_ERROR);
-            mark_current_device_validated(false);
+            update_connection_status("", STATUS_ERROR);
             
             if (using_saved_device) {
                 ESP_LOGW(TAG, "⚠️ SAVED DEVICE DISCONNECTED - STARTING RECONNECTION");
@@ -1463,7 +1461,7 @@ void on_ble_sync(void) {
     // Check for saved device configuration first
     if (ble_connect_to_saved_device()) {
         ESP_LOGI(TAG, "🎯 Using saved device configuration - skipping discovery");
-        update_connection_status(STATUS_CONNECTING);
+        update_connection_status("", STATUS_CONNECTING);
         return;
     }
     
@@ -1517,7 +1515,7 @@ static void start_ble_scanning(void) {
                      SCAN_RETRY_DELAY_MS, scan_retry_count, MAX_SCAN_RETRIES);
             
             current_state = BLE_STATE_IDLE;  // Temporary state
-            update_connection_status(STATUS_ERROR);
+            update_connection_status("", STATUS_ERROR);
             
             // Schedule retry
             vTaskDelay(pdMS_TO_TICKS(SCAN_RETRY_DELAY_MS));
@@ -1526,14 +1524,14 @@ static void start_ble_scanning(void) {
             ESP_LOGE(TAG, "❌ Max scan retries exceeded - BLE system may be faulty");
             ESP_LOGE(TAG, "💡 Consider restarting the device or checking BLE configuration");
             current_state = BLE_STATE_IDLE;
-            update_connection_status(STATUS_ERROR);
+            update_connection_status("", STATUS_ERROR);
             // Reset retry counter for next attempt
             scan_retry_count = 0;
         }
     } else {
         ESP_LOGI(TAG, "✅ BLE scanning started successfully");
         ESP_LOGI(TAG, "🔍 Looking for potential ELM327 devices...");
-        update_connection_status(STATUS_SCANNING);
+        update_connection_status("", STATUS_SCANNING);
     }
 }
 
@@ -1561,7 +1559,7 @@ void test_next_device(void) {
 
     
     current_state = BLE_STATE_CONNECTING;
-    update_connection_status(STATUS_CONNECTING);
+    update_connection_status(device->name,STATUS_CONNECTING);
 
     int rc = ble_gap_connect(BLE_OWN_ADDR_PUBLIC, &device->addr, 
                             CONNECTION_TIMEOUT_MS, NULL, 
@@ -1570,7 +1568,7 @@ void test_next_device(void) {
     if (rc != 0) {
         ESP_LOGE(TAG, "❌ Failed to initiate connection: %d", rc);
         current_test_device++;
-        update_connection_status(STATUS_ERROR);
+        update_connection_status(device->name,STATUS_ERROR);
         test_next_device();
     } else {
         ESP_LOGI(TAG, "✅ Connection attempt initiated");

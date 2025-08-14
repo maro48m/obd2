@@ -155,7 +155,7 @@ esp_err_t app_wifi_deinit(void);
 // =============================================================================
 
 // Update connection status (uses connection_status_t from types.h)
-void update_connection_status(connection_status_t status);
+void update_connection_status(const char *name,connection_status_t status);
 
 #ifdef __cplusplus
 } /*extern "C"*/
