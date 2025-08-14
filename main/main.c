@@ -623,54 +623,60 @@ static void handle_long_press_config_operation(void) {
 }
 
 static void save_current_device_to_config(void) {
-    ESP_LOGI(TAG, "💾 SAVING CURRENT DEVICE TO CONFIG");
+    ESP_LOGI(TAG, "💾 SAVING CURRENT ACTIVE DEVICE TO CONFIG");
     
-    // Check if we have current device info and it's validated
+    // Check if we have validated device
     if (!g_current_device_validated) {
         ESP_LOGW(TAG, "⚠️ No validated ELM327 device to save");
-        ESP_LOGW(TAG, "   Connect to an ELM327 device first, then try again");
-        send_ui_pid_update("Config", "No device to save");
+        lvgl_ui_update_pid("Config", "No device to save");
         return;
     }
     
-    if (strlen(g_current_device_name) == 0 || strlen(g_current_device_address) == 0) {
-        ESP_LOGW(TAG, "⚠️ Current device info is incomplete");
-        ESP_LOGW(TAG, "   Name: '%s', Address: '%s'", g_current_device_name, g_current_device_address);
-        send_ui_pid_update("Config", "Device info incomplete");
+    // Get active device from ELM327 module
+    const discovered_device_t* active_device = elm327_get_active_device();
+    
+    if (!active_device) {
+        ESP_LOGE(TAG, "❌ No active device available");
+        lvgl_ui_update_pid("Config", "No active device");
         return;
     }
     
-    ESP_LOGI(TAG, "📱 Current device info:");
-    ESP_LOGI(TAG, "   Name: %s", g_current_device_name);
-    ESP_LOGI(TAG, "   Address: %s", g_current_device_address);
-    ESP_LOGI(TAG, "   Validated: %s", g_current_device_validated ? "YES" : "NO");
-    
-    // Update configuration with current device
-    esp_err_t ret = config_update_discovered_device(
-        g_current_device_name,
-        g_current_device_address,
-        "0000fff0-0000-1000-8000-00805f9b34fb",  // Common ELM327 service UUID
-        "0000fff1-0000-1000-8000-00805f9b34fb",  // Common ELM327 write char UUID
-        "0000fff1-0000-1000-8000-00805f9b34fb",  // Common ELM327 response char UUID
-        CONFIG_RESPONSE_METHOD_NOTIFY
-    );
-    
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "❌ Failed to update configuration: %s", esp_err_to_name(ret));
-        send_ui_pid_update("Config", "Update failed");
+    if (!active_device->detection_complete) {
+        ESP_LOGE(TAG, "❌ Active device detection not complete");
+        lvgl_ui_update_pid("Config", "Detection incomplete");
         return;
     }
+    
+    ESP_LOGI(TAG, "✅ Saving real device configuration:");
+    ESP_LOGI(TAG, "   Device: %s (%s)", active_device->name, active_device->addr_str);
+    ESP_LOGI(TAG, "   Write: %d, Notify: %d, Read: %d", 
+             active_device->working_write_handle,
+             active_device->working_notify_handle, 
+             active_device->working_read_handle);
+    
+    // Create config from active device (using existing function)
+    device_config_t real_config = create_device_config_from_discovery(active_device);
+    
+    ESP_LOGI(TAG, "📋 Generated configuration:");
+    ESP_LOGI(TAG, "   Service: %s", real_config.service_uuid);
+    ESP_LOGI(TAG, "   Write Char: %s", real_config.write_char_uuid);
+    ESP_LOGI(TAG, "   Response Char: %s", real_config.response_char_uuid);
+    ESP_LOGI(TAG, "   Response Method: %s", config_response_method_to_string(real_config.response_method));
     
     // Save to persistent storage
-    ret = config_save();
+    esp_err_t ret = config_set_device(&real_config);
     if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "✅ Current device saved successfully");
-        ESP_LOGI(TAG, "   File size: %zu bytes", config_get_file_size());
-        ESP_LOGI(TAG, "   Device will be remembered on next startup");
-        send_ui_pid_update("Config", "Device saved!");
+        ret = config_save();
+    }
+    
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "✅ REAL DEVICE CONFIG SAVED SUCCESSFULLY");
+        ESP_LOGI(TAG, "   💾 Exact working characteristics saved to flash");
+        ESP_LOGI(TAG, "   ⚡ Next boot will connect directly - no discovery needed");
+        lvgl_ui_update_pid("Config", "Device saved!");
     } else {
-        ESP_LOGE(TAG, "❌ Failed to save configuration: %s", esp_err_to_name(ret));
-        send_ui_pid_update("Config", "Save failed");
+        ESP_LOGE(TAG, "❌ Failed to save: %s", esp_err_to_name(ret));
+        lvgl_ui_update_pid("Config", "Save failed");
     }
 }
 
