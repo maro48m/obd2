@@ -215,11 +215,15 @@ void elm327_handle_notification(uint16_t conn_handle, uint16_t attr_handle, stru
         return;
     }
 
-    if (attr_handle != active_device->working_notify_handle) {
-        ESP_LOGD(TAG, "🔇 FILTERED OUT: Handle %d (expected: %d)", 
+    if (current_state != ELM327_STATE_SMART_DETECTING) {
+        if (attr_handle != active_device->working_notify_handle) {
+            ESP_LOGD(TAG, "🔇 FILTERED OUT: Handle %d (expected: %d)", 
                     attr_handle, active_device->working_notify_handle);
-        ESP_LOGD(TAG, "   This prevents doubled responses from unused subscriptions");
-        return; // Silently ignore responses from other handles
+            ESP_LOGD(TAG, "   This prevents doubled responses from unused subscriptions");
+            return; // Filter only during normal operation
+        }
+    } else {
+        ESP_LOGI(TAG, "🧠 SMART DETECTION MODE: Processing notification from handle %d", attr_handle);
     }
     
     // Extract data from mbuf

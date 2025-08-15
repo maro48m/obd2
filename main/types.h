@@ -183,7 +183,9 @@ typedef struct {
     float pre_offset;          // Applied before scaling
     float scale;
     float post_offset;         // Applied after scaling
+    uint8_t decimal_places;
     pid_parse_fn_t parse_fn;
+    bool is_supported;
 } pid_info_t;
 
 // =============================================================================

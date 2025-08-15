@@ -734,7 +734,7 @@ void update_connection_status(const char *name,connection_status_t status) {
 }
 
 void obd2_task(void *arg) {
-    int pid_index = 0;  // Keep at 0 - application queries only one specific PID
+    int pid_index = 15;  // Keep at 15 - application queries only one specific PID
     int connection_check_count = 0;
     int successful_requests = 0;
     int failed_requests = 0;
