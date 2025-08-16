@@ -990,7 +990,11 @@ static void send_next_init_command(void) {
         "ATL0",   // Linefeeds off  
         "ATS0",   // Spaces off
         "ATH0",   // Headers off
-        "ATSP0"   // Auto protocol
+        "ATSP0",// Auto protocol
+        "0100",         // *** PID Discovery: PIDs 01-20 support ***
+        "0120",         // *** PID Discovery: PIDs 21-40 support ***
+        "0140",         // *** PID Discovery: PIDs 41-60 support ***
+        "0160"         // *** PID Discovery: PIDs 61-80 support ***
     };
     
     if (validation_step < sizeof(init_commands) / sizeof(init_commands[0])) {
