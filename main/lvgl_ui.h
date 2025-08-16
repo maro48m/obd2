@@ -35,6 +35,8 @@ void show_connection_info_screen(connection_status_t status, const char* device_
 void show_no_device_screen(const char* error_message);
 void show_pid_display_screen(pid_display_type_t display_type);
 void show_settings_screen(void);
+void show_wifi_qr_screen(const char* ssid, const char* password, 
+                                 const char* qr_content, void (*cancel_callback)(void));
 
 // =============================================================================
 // PID UPDATE FUNCTIONS FOR SPECIFIC DISPLAY TYPES
@@ -48,8 +50,7 @@ void update_pid_bar(const char *pid_name, const char *value, float min_val, floa
 // SETTINGS SCREEN FUNCTIONS
 // =============================================================================
 
-void generate_qr_code_for_settings(void);
-void handle_settings_interaction(void);
+void return_to_operating_screen(void);
 
 // =============================================================================
 // SCREEN TRANSITION FUNCTIONS

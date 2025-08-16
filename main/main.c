@@ -32,6 +32,8 @@
 #include "esp_lcd_st77916.h"
 #endif
 
+#include "ui_types.h"
+
 static const char *TAG = "MAIN";
 static bool wifi_initialized = false;
 
@@ -44,36 +46,6 @@ static bool wifi_initialized = false;
 
 #define UI_QUEUE_SIZE 10
 
-// UI command types
-typedef enum {
-    UI_CMD_UPDATE_CONNECTION_STATUS,
-    UI_CMD_SHOW_PID_SCREEN,
-    UI_CMD_UPDATE_PID_VALUE,
-    UI_CMD_SHOW_NO_DEVICE_SCREEN,
-    UI_CMD_SHOW_CONNECTION_INFO
-} ui_command_type_t;
-
-// UI command structure
-typedef struct {
-    ui_command_type_t cmd_type;
-    union {
-        struct {
-            connection_status_t status;
-            char device_name[64];
-            char details[128];
-        } connection_info;
-        struct {
-            pid_display_type_t mode;
-        } pid_screen;
-        struct {
-            char name[32];
-            char value[32];
-        } pid_value;
-        struct {
-            char message[128];
-        } no_device;
-    } data;
-} ui_command_t;
 
 esp_lcd_touch_handle_t tp = NULL;
 int screen_off_time = SCREEN_OFF_TIMEOUT;
@@ -105,6 +77,19 @@ static void clear_device_config(void);
 static void send_ui_command(const ui_command_t *cmd);
 static void send_ui_connection_update(connection_status_t status, const char* device_name, const char* details);
 static void send_ui_pid_update(const char* name, const char* value);
+
+
+
+static bool wifi_ap_active = false;
+static char wifi_ap_ssid[32];
+static char wifi_ap_password[64];
+
+// Forward declarations for WiFi AP functionality
+static void start_wifi_ap_with_random_credentials(void);
+static void stop_wifi_ap(void);
+static void generate_random_string(char* buffer, size_t length, bool alphanumeric_only);
+static void show_wlan_qr_screen(void);
+static void wifi_ap_event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data);
 
 // UI command sending functions
 static void send_ui_command(const ui_command_t *cmd) {
@@ -317,7 +302,7 @@ void touch_lcd_cb(lv_indev_t *indev, lv_indev_data_t *data) {
                 ESP_LOGI(TAG, "   Will perform config operation on release");
                 
                 // Show visual feedback via UI command
-                send_ui_pid_update("Long Press", "Config Operation");
+                //send_ui_pid_update("Long Press", "Config Operation");
             }
         }
         
@@ -556,6 +541,16 @@ lv_display_t *init_display()
     return disp;
 }
 
+void screen_off_timer(void *arg) {
+    screen_off_time--;
+    if (screen_off_time <= 0 && screen_off_time > -9999) {
+        ESP_LOGI(TAG, "💤 SCREEN OFF TIMER TRIGGERED");
+        ESP_LOGI(TAG, "   Turning off backlight after %d seconds", SCREEN_OFF_TIMEOUT);
+        gpio_set_level(PIN_NUM_BK_LIGHT, LCD_BK_LIGHT_OFF_LEVEL);
+        screen_off_time = -9999;
+    }
+}
+
 static void init_configuration_system(void) {
     ESP_LOGI(TAG, "🔧 INITIALIZING CONFIGURATION SYSTEM");
     
@@ -601,20 +596,19 @@ static void init_configuration_system(void) {
 }
 
 static void handle_long_press_config_operation(void) {
-    ESP_LOGI(TAG, "⚙️ HANDLING LONG PRESS CONFIG OPERATION");
+    ESP_LOGI(TAG, "📶 HANDLING LONG PRESS - STARTING WIFI AP SETUP");
     
-    // Check if we have a valid device configuration stored
-    bool has_stored_config = config_is_device_valid();
-    
-    if (has_stored_config) {
-        // Clear existing configuration
-        ESP_LOGI(TAG, "🗑️ Stored configuration found - CLEARING CONFIG");
-        clear_device_config();
-    } else {
-        // Save current device
-        ESP_LOGI(TAG, "💾 No stored configuration - SAVING CURRENT DEVICE");
-        save_current_device_to_config();
+    if (wifi_ap_active) {
+        ESP_LOGI(TAG, "⚠️ WiFi AP already active, stopping first");
+        stop_wifi_ap();
+        return;
     }
+    
+    // Start WiFi AP with random credentials
+    start_wifi_ap_with_random_credentials();
+    
+    // Show QR code screen
+    show_wlan_qr_screen();
 }
 
 static void save_current_device_to_config(void) {
@@ -835,14 +829,38 @@ void obd2_task(void *arg) {
     }
 }
 
-void screen_off_timer(void *arg) {
-    screen_off_time--;
-    if (screen_off_time <= 0 && screen_off_time > -9999) {
-        ESP_LOGI(TAG, "💤 SCREEN OFF TIMER TRIGGERED");
-        ESP_LOGI(TAG, "   Turning off backlight after %d seconds", SCREEN_OFF_TIMEOUT);
-        gpio_set_level(PIN_NUM_BK_LIGHT, LCD_BK_LIGHT_OFF_LEVEL);
-        screen_off_time = -9999;
+void obd2_response_cb(const char *pid, const char *value) {
+    ESP_LOGI(TAG, "📊 OBD2 Response: %s = %s", pid ? pid : "Unknown", value ? value : "No data");
+    
+    // Update debug info
+    snprintf(debug_info.current_status, sizeof(debug_info.current_status), "Data: %s", value ? value : "None");
+    debug_info.last_status_update = esp_timer_get_time() / 1000;
+    
+    if (current_connection_status != STATUS_CONNECTED) {
+        update_connection_status("", STATUS_CONNECTED);
     }
+
+    // Update UI via command queue (thread-safe)
+    if (pid && value) {
+        send_ui_pid_update(pid, value);
+    }
+
+    clear_obd2_static_buffers();
+    // Perform memory cleanup after each response to prevent accumulation
+    if (memory_critical_mode || esp_get_free_heap_size() < MIN_HEAP_THRESHOLD) {
+        cleanup_memory();
+    }
+}
+
+// Legacy function for compatibility - now uses UI command queue
+void update_pid_value(const char *name, const char *value) {
+    if (!name || !value) {
+        ESP_LOGE(TAG, "❌ Invalid PID name or value");
+        return;
+    }
+
+    ESP_LOGI(TAG, "📊 Legacy PID update: %s = %s", name, value);
+    send_ui_pid_update(name, value);
 }
 
 void display_task(void *arg) {
@@ -1142,36 +1160,145 @@ esp_err_t app_wifi_deinit(void) {
     return ESP_OK;
 }
 
-void obd2_response_cb(const char *pid, const char *value) {
-    ESP_LOGI(TAG, "📊 OBD2 Response: %s = %s", pid ? pid : "Unknown", value ? value : "No data");
+static void start_wifi_ap_with_random_credentials(void) {
+    ESP_LOGI(TAG, "🔧 Starting WiFi AP with random credentials");
     
-    // Update debug info
-    snprintf(debug_info.current_status, sizeof(debug_info.current_status), "Data: %s", value ? value : "None");
-    debug_info.last_status_update = esp_timer_get_time() / 1000;
+    // Generate random SSID (8 chars + "OBD2_" prefix)
+    strcpy(wifi_ap_ssid, "OBD2_");
+    generate_random_string(&wifi_ap_ssid[5], 8, true);
     
-    if (current_connection_status != STATUS_CONNECTED) {
-        update_connection_status("", STATUS_CONNECTED);
+    // Generate random password (12 characters)
+    generate_random_string(wifi_ap_password, 12, true);
+    
+    ESP_LOGI(TAG, "📶 Generated credentials:");
+    ESP_LOGI(TAG, "   SSID: %s", wifi_ap_ssid);
+    ESP_LOGI(TAG, "   Password: %s", wifi_ap_password);
+    
+    // Initialize WiFi using existing function if not already done
+    if (!wifi_initialized) {
+        esp_err_t ret = app_wifi_init();
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "❌ Failed to initialize WiFi: %s", esp_err_to_name(ret));
+            return;
+        }
     }
-
-    // Update UI via command queue (thread-safe)
-    if (pid && value) {
-        send_ui_pid_update(pid, value);
-    }
-
-    clear_obd2_static_buffers();
-    // Perform memory cleanup after each response to prevent accumulation
-    if (memory_critical_mode || esp_get_free_heap_size() < MIN_HEAP_THRESHOLD) {
-        cleanup_memory();
-    }
+    
+    // Stop WiFi if running and switch to AP mode
+    esp_wifi_stop();
+    
+    // Create AP netif (existing init created STA netif)
+    esp_netif_create_default_wifi_ap();
+    
+    // Register AP event handler
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_ap_event_handler, NULL));
+    
+    // Configure WiFi AP
+    wifi_config_t wifi_config = {
+        .ap = {
+            .ssid_len = strlen(wifi_ap_ssid),
+            .channel = 1,
+            .password = "",
+            .max_connection = 4,
+            .authmode = WIFI_AUTH_WPA2_PSK,
+            .pmf_cfg = {
+                .required = false,
+            },
+        },
+    };
+    
+    // Copy SSID and password
+    strcpy((char*)wifi_config.ap.ssid, wifi_ap_ssid);
+    strcpy((char*)wifi_config.ap.password, wifi_ap_password);
+    
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi_config));
+    ESP_ERROR_CHECK(esp_wifi_start());
+    
+    wifi_ap_active = true;
+    ESP_LOGI(TAG, "✅ WiFi AP started successfully");
 }
 
-// Legacy function for compatibility - now uses UI command queue
-void update_pid_value(const char *name, const char *value) {
-    if (!name || !value) {
-        ESP_LOGE(TAG, "❌ Invalid PID name or value");
+static void stop_wifi_ap(void) {
+    if (!wifi_ap_active) {
         return;
     }
+    
+    ESP_LOGI(TAG, "🛑 Stopping WiFi AP");
+    
+    // Unregister AP event handler
+    esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_ap_event_handler);
+    
+    // Stop WiFi
+    esp_wifi_stop();
+    wifi_ap_active = false;
+    
+    // Note: We don't call app_wifi_deinit() here because that would fully 
+    // deinitialize WiFi which might be needed for other functionality.
+    // The WiFi remains initialized but stopped.
+    
+    // Return to normal operation screen
+    return_to_operating_screen();
+    ESP_LOGI(TAG, "✅ WiFi AP stopped, returned to operating screen");
+}
 
-    ESP_LOGI(TAG, "📊 Legacy PID update: %s = %s", name, value);
-    send_ui_pid_update(name, value);
+static void generate_random_string(char* buffer, size_t length, bool alphanumeric_only) {
+    const char charset[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    const size_t charset_size = strlen(charset);
+    
+    // Use ESP32's hardware random number generator
+    for (size_t i = 0; i < length; i++) {
+        uint32_t random_val = esp_random();
+        buffer[i] = charset[random_val % charset_size];
+    }
+    buffer[length] = '\0';
+}
+
+static void show_wlan_qr_screen(void) {
+    ESP_LOGI(TAG, "📱 Showing WiFi QR code screen");
+    
+    // Create WiFi QR code content
+    char qr_content[256];
+    snprintf(qr_content, sizeof(qr_content), 
+             "WIFI:T:WPA;S:%s;P:%s;H:false;", 
+             wifi_ap_ssid, wifi_ap_password);
+    
+    ESP_LOGI(TAG, "🔲 QR Code content: %s", qr_content);
+    
+    // Show the WiFi configuration screen with QR code
+    show_wifi_qr_screen(wifi_ap_ssid, wifi_ap_password, qr_content, stop_wifi_ap);
+}
+
+static void wifi_ap_event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data) {
+    if (event_base == WIFI_EVENT) {
+        switch (event_id) {
+            case WIFI_EVENT_AP_START:
+                ESP_LOGI(TAG, "📶 WiFi AP started");
+                break;
+                
+            case WIFI_EVENT_AP_STOP:
+                ESP_LOGI(TAG, "📶 WiFi AP stopped");
+                break;
+                
+            case WIFI_EVENT_AP_STACONNECTED:
+                {
+                    wifi_event_ap_staconnected_t* event = (wifi_event_ap_staconnected_t*) event_data;
+                    ESP_LOGI(TAG, "📱 Device connected to AP - MAC: %02x:%02x:%02x:%02x:%02x:%02x", 
+                             event->mac[0], event->mac[1], event->mac[2], 
+                             event->mac[3], event->mac[4], event->mac[5]);
+                }
+                break;
+                
+            case WIFI_EVENT_AP_STADISCONNECTED:
+                {
+                    wifi_event_ap_stadisconnected_t* event = (wifi_event_ap_stadisconnected_t*) event_data;
+                    ESP_LOGI(TAG, "📱 Device disconnected from AP - MAC: %02x:%02x:%02x:%02x:%02x:%02x", 
+                             event->mac[0], event->mac[1], event->mac[2], 
+                             event->mac[3], event->mac[4], event->mac[5]);
+                }
+                break;
+                
+            default:
+                break;
+        }
+    }
 }

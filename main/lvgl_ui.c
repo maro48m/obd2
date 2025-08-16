@@ -20,7 +20,7 @@ static lv_obj_t *no_device_screen = NULL;
 static lv_obj_t *pid_gauge_screen = NULL;
 static lv_obj_t *pid_numeric_screen = NULL;
 static lv_obj_t *pid_bar_screen = NULL;
-static lv_obj_t *settings_screen = NULL;
+static lv_obj_t *wifi_qr_screen = NULL;
 
 
 
@@ -52,10 +52,13 @@ static lv_obj_t *bar_widget = NULL;
 static lv_obj_t *bar_value_label = NULL;
 static lv_obj_t *bar_range_label = NULL;
 
-// Settings screen widgets
-static lv_obj_t *settings_title_label = NULL;
-static lv_obj_t *settings_qr_label = NULL;
-static lv_obj_t *settings_instructions_label = NULL;
+static lv_obj_t *wifi_qr_title_label = NULL;
+static lv_obj_t *wifi_qr_code = NULL;
+static lv_obj_t *wifi_ssid_label = NULL;
+static lv_obj_t *wifi_password_label = NULL;
+static lv_obj_t *wifi_cancel_button = NULL;
+static lv_obj_t *wifi_instructions_label = NULL;
+static void (*wifi_cancel_callback_func)(void) = NULL;
 
 static bool screens_initialized = false;
 
@@ -65,8 +68,10 @@ static void create_no_device_screen(void);
 static void create_pid_gauge_screen(void);
 static void create_pid_numeric_screen(void);
 static void create_pid_bar_screen(void);
-static void create_settings_screen(void);
 static const char* connection_status_to_string(connection_status_t status);
+
+static void create_wifi_qr_screen(void);
+static void wifi_cancel_button_event_cb(lv_event_t * e);
 
 void init_screen() {
     ESP_LOGI(LVGL_TAG, "Initializing LVGL UI system");
@@ -84,7 +89,7 @@ void init_screen() {
     create_pid_gauge_screen();
     create_pid_numeric_screen();
     create_pid_bar_screen();
-    create_settings_screen();
+    create_wifi_qr_screen();
     
     screens_initialized = true;
     
@@ -137,8 +142,8 @@ void transition_to_screen(screen_type_t screen_type) {
         case SCREEN_PID_BAR:
             lv_scr_load(pid_bar_screen);
             break;
-        case SCREEN_SETTINGS:
-            lv_scr_load(settings_screen);
+        case SCREEN_WIFI_QR:
+            lv_scr_load(wifi_qr_screen);
             break;
     }
     
@@ -374,50 +379,6 @@ static void create_pid_bar_screen(void) {
     lv_scr_load(pid_bar_screen);
 }
 
-static void create_settings_screen(void) {
-    if (settings_screen)
-    {
-        return;
-    }
-    settings_screen = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(settings_screen, lv_color_hex(0x000000), 0);
-    
-    // Title
-    settings_title_label = lv_label_create(settings_screen);
-    lv_label_set_text(settings_title_label, "Settings & Configuration");
-    lv_obj_set_style_text_color(settings_title_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(settings_title_label, &lv_font_montserrat_16, 0);
-    lv_obj_align(settings_title_label, LV_ALIGN_TOP_MID, 0, 20);
-    
-    // QR Code placeholder (simplified representation)
-    settings_qr_label = lv_label_create(settings_screen);
-    lv_label_set_text(settings_qr_label, 
-        "█████████████████████\n"
-        "█ ▄▄▄▄▄ █▀▄█▄ ▄▄▄▄▄ █\n"
-        "█ █   █ █▄▀▄▀ █   █ █\n"
-        "█ █▄▄▄█ █▄█▀▄ █▄▄▄█ █\n"
-        "█▄▄▄▄▄▄▄█ ▀ █▄▄▄▄▄▄▄█\n"
-        "█▀█▄█▄▄▄▄█▄▄▄▀▀█▄▀▄██\n"
-        "█▄  ▄█▄██ ▀▄▄▄ ▄▄▄▄▄█\n"
-        "█▄▄▄▄▄▄▄█▄█▄█▄▄▄▄▄▄▄█\n"
-        "█████████████████████");
-    lv_obj_set_style_text_color(settings_qr_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(settings_qr_label, &lv_font_unscii_8, 0);
-    lv_obj_align(settings_qr_label, LV_ALIGN_CENTER, 0, -10);
-    
-    // Instructions
-    settings_instructions_label = lv_label_create(settings_screen);
-    lv_label_set_text(settings_instructions_label, 
-        "Scan QR code to configure\n"
-        "WiFi, PID settings, and more\n\n"
-        "Touch anywhere to return");
-    lv_obj_set_style_text_color(settings_instructions_label, lv_color_hex(0xCCCCCC), 0);
-    lv_obj_set_style_text_font(settings_instructions_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_align(settings_instructions_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(settings_instructions_label, LV_ALIGN_BOTTOM_MID, 0, -20);
-    
-    lv_scr_load(settings_screen);
-}
 
 // Screen transition functions
 void show_connection_info_screen(connection_status_t status, const char* device_name, const char* details) {
@@ -487,13 +448,6 @@ void show_pid_display_screen(pid_display_type_t display_type) {
     }
 }
 
-void show_settings_screen(void) {
-    if (current_screen_type != SCREEN_SETTINGS) {
-        transition_to_screen(SCREEN_SETTINGS);
-    }
-}
-
-
 
 void update_pid_numeric(const char *pid_name, const char *value, const char *unit) {
     if (!numeric_title_label || !numeric_value_label || !numeric_unit_label) return;
@@ -547,13 +501,124 @@ static const char* connection_status_to_string(connection_status_t status) {
     }
 }
 
-void generate_qr_code_for_settings(void) {
-    // This would generate a real QR code in a full implementation
-    // For now, we'll use the placeholder QR code
-    ESP_LOGI(LVGL_TAG, "QR code generated for settings access");
+
+static void create_wifi_qr_screen(void) {
+    if (wifi_qr_screen) {
+        return;
+    }
+    
+    ESP_LOGI(LVGL_TAG, "Creating WiFi QR code screen");
+    
+    wifi_qr_screen = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(wifi_qr_screen, lv_color_hex(0x000000), 0);
+    
+    // Title
+    wifi_qr_title_label = lv_label_create(wifi_qr_screen);
+    lv_label_set_text(wifi_qr_title_label, "WiFi Configuration");
+    lv_obj_set_style_text_color(wifi_qr_title_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(wifi_qr_title_label, &lv_font_montserrat_18, 0);
+    lv_obj_align(wifi_qr_title_label, LV_ALIGN_TOP_MID, 0, 10);
+    
+    // QR Code widget
+    wifi_qr_code = lv_qrcode_create(wifi_qr_screen);
+    lv_obj_set_size(wifi_qr_code, 120, 120);
+    lv_obj_align(wifi_qr_code, LV_ALIGN_CENTER, 0, -30);
+    lv_obj_set_style_bg_color(wifi_qr_code, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_color(wifi_qr_code, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_width(wifi_qr_code, 2, 0);
+    
+    // SSID label
+    wifi_ssid_label = lv_label_create(wifi_qr_screen);
+    lv_obj_set_style_text_color(wifi_ssid_label, lv_color_hex(0x00A8FF), 0);
+    lv_obj_set_style_text_font(wifi_ssid_label, &lv_font_montserrat_12, 0);
+    lv_obj_align(wifi_ssid_label, LV_ALIGN_CENTER, 0, 70);
+    
+    // Password label
+    wifi_password_label = lv_label_create(wifi_qr_screen);
+    lv_obj_set_style_text_color(wifi_password_label, lv_color_hex(0xCCCCCC), 0);
+    lv_obj_set_style_text_font(wifi_password_label, &lv_font_montserrat_12, 0);
+    lv_obj_align(wifi_password_label, LV_ALIGN_CENTER, 0, 90);
+    
+    // Instructions
+    wifi_instructions_label = lv_label_create(wifi_qr_screen);
+    lv_label_set_text(wifi_instructions_label, "Scan QR code to connect to WiFi AP");
+    lv_obj_set_style_text_color(wifi_instructions_label, lv_color_hex(0x888888), 0);
+    lv_obj_set_style_text_font(wifi_instructions_label, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_align(wifi_instructions_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(wifi_instructions_label, LV_ALIGN_BOTTOM_MID, 0, -60);
+    
+    // Cancel button
+    wifi_cancel_button = lv_btn_create(wifi_qr_screen);
+    lv_obj_set_size(wifi_cancel_button, 100, 35);
+    lv_obj_align(wifi_cancel_button, LV_ALIGN_BOTTOM_MID, 0, -20);
+    lv_obj_set_style_bg_color(wifi_cancel_button, lv_color_hex(0xFF4444), 0);
+    lv_obj_set_style_bg_color(wifi_cancel_button, lv_color_hex(0xFF6666), LV_STATE_PRESSED);
+    
+    lv_obj_t *cancel_label = lv_label_create(wifi_cancel_button);
+    lv_label_set_text(cancel_label, "Cancel");
+    lv_obj_set_style_text_color(cancel_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(cancel_label);
+    
+    // Add button event
+    lv_obj_add_event_cb(wifi_cancel_button, wifi_cancel_button_event_cb, LV_EVENT_CLICKED, NULL);
+    
+    ESP_LOGI(LVGL_TAG, "WiFi QR screen created successfully");
 }
 
-void handle_settings_interaction(void) {
-    // Handle user interaction with settings screen
-    ESP_LOGI(LVGL_TAG, "Settings screen interaction");
+// Cancel button event handler
+static void wifi_cancel_button_event_cb(lv_event_t * e) {
+    ESP_LOGI(LVGL_TAG, "WiFi QR cancel button pressed");
+    
+    if (wifi_cancel_callback_func) {
+        wifi_cancel_callback_func();
+    }
+}
+
+// Public function to show WiFi QR screen
+void show_wifi_qr_screen(const char* ssid, const char* password, 
+                                 const char* qr_content, void (*cancel_callback)(void)) {
+    ESP_LOGI(LVGL_TAG, "Showing WiFi QR screen");
+    ESP_LOGI(LVGL_TAG, "SSID: %s", ssid);
+    ESP_LOGI(LVGL_TAG, "Password: %s", password);
+    ESP_LOGI(LVGL_TAG, "QR Content: %s", qr_content);
+    
+    // Store cancel callback
+    wifi_cancel_callback_func = cancel_callback;
+    
+    // Update QR code
+    if (wifi_qr_code && qr_content) {
+        lv_qrcode_update(wifi_qr_code, qr_content, strlen(qr_content));
+    }
+    
+    // Update labels
+    if (wifi_ssid_label && ssid) {
+        lv_label_set_text_fmt(wifi_ssid_label, "SSID: %s", ssid);
+    }
+    
+    if (wifi_password_label && password) {
+        lv_label_set_text_fmt(wifi_password_label, "Password: %s", password);
+    }
+    
+    // Switch to WiFi QR screen
+    transition_to_screen(SCREEN_WIFI_QR);
+}
+
+// Function to return to operating screen
+void return_to_operating_screen(void) {
+    ESP_LOGI(LVGL_TAG, "Returning to operating screen");
+    
+    // Clear callback
+    wifi_cancel_callback_func = NULL;
+    
+    // Return to appropriate screen based on current state
+    // You can customize this logic based on your app's state
+    if (pid_numeric_screen) {
+        // Return to PID numeric display (main operating screen)
+        show_pid_display_screen(PID_DISPLAY_NUMERIC);
+        ESP_LOGI(LVGL_TAG, "Returned to PID numeric screen");
+    } else {
+        // Fallback to connection screen
+        show_connection_info_screen(STATUS_SCANNING, "OBD2 Scanner", "Ready");
+        ESP_LOGI(LVGL_TAG, "Returned to connection screen");
+    }
 }

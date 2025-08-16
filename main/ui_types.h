@@ -20,7 +20,7 @@ typedef enum {
     SCREEN_PID_GAUGE,
     SCREEN_PID_NUMERIC,
     SCREEN_PID_BAR,
-    SCREEN_SETTINGS
+    SCREEN_WIFI_QR
 } screen_type_t;
 
 // PID display types
@@ -68,6 +68,38 @@ typedef struct {
     char error_message[128];
     uint32_t timestamp;
 } deferred_transition_t;
+
+
+// UI command types
+typedef enum {
+    UI_CMD_UPDATE_CONNECTION_STATUS,
+    UI_CMD_SHOW_PID_SCREEN,
+    UI_CMD_UPDATE_PID_VALUE,
+    UI_CMD_SHOW_NO_DEVICE_SCREEN,
+    UI_CMD_SHOW_CONNECTION_INFO
+} ui_command_type_t;
+
+// UI command structure
+typedef struct {
+    ui_command_type_t cmd_type;
+    union {
+        struct {
+            connection_status_t status;
+            char device_name[64];
+            char details[128];
+        } connection_info;
+        struct {
+            pid_display_type_t mode;
+        } pid_screen;
+        struct {
+            char name[32];
+            char value[32];
+        } pid_value;
+        struct {
+            char message[128];
+        } no_device;
+    } data;
+} ui_command_t;
 
 // =============================================================================
 // UI CONFIGURATION CONSTANTS
