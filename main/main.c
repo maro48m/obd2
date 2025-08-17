@@ -46,6 +46,7 @@ static bool wifi_initialized = false;
 
 #define UI_QUEUE_SIZE 10
 
+static size_t initial_heap = 0;
 
 esp_lcd_touch_handle_t tp = NULL;
 int screen_off_time = SCREEN_OFF_TIMEOUT;
@@ -147,6 +148,7 @@ static void cleanup_memory(void) {
     vTaskDelay(pdMS_TO_TICKS(5));
     
     size_t after = esp_get_free_heap_size();
+    
     ESP_LOGI(TAG, "🧹 Memory: %zu → %zu bytes", before, after);
 }
 
@@ -935,6 +937,7 @@ void display_task(void *arg) {
 
 void app_main(void) {
     uint32_t app_start_time = esp_timer_get_time() / 1000;
+    memory_track_start();
     
     ESP_LOGI(TAG, "🚀 ESP32 OBD2 SCANNER STARTING");
     ESP_LOGI(TAG, "=== SYSTEM INFORMATION ===");
@@ -947,6 +950,7 @@ void app_main(void) {
     // Initialize NVS
     ESP_LOGI(TAG, "💾 Initializing NVS Flash");
     esp_err_t ret = nvs_flash_init();
+    memory_track_checkpoint("After NVS");
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_LOGW(TAG, "   NVS partition was truncated, erasing...");
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -967,7 +971,7 @@ void app_main(void) {
 
     // CONFIGURATION SYSTEM - Initialize early to load device settings
     init_configuration_system();
-
+    memory_track_checkpoint("After config");
     // Initialize display first for visual feedback
     ESP_LOGI(TAG, "🖥️ Initializing display system");
     lv_display_t *disp = init_display();
@@ -977,7 +981,7 @@ void app_main(void) {
         while (true) vTaskDelay(portMAX_DELAY);
     }
     ESP_LOGI(TAG, "✅ Display system ready");
-
+    memory_track_checkpoint("After display");
     // Install LVGL tick timer
     ESP_LOGI(TAG, "⏰ Installing LVGL tick timer");
     esp_timer_create_args_t lvgl_timer_args = {
@@ -988,12 +992,12 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_timer_create(&lvgl_timer_args, &lvgl_timer));
     ESP_ERROR_CHECK(esp_timer_start_periodic(lvgl_timer, LVGL_TICK_RATE_MS * 1000));
     ESP_LOGI(TAG, "✅ LVGL tick timer running (%d ms period)", LVGL_TICK_RATE_MS);
-
+    memory_track_checkpoint("After lvgl timer");
     // Initialize UI
     ESP_LOGI(TAG, "🎨 Initializing user interface");
     init_screen();
     ESP_LOGI(TAG, "✅ User interface ready");
-    
+    memory_track_checkpoint("After LVGL screens");
     // Install screen off timer
     ESP_LOGI(TAG, "💤 Installing screen off timer");
     esp_timer_create_args_t screen_timer_args = {
@@ -1004,22 +1008,23 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_timer_create(&screen_timer_args, &screen_timer));
     ESP_ERROR_CHECK(esp_timer_start_periodic(screen_timer, 1000000)); // 1 second
     ESP_LOGI(TAG, "✅ Screen off timer running (%d second timeout)", SCREEN_OFF_TIMEOUT);
-
+    memory_track_checkpoint("After screen off timers");
     // Initialize ELM327 module
     ESP_LOGI(TAG, "🔧 Initializing ELM327 module");
     ESP_ERROR_CHECK(elm327_init());
     ESP_LOGI(TAG, "✅ ELM327 module ready");
-    
+    memory_track_checkpoint("After elm init");
     // Initialize OBD2 with response callback
     ESP_LOGI(TAG, "🚗 Initializing OBD2 module");
     ESP_ERROR_CHECK(obd2_init(obd2_response_cb));
     ESP_LOGI(TAG, "✅ OBD2 module ready");
+    memory_track_checkpoint("After obd2 init");
 
     // Initialize BLE (this will start scanning automatically)
     ESP_LOGI(TAG, "📡 Initializing BLE module");
     ESP_ERROR_CHECK(ble_init());
     ESP_LOGI(TAG, "✅ BLE module ready and scanning started");
-
+    memory_track_checkpoint("After ble init");
     // Create display task FIRST (it handles all LVGL operations)
     ESP_LOGI(TAG, "🔧 Creating display task");
     BaseType_t task_result = xTaskCreate(display_task, "display_task", 8192, NULL, 5, NULL); // Higher priority
@@ -1029,19 +1034,20 @@ void app_main(void) {
     } else {
         ESP_LOGI(TAG, "✅ Display task created successfully");
     }
-
+    memory_track_checkpoint("After display task");
     // Create OBD2 task
     ESP_LOGI(TAG, "🔧 Creating OBD2 task");
     task_result = xTaskCreate(obd2_task, "obd2_task", 8192, NULL, 4, NULL); // Lower priority
     if (task_result != pdPASS) {
-        ESP_LOGE(TAG, "❌ Failed to create OBD2 task");
+        ESP_LOGE(TAG, "❌ Failed to create OBD2 task %d",task_result);
     } else {
         ESP_LOGI(TAG, "✅ OBD2 task created successfully");
     }
-
+    memory_track_checkpoint("After obd2 task");
     uint32_t init_complete_time = esp_timer_get_time() / 1000;
     uint32_t init_duration = init_complete_time - app_start_time;
-    
+    memory_track_detailed("init finished");
+
     ESP_LOGI(TAG, "🎉 INITIALIZATION COMPLETE");
     ESP_LOGI(TAG, "=== STARTUP SUMMARY ===");
     ESP_LOGI(TAG, "   Initialization time: %lu.%03lu seconds", init_duration / 1000, init_duration % 1000);
@@ -1162,13 +1168,14 @@ esp_err_t app_wifi_deinit(void) {
 
 static void start_wifi_ap_with_random_credentials(void) {
     ESP_LOGI(TAG, "🔧 Starting WiFi AP with random credentials");
-    
+    memory_track_detailed("wifi init");
     // Generate random SSID (8 chars + "OBD2_" prefix)
     strcpy(wifi_ap_ssid, "OBD2_");
     generate_random_string(&wifi_ap_ssid[5], 8, true);
     
     // Generate random password (12 characters)
     generate_random_string(wifi_ap_password, 12, true);
+    memory_track_checkpoint("wifi 2");
     
     ESP_LOGI(TAG, "📶 Generated credentials:");
     ESP_LOGI(TAG, "   SSID: %s", wifi_ap_ssid);
@@ -1182,12 +1189,15 @@ static void start_wifi_ap_with_random_credentials(void) {
             return;
         }
     }
+    memory_track_checkpoint("after wifi init");
     
     // Stop WiFi if running and switch to AP mode
     esp_wifi_stop();
+    memory_track_checkpoint("after wifi stop");
     
     // Create AP netif (existing init created STA netif)
     esp_netif_create_default_wifi_ap();
+    memory_track_checkpoint("after wifi create ap");
     
     // Register AP event handler
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_ap_event_handler, NULL));
@@ -1213,6 +1223,7 @@ static void start_wifi_ap_with_random_credentials(void) {
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi_config));
     ESP_ERROR_CHECK(esp_wifi_start());
+    memory_track_detailed("after wifi START");
     
     wifi_ap_active = true;
     ESP_LOGI(TAG, "✅ WiFi AP started successfully");
@@ -1300,5 +1311,60 @@ static void wifi_ap_event_handler(void* arg, esp_event_base_t event_base, int32_
             default:
                 break;
         }
+    }
+}
+
+
+void memory_track_start(void) {
+    initial_heap = esp_get_free_heap_size();
+    ESP_LOGI(TAG, "🔍 MEMORY TRACKING STARTED");
+    ESP_LOGI(TAG, "   Initial free heap: %zu KB", initial_heap / 1024);
+}
+
+/**
+ * @brief Check memory at any point during initialization
+ */
+void memory_track_checkpoint(const char* checkpoint_name) {
+    size_t current_heap = esp_get_free_heap_size();
+    size_t used_since_start = initial_heap - current_heap;
+    
+    ESP_LOGI(TAG, "📍 CHECKPOINT: %s", checkpoint_name);
+    ESP_LOGI(TAG, "   Current free heap: %zu KB", current_heap / 1024);
+    ESP_LOGI(TAG, "   Used since start:  %zu KB", used_since_start / 1024);
+    
+    // Flag concerning memory usage
+    if (used_since_start > 50000) {  // More than 50KB used
+        ESP_LOGW(TAG, "   ⚠️ HIGH memory usage at this checkpoint!");
+    }
+    
+    if (current_heap < 50000) {  // Less than 50KB remaining
+        ESP_LOGE(TAG, "   🚨 CRITICAL memory remaining!");
+    }
+}
+
+/**
+ * @brief Detailed memory analysis at specific point
+ */
+void memory_track_detailed(const char* checkpoint_name) {
+    size_t current_heap = esp_get_free_heap_size();
+    size_t min_heap = esp_get_minimum_free_heap_size();
+    size_t used_since_start = initial_heap - current_heap;
+    
+    ESP_LOGI(TAG, "🔬 DETAILED CHECKPOINT: %s", checkpoint_name);
+    ESP_LOGI(TAG, "   Current free:      %zu KB", current_heap / 1024);
+    ESP_LOGI(TAG, "   Minimum reached:   %zu KB", min_heap / 1024);
+    ESP_LOGI(TAG, "   Used since start:  %zu KB", used_since_start / 1024);
+    ESP_LOGI(TAG, "   Usage rate:        %.1f%%", 
+             ((float)used_since_start / initial_heap) * 100.0);
+    
+    // Check different heap types
+    size_t dram_free = heap_caps_get_free_size(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
+    size_t dma_free = heap_caps_get_free_size(MALLOC_CAP_DMA);
+    
+    ESP_LOGI(TAG, "   DRAM free:         %zu KB", dram_free / 1024);
+    ESP_LOGI(TAG, "   DMA free:          %zu KB", dma_free / 1024);
+    
+    if (current_heap < 30000) {
+        ESP_LOGE(TAG, "   🚨 MEMORY CRITICAL - System may crash!");
     }
 }

@@ -132,7 +132,9 @@ static const size_t pid_table_size = sizeof(pid_table) / sizeof(pid_table[0]);
 
 // Helper function to log hex data
 static void log_hex_data(const char* prefix, const uint8_t *data, uint16_t len) {
+    #if OBD2_VERBOSE_LOGS == 1
     ESP_LOGI(TAG, "%s (%d bytes):", prefix, len);
+    #endif
     
     for (int i = 0; i < len; i += 16) {
         char hex_line[64] = {0};
@@ -151,20 +153,21 @@ static void log_hex_data(const char* prefix, const uint8_t *data, uint16_t len) 
             hex_line[line_pos++] = ' ';
         }
         hex_line[line_pos] = '\0';
-        
+        #if OBD2_VERBOSE_LOGS == 1
         ESP_LOGI(TAG, "%s|%s|", hex_line, ascii_line);
+        #endif
     }
 }
 
 // STATE-AWARE PARSER: Track ELM327 command and update state
 void obd2_track_elm327_command(const char *command) {
     uint32_t current_time = esp_timer_get_time() / 1000;
-    
+    #if OBD2_VERBOSE_LOGS == 1
     ESP_LOGI(TAG, "📝 TRACKING ELM327 COMMAND");
     ESP_LOGI(TAG, "  Command: '%s'", command ? command : "NULL");
     ESP_LOGI(TAG, "  Timestamp: %lu ms", current_time);
     ESP_LOGI(TAG, "  Commands tracked so far: %d", elm327_state.commands_tracked);
-    
+    #endif
     if (!command) {
         ESP_LOGW(TAG, "  ❌ NULL command received");
         return;
@@ -184,10 +187,9 @@ void obd2_track_elm327_command(const char *command) {
     if (end) *end = '\0';
     end = strchr(cmd, '\n');
     if (end) *end = '\0';
-    
+    #if OBD2_VERBOSE_LOGS == 1
     ESP_LOGI(TAG, "  Normalized command: '%s'", cmd);
     
-    // Log previous state for comparison
     ESP_LOGI(TAG, "  📊 PREVIOUS STATE:");
     ESP_LOGI(TAG, "    Echo: %s", elm327_state.echo_enabled ? "ON" : "OFF");
     ESP_LOGI(TAG, "    Line feeds: %s", elm327_state.linefeeds_enabled ? "ON" : "OFF");
@@ -195,7 +197,7 @@ void obd2_track_elm327_command(const char *command) {
     ESP_LOGI(TAG, "    Headers: %s", elm327_state.headers_enabled ? "ON" : "OFF");
     ESP_LOGI(TAG, "    Protocol: %d", elm327_state.protocol);
     ESP_LOGI(TAG, "    Initialized: %s", elm327_state.initialized ? "YES" : "NO");
-    
+    #endif
     // Update state based on command
     bool state_changed = false;
     
@@ -208,56 +210,78 @@ void obd2_track_elm327_command(const char *command) {
         elm327_state.protocol = 0;
         elm327_state.initialized = true;
         state_changed = true;
+        #if OBD2_VERBOSE_LOGS == 1
         ESP_LOGI(TAG, "  🔄 RESET COMMAND - All settings restored to defaults");
+        #endif
     }
     else if (strcmp(cmd, "ATE0") == 0) {
         if (elm327_state.echo_enabled) state_changed = true;
         elm327_state.echo_enabled = false;
+        #if OBD2_VERBOSE_LOGS == 1
         ESP_LOGI(TAG, "  📢 Echo disabled");
+        #endif
     }
     else if (strcmp(cmd, "ATE1") == 0) {
         if (!elm327_state.echo_enabled) state_changed = true;
         elm327_state.echo_enabled = true;
+        #if OBD2_VERBOSE_LOGS == 1
         ESP_LOGI(TAG, "  📢 Echo enabled");
+        #endif
     }
     else if (strcmp(cmd, "ATL0") == 0) {
         if (elm327_state.linefeeds_enabled) state_changed = true;
         elm327_state.linefeeds_enabled = false;
+        #if OBD2_VERBOSE_LOGS == 1
         ESP_LOGI(TAG, "  📄 Line feeds disabled");
+        #endif
     }
     else if (strcmp(cmd, "ATL1") == 0) {
         if (!elm327_state.linefeeds_enabled) state_changed = true;
         elm327_state.linefeeds_enabled = true;
+        #if OBD2_VERBOSE_LOGS == 1
         ESP_LOGI(TAG, "  📄 Line feeds enabled");
+        #endif
     }
     else if (strcmp(cmd, "ATS0") == 0) {
         if (elm327_state.spaces_enabled) state_changed = true;
         elm327_state.spaces_enabled = false;
+        #if OBD2_VERBOSE_LOGS == 1
         ESP_LOGI(TAG, "  ⌨️ Spaces disabled");
+        #endif
     }
     else if (strcmp(cmd, "ATS1") == 0) {
         if (!elm327_state.spaces_enabled) state_changed = true;
         elm327_state.spaces_enabled = true;
+        #if OBD2_VERBOSE_LOGS == 1
         ESP_LOGI(TAG, "  ⌨️ Spaces enabled");
+        #endif
     }
     else if (strcmp(cmd, "ATH0") == 0) {
         if (elm327_state.headers_enabled) state_changed = true;
         elm327_state.headers_enabled = false;
+        #if OBD2_VERBOSE_LOGS == 1
         ESP_LOGI(TAG, "  📋 Headers disabled");
+        #endif
     }
     else if (strcmp(cmd, "ATH1") == 0) {
         if (!elm327_state.headers_enabled) state_changed = true;
         elm327_state.headers_enabled = true;
+        #if OBD2_VERBOSE_LOGS == 1
         ESP_LOGI(TAG, "  📋 Headers enabled");
+        #endif
     }
     else if (strncmp(cmd, "ATSP", 4) == 0 && strlen(cmd) >= 5) {
         uint8_t new_protocol = cmd[4] - '0';
         if (new_protocol != elm327_state.protocol) state_changed = true;
         elm327_state.protocol = new_protocol;
+        #if OBD2_VERBOSE_LOGS == 1
         ESP_LOGI(TAG, "  🔌 Protocol set to %d", elm327_state.protocol);
+        #endif
     }
     else {
+        #if OBD2_VERBOSE_LOGS == 1
         ESP_LOGI(TAG, "  📝 Non-configuration command (no state change)");
+        #endif
     }
     
     // Update tracking info
@@ -265,6 +289,7 @@ void obd2_track_elm327_command(const char *command) {
     elm327_state.last_update_time = current_time;
     
     // Log new state if changed
+    #if OBD2_VERBOSE_LOGS == 1
     if (state_changed) {
         ESP_LOGI(TAG, "  📊 NEW STATE:");
         ESP_LOGI(TAG, "    Echo: %s", elm327_state.echo_enabled ? "ON" : "OFF");
@@ -279,21 +304,23 @@ void obd2_track_elm327_command(const char *command) {
     }
     
     ESP_LOGI(TAG, "  📈 Total commands tracked: %d", elm327_state.commands_tracked);
+    #endif
 }
 
 // STATE-AWARE PARSER: Parse based on known configuration
 static void parse_based_on_state(const char *raw_response, char *pid_code, char *data_part,
                                  size_t pid_size, size_t data_size) {
     uint32_t parse_start_time = esp_timer_get_time() / 1000;
-    
+    #if OBD2_VERBOSE_LOGS == 1
     ESP_LOGI(TAG, "🔄 STARTING STATE-AWARE PARSING");
     ESP_LOGI(TAG, "  Parse start time: %lu ms", parse_start_time);
     ESP_LOGI(TAG, "  Raw response length: %zu", strlen(raw_response));
+    #endif
     
     // Use static buffer instead of stack allocation
     strncpy(g_working_buffer, raw_response, sizeof(g_working_buffer) - 1);
     g_working_buffer[sizeof(g_working_buffer) - 1] = '\0';
-    
+    #if OBD2_VERBOSE_LOGS == 1
     ESP_LOGI(TAG, "  📥 Input: '%s'", g_working_buffer);
     ESP_LOGI(TAG, "  📊 Current parser state:");
     ESP_LOGI(TAG, "    Echo: %s", elm327_state.echo_enabled ? "ON" : "OFF");
@@ -302,36 +329,54 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
     ESP_LOGI(TAG, "    Headers: %s", elm327_state.headers_enabled ? "ON" : "OFF");
     ESP_LOGI(TAG, "    Protocol: %d", elm327_state.protocol);
     ESP_LOGI(TAG, "    State initialized: %s", elm327_state.initialized ? "YES" : "NO");
-    
+    #endif
     // Step 1: Remove line feeds if enabled
+    #if OBD2_VERBOSE_LOGS == 1
     ESP_LOGI(TAG, "  🔧 STEP 1: Line feed processing");
+    #endif
     if (elm327_state.linefeeds_enabled) {
         char *pos;
         int removed = 0;
         while ((pos = strchr(g_working_buffer, '\r')) != NULL) { *pos = ' '; removed++; }
         while ((pos = strchr(g_working_buffer, '\n')) != NULL) { *pos = ' '; removed++; }
+        #if OBD2_VERBOSE_LOGS == 1
         ESP_LOGI(TAG, "    Line feeds enabled - removed %d LF characters", removed);
+        #endif
     } else {
+        #if OBD2_VERBOSE_LOGS == 1
         ESP_LOGI(TAG, "    Line feeds disabled - no removal needed");
+        #endif
     }
+    #if OBD2_VERBOSE_LOGS == 1
     ESP_LOGI(TAG, "    After LF processing: '%s'", g_working_buffer);
-    
+    #endif
+
     // Step 2: Remove prompt character
+    #if OBD2_VERBOSE_LOGS == 1
     ESP_LOGI(TAG, "  🔧 STEP 2: Prompt character removal");
+    #endif
+
     char *pos;
     int prompts_removed = 0;
     while ((pos = strchr(g_working_buffer, '>')) != NULL) { 
         *pos = ' '; 
         prompts_removed++; 
     }
+    #if OBD2_VERBOSE_LOGS == 1
     ESP_LOGI(TAG, "    Removed %d prompt characters", prompts_removed);
     ESP_LOGI(TAG, "    After prompt removal: '%s'", g_working_buffer);
-    
+    #endif
+
     // Step 3: Remove echo if enabled
+    #if OBD2_VERBOSE_LOGS == 1
     ESP_LOGI(TAG, "  🔧 STEP 3: Echo removal processing");
+    #endif
+
     if (elm327_state.echo_enabled) {
+        #if OBD2_VERBOSE_LOGS == 1
         ESP_LOGI(TAG, "    Echo enabled - checking for echo patterns");
-        
+        #endif
+
         // Check against all known PID requests
         bool echo_found = false;
         for (size_t i = 0; i < pid_table_size; i++) {

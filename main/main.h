@@ -156,7 +156,9 @@ esp_err_t app_wifi_deinit(void);
 
 // Update connection status (uses connection_status_t from types.h)
 void update_connection_status(const char *name,connection_status_t status);
-
+void memory_track_detailed(const char* checkpoint_name);
+void memory_track_checkpoint(const char* checkpoint_name);
+void memory_track_start(void);
 #ifdef __cplusplus
 } /*extern "C"*/
 #endif

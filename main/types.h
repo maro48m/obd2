@@ -15,6 +15,12 @@ extern "C" {
 // COMMON CONFIGURATION CONSTANTS
 // =============================================================================
 
+#define OBD2_VERBOSE_LOGS 1
+#define ELM327_VERBOSE_LOGS 0
+#define BLE_VERBOSE_LOGS 0
+#define LVGL_VERBOSE_LOGS 0
+#define MAIN_VERBOSE_LOGS 0
+
 #define MAX_DEVICE_NAME_LEN 64
 #define MAX_DEVICE_ADDR_LEN 18  // "XX:XX:XX:XX:XX:XX"
 #define MAX_UUID_LEN 37         // "XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"
