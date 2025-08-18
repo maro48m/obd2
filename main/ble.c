@@ -110,6 +110,7 @@ static const char* get_state_name(ble_state_t state) {
 
 // Helper function to log connection parameters
 static void log_connection_params(const struct ble_gap_conn_params *params) {
+    #if BLE_VERBOSE_LOGS > 0 
     ESP_LOGI(TAG, "[CONFIG] CONNECTION PARAMETERS:");
     ESP_LOGI(TAG, "  [SCAN] Scan Interval: %.2f ms", params->scan_itvl * 0.625);
     ESP_LOGI(TAG, "  [SCAN] Scan Window: %.2f ms", params->scan_window * 0.625);
@@ -117,26 +118,33 @@ static void log_connection_params(const struct ble_gap_conn_params *params) {
              params->itvl_min * 1.25, params->itvl_max * 1.25);
     ESP_LOGI(TAG, "  [LATENCY] Latency: %d", params->latency);
     ESP_LOGI(TAG, "  [TIMEOUT] Supervision Timeout: %d ms", params->supervision_timeout * 10);
+    #endif
 }
 
 // NEW: Direct connection functions
 bool ble_connect_to_saved_device(void) {
+    #if BLE_VERBOSE_LOGS  ==2 
     ESP_LOGI(TAG, "🔍 CHECKING FOR SAVED DEVICE CONFIGURATION");
+    #endif
     
     // Get saved device configuration
     const device_config_t* config = config_get_device();
     if (!config) {
+        #if BLE_VERBOSE_LOGS > 0 
         ESP_LOGW(TAG, "❌ No configuration available");
+        #endif
         return false;
     }
     
     // Validate configuration
     if (!config_is_device_valid()) {
+        #if BLE_VERBOSE_LOGS > 0 
         ESP_LOGW(TAG, "❌ Saved device configuration is invalid");
+        #endif
         config_print_current(); // Show what we have for debugging
         return false;
     }
-    
+    #if BLE_VERBOSE_LOGS  > 0
     ESP_LOGI(TAG, "✅ VALID SAVED DEVICE CONFIGURATION FOUND");
     ESP_LOGI(TAG, "📱 SAVED DEVICE DETAILS:");
     ESP_LOGI(TAG, "   Device: %s", config->device_name);
@@ -145,7 +153,7 @@ bool ble_connect_to_saved_device(void) {
     ESP_LOGI(TAG, "   Write Char: %s", config->write_char_uuid);
     ESP_LOGI(TAG, "   Response Char: %s", config->response_char_uuid);
     ESP_LOGI(TAG, "   Response Method: %s", config_response_method_to_string(config->response_method));
-    
+    #endif
     // Copy configuration for use during connection
     memcpy(&saved_device_config, config, sizeof(device_config_t));
     using_saved_device = true;
@@ -156,10 +164,12 @@ bool ble_connect_to_saved_device(void) {
 }
 
 bool start_direct_connection(const device_config_t* config) {
+    #if BLE_VERBOSE_LOGS  == 2
     ESP_LOGI(TAG, "🔗 STARTING DIRECT CONNECTION TO SAVED DEVICE");
     ESP_LOGI(TAG, "   Attempt: %d", direct_connection_attempts + 1);
     ESP_LOGI(TAG, "   Target: %s (%s)", config->device_name, config->device_address);
-    
+    #endif
+
     // Parse the MAC address
     ble_addr_t target_addr;
     int addr_bytes[6];
@@ -168,7 +178,9 @@ bool start_direct_connection(const device_config_t* config) {
                        &addr_bytes[2], &addr_bytes[1], &addr_bytes[0]);
     
     if (parsed != 6) {
+        #if BLE_VERBOSE_LOGS > 0 
         ESP_LOGE(TAG, "❌ Invalid MAC address format: %s", config->device_address);
+        #endif
         return false;
     }
     
@@ -177,32 +189,38 @@ bool start_direct_connection(const device_config_t* config) {
     for (int i = 0; i < 6; i++) {
         target_addr.val[i] = (uint8_t)addr_bytes[i];
     }
-    
+    #if BLE_VERBOSE_LOGS  == 2
     ESP_LOGI(TAG, "📍 Parsed address: %02x:%02x:%02x:%02x:%02x:%02x",
              target_addr.val[5], target_addr.val[4], target_addr.val[3],
              target_addr.val[2], target_addr.val[1], target_addr.val[0]);
-    
+    #endif
     // Set connection state
     current_state = BLE_STATE_CONNECTING;
     direct_connection_attempts++;
     
     // Attempt direct connection
+    #if BLE_VERBOSE_LOGS  == 2
     ESP_LOGI(TAG, "🔌 Initiating direct BLE connection...");
+    #endif
     int rc = ble_gap_connect(BLE_OWN_ADDR_PUBLIC, &target_addr, 
                             CONNECTION_TIMEOUT_MS, NULL, 
                             gap_event_handler, NULL);
     
     if (rc != 0) {
+        #if BLE_VERBOSE_LOGS > 0 
         ESP_LOGE(TAG, "❌ Failed to initiate direct connection: %d", rc);
+        #endif
         handle_direct_connection_failure();
         return false;
     }
-    
+    #if BLE_VERBOSE_LOGS > 0 
     ESP_LOGI(TAG, "✅ Direct connection attempt initiated successfully");
+    #endif
     return true;
 }
 
 static void handle_direct_connection_failure(void) {
+    #if BLE_VERBOSE_LOGS > 0 
     ESP_LOGW(TAG, "⚠️ DIRECT CONNECTION TO SAVED DEVICE FAILED");
     ESP_LOGW(TAG, "   Attempt: %d", direct_connection_attempts);
     ESP_LOGW(TAG, "   Device: %s (%s)", saved_device_config.device_name, saved_device_config.device_address);
@@ -211,7 +229,7 @@ static void handle_direct_connection_failure(void) {
     ESP_LOGI(TAG, "🔄 RETRYING SAVED DEVICE CONNECTION IN 5 SECONDS...");
     ESP_LOGI(TAG, "   💡 This will continue until device is found or config is cleared");
     ESP_LOGI(TAG, "   🖱️ Long press (3s) to clear config if you want to scan for other devices");
-    
+    #endif
     // Wait before retry
     vTaskDelay(pdMS_TO_TICKS(5000));
     
@@ -221,7 +239,9 @@ static void handle_direct_connection_failure(void) {
     
     // Start fresh connection attempt
     if (!start_direct_connection(&saved_device_config)) {
+        #if BLE_VERBOSE_LOGS > 0 
         ESP_LOGE(TAG, "❌ Failed to restart connection attempt");
+        #endif
         // Even if restart fails, wait and try again
         vTaskDelay(pdMS_TO_TICKS(2000));
         start_direct_connection(&saved_device_config);
@@ -231,34 +251,39 @@ static void handle_direct_connection_failure(void) {
 static int targeted_gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                               const struct ble_gatt_chr *chr, void *arg) {
     device_config_t *config = (device_config_t *)arg;
-    
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "[TARGETED] CHARACTERISTIC DISCOVERY CALLBACK");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
     ESP_LOGI(TAG, "  Error status: %d", error->status);
-    
+    #endif
     // Find the device in our list
     discovered_device_t *device = NULL;
     for (int i = 0; i < discovered_count; i++) {
         if (discovered_devices[i].conn_handle == conn_handle) {
             device = &discovered_devices[i];
+            #if BLE_VERBOSE_LOGS  ==2
             ESP_LOGI(TAG, "  Found device %d in list", i);
+            #endif
             break;
         }
     }
     
     if (!device) {
+        #if BLE_VERBOSE_LOGS > 0 
         ESP_LOGE(TAG, "[ERR] Device not found in discovered list for conn_handle %d", conn_handle);
+        #endif
         return 0;
     }
     
     if (error->status == 0) {
         char uuid_str[64];
         ble_uuid_to_str(&chr->uuid.u, uuid_str);
-        
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "[TARGETED] CHARACTERISTIC FOUND:");
         ESP_LOGI(TAG, "  [UUID] UUID: %s", uuid_str);
         ESP_LOGI(TAG, "  [HANDLE] Handle: %d", chr->val_handle);
         ESP_LOGI(TAG, "  [PROP] Properties: 0x%02x", chr->properties);
+        
         
         // Log human-readable properties
         if (chr->properties & BLE_GATT_CHR_PROP_READ) ESP_LOGI(TAG, "    [read] READ");
@@ -266,6 +291,7 @@ static int targeted_gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt
         if (chr->properties & BLE_GATT_CHR_PROP_WRITE) ESP_LOGI(TAG, "    [write] WRITE");
         if (chr->properties & BLE_GATT_CHR_PROP_NOTIFY) ESP_LOGI(TAG, "    [notify] NOTIFY");
         if (chr->properties & BLE_GATT_CHR_PROP_INDICATE) ESP_LOGI(TAG, "    [indicate] INDICATE");
+        #endif
         
         // Check if this matches our target write characteristic
         bool is_write_char = false;
@@ -285,20 +311,30 @@ static int targeted_gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt
         
         // Store characteristics that match our saved config
         if (is_write_char) {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  🎯 FOUND TARGET WRITE CHARACTERISTIC!");
+            #endif
             device->working_write_handle = chr->val_handle;
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "    Set primary write handle: %d", chr->val_handle);
+            #endif
         }
         
         if (is_response_char) {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  🎯 FOUND TARGET RESPONSE CHARACTERISTIC!");
+            #endif
             
             if (config->response_method == CONFIG_RESPONSE_METHOD_NOTIFY) {
                 device->working_notify_handle = chr->val_handle;
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "    Set primary notify handle: %d", chr->val_handle);
+                #endif
             } else {
                 device->working_read_handle = chr->val_handle;
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "    Set primary read handle: %d", chr->val_handle);
+                #endif
             }
         }
         
@@ -313,38 +349,48 @@ static int targeted_gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt
         }
         
     } else if (error->status == BLE_HS_EDONE) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "[TARGETED] CHARACTERISTIC DISCOVERY COMPLETE");
+        #endif
         
         // Check if we found our required characteristics
         bool has_write = (device->working_write_handle > 0);
         bool has_response = (device->working_notify_handle > 0 || device->working_read_handle > 0);
 
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "🎯 TARGETED DISCOVERY RESULTS:");
         ESP_LOGI(TAG, "  Write characteristic: %s (handle %d)", 
                  has_write ? "FOUND" : "NOT FOUND", device->working_write_handle);
         ESP_LOGI(TAG, "  Response characteristic: %s (handle %d/%d)", 
                  has_response ? "FOUND" : "NOT FOUND", 
                  device->working_notify_handle, device->working_read_handle);
+        #endif
         
         if (has_write && has_response) {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "✅ ALL REQUIRED CHARACTERISTICS FOUND!");
             ESP_LOGI(TAG, "🚀 SKIPPING SMART DETECTION - USING SAVED CONFIG");
+            #endif
             
             // Skip smart detection entirely and go straight to ELM327 testing
             device->has_elm327_service = true;
             device->is_elm327 = false; // Will be validated by ELM327 test
             
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "🧪 Starting ELM327 device test with saved config");
+            #endif
             current_state = BLE_STATE_TESTING_ELM327;
             elm327_test_device(conn_handle, device);
             
         } else {
+            #if BLE_VERBOSE_LOGS > 0
             ESP_LOGE(TAG, "❌ REQUIRED CHARACTERISTICS NOT FOUND");
             ESP_LOGE(TAG, "   This may indicate:");
             ESP_LOGE(TAG, "   - Saved configuration is outdated");
             ESP_LOGE(TAG, "   - Device firmware has changed");
             ESP_LOGE(TAG, "   - Wrong device connected");
-            ESP_LOGE(TAG, "🔄 Falling back to full discovery mode");
+            #endif
+
             
             // Reset device and do full discovery
             memset(device, 0, sizeof(discovered_device_t));
@@ -353,8 +399,10 @@ static int targeted_gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt
         }
         
     } else {
+        #if BLE_VERBOSE_LOGS > 0
         ESP_LOGE(TAG, "[ERR] Targeted characteristic discovery error: %d", error->status);
         ESP_LOGE(TAG, "🔄 Falling back to full discovery mode");
+        #endif
         start_gatt_discovery(conn_handle);
     }
     
@@ -362,19 +410,25 @@ static int targeted_gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt
 }
 
 static void process_targeted_characteristic_discovery(uint16_t conn_handle, const device_config_t* config) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🎯 STARTING TARGETED CHARACTERISTIC DISCOVERY");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
     ESP_LOGI(TAG, "  Looking for write char: %s", config->write_char_uuid);
     ESP_LOGI(TAG, "  Looking for response char: %s", config->response_char_uuid);
+    #endif
     
     if (current_service_discovery >= service_queue_count) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGE(TAG, "❌ No services to discover characteristics for");
+        #endif
         return;
     }
     
     service_queue_t *service = &service_queue[current_service_discovery];
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "  Discovering characteristics in service: %s", service->uuid_str);
     ESP_LOGI(TAG, "  Handle range: %d-%d", service->start_handle, service->end_handle);
+    #endif
     
     // Store config for use in characteristic callback
     int rc = ble_gattc_disc_all_chrs(conn_handle, 
@@ -382,11 +436,15 @@ static void process_targeted_characteristic_discovery(uint16_t conn_handle, cons
                                     service->end_handle, 
                                     targeted_gatt_disc_chr_cb, (void*)config);
     if (rc != 0) {
+        #if BLE_VERBOSE_LOGS > 0
         ESP_LOGE(TAG, "❌ Failed to start targeted characteristic discovery: %d", rc);
+        #endif
         // Fallback to regular discovery
         start_gatt_discovery(conn_handle);
     } else {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "✅ Targeted characteristic discovery initiated");
+        #endif
     }
 }
 
@@ -397,8 +455,11 @@ void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle,
                                                         uint16_t* write_handles, int* write_count,
                                                         uint16_t* notify_handles, int* notify_count,
                                                         uint16_t* read_handles, int* read_count) {
+    
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔍 EXTRACTING ALL WRITABLE CHARACTERISTICS FOR ELM327");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
+    #endif
     
     *write_count = 0;
     *notify_count = 0;
@@ -409,36 +470,48 @@ void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle,
     for (int i = 0; i < discovered_count; i++) {
         if (discovered_devices[i].conn_handle == conn_handle) {
             device = &discovered_devices[i];
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  Found device %d in list", i);
+            #endif
             break;
         }
     }
     
     if (!device) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGE(TAG, "❌ Device not found in discovered list");
+        #endif
         return;
     }
     
     char addr_str[18];
     addr_to_string(&device->addr, addr_str, sizeof(addr_str));
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "  Device: '%s' (%s)", device->name, addr_str);
     
     ESP_LOGI(TAG, "📋 EXTRACTING ALL AVAILABLE CHARACTERISTICS:");
+    #endif
     
     // Extract ALL write handles (both primary and fallback)
     if (device->working_write_handle > 0) {
         write_handles[(*write_count)++] = device->working_write_handle;
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "  ✍️ Primary write: handle %d", device->working_write_handle);
+        #endif
     }
     
     // Extract ALL notify handles
     if (device->working_notify_handle > 0) {
         notify_handles[(*notify_count)++] = device->working_notify_handle;
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "  📢 Primary notify: handle %d", device->working_notify_handle);
+        #endif
     }
     
     // NEW: Check if any notify handles also have write capability
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔍 CHECKING FOR WRITE+NOTIFY CHARACTERISTICS:");
+    #endif
     
     // Check primary notify handle for write capability
     if (device->working_notify_handle > 0) {
@@ -453,8 +526,10 @@ void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle,
             }
             if (!already_added && *write_count < MAX_DISCOVERED_CHARACTERISTICS) {
                 write_handles[(*write_count)++] = device->working_notify_handle;
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "  ✍️ Added notify handle %d as WRITABLE (write+notify)", 
                          device->working_notify_handle);
+                #endif
             }
         }
     }
@@ -463,11 +538,14 @@ void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle,
     // Extract ALL read handles
     if (device->working_read_handle > 0) {
         read_handles[(*read_count)++] = device->working_read_handle;
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "  📖 Primary read: handle %d", device->working_read_handle);
+        #endif
     }
-    
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "📊 COMPREHENSIVE EXTRACTION SUMMARY:");
     ESP_LOGI(TAG, "  Write handles found: %d", *write_count);
+    
     for (int i = 0; i < *write_count; i++) {
         ESP_LOGI(TAG, "    Write[%d]: handle %d", i, write_handles[i]);
     }
@@ -481,6 +559,7 @@ void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle,
     for (int i = 0; i < *read_count; i++) {
         ESP_LOGI(TAG, "    Read[%d]: handle %d", i, read_handles[i]);
     }
+    #endif
 }
 
 static int targeted_gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
@@ -490,10 +569,10 @@ static int targeted_gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt
     if (error->status == 0) {
         char uuid_str[64];
         ble_uuid_to_str(&service->uuid.u, uuid_str);
-        
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "🔍 [TARGETED] Service found: %s (handles %d-%d)", 
                  uuid_str, service->start_handle, service->end_handle);
-        
+        #endif
         // Check if this matches our target service UUID
         bool is_target_service = false;
         
@@ -510,8 +589,10 @@ static int targeted_gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt
         }
         
         if (is_target_service) {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "🎯 TARGET SERVICE FOUND: %s", uuid_str);
             ESP_LOGI(TAG, "   Handle range: %d-%d", service->start_handle, service->end_handle);
+            #endif
             
             // Add to service queue for characteristic discovery
             if (service_queue_count < MAX_SERVICES) {
@@ -522,26 +603,35 @@ static int targeted_gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt
                 strncpy(svc->uuid_str, uuid_str, sizeof(svc->uuid_str) - 1);
                 svc->is_elm327_service = true; // We know this is our target service
                 svc->discovered = false;
-                
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "   Added target service to queue[%d]", service_queue_count);
+                #endif
                 service_queue_count++;
             }
         } else {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "   Skipping non-target service: %s", uuid_str);
+            #endif
         }
         
     } else if (error->status == BLE_HS_EDONE) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "🔍 [TARGETED] Service discovery complete");
         ESP_LOGI(TAG, "   Target services found: %d", service_queue_count);
+        #endif
         
         if (service_queue_count > 0) {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "✅ Target service found - starting characteristic discovery");
+            #endif
             current_service_discovery = 0;
             process_targeted_characteristic_discovery(conn_handle, config);
         } else {
+            #if BLE_VERBOSE_LOGS > 0
             ESP_LOGE(TAG, "❌ Target service not found!");
             ESP_LOGE(TAG, "   Expected service: %s", config->service_uuid);
             ESP_LOGE(TAG, "   Falling back to full discovery");
+            #endif
             start_gatt_discovery(conn_handle);
         }
     }
@@ -550,12 +640,14 @@ static int targeted_gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt
 }
 
 static void start_targeted_gatt_discovery(uint16_t conn_handle, const device_config_t* config) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🎯 STARTING TARGETED GATT DISCOVERY");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
     ESP_LOGI(TAG, "  Target service: %s", config->service_uuid);
     ESP_LOGI(TAG, "  Target write char: %s", config->write_char_uuid);
     ESP_LOGI(TAG, "  Target response char: %s", config->response_char_uuid);
     ESP_LOGI(TAG, "  Response method: %s", config_response_method_to_string(config->response_method));
+    #endif
     
     // Store the saved config for use during discovery
     static device_config_t saved_discovery_config;
@@ -566,22 +658,30 @@ static void start_targeted_gatt_discovery(uint16_t conn_handle, const device_con
     current_service_discovery = 0;
     
     // Start with service discovery - but we'll filter for only our target service
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔍 Starting service discovery (will filter for target service)");
+    #endif
     int rc = ble_gattc_disc_all_svcs(conn_handle, targeted_gatt_disc_svc_cb, &saved_discovery_config);
     if (rc != 0) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGE(TAG, "❌ Failed to start targeted service discovery: %d", rc);
         // Fallback to full discovery
         ESP_LOGW(TAG, "🔄 Falling back to full GATT discovery");
+        #endif
         start_gatt_discovery(conn_handle);
     } else {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "✅ Targeted service discovery initiated");
+        #endif
     }
 }
 
 static void on_direct_connection_complete(uint16_t conn_handle, const device_config_t* config) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🎉 DIRECT CONNECTION COMPLETED SUCCESSFULLY");
     ESP_LOGI(TAG, "   Connection handle: %d", conn_handle);
     ESP_LOGI(TAG, "   Device: %s (%s)", config->device_name, config->device_address);
+    #endif
     
     // CRITICAL FIX: Add device to discovered_devices list for ELM327 testing
     if (discovered_count < MAX_DISCOVERED_DEVICES) {
@@ -619,19 +719,24 @@ static void on_direct_connection_complete(uint16_t conn_handle, const device_con
         
         // Increment discovered count
         discovered_count++;
-        
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "✅ Added saved device to discovered list [%d]", discovered_count);
+        #endif
         
         char addr_str[18];
         addr_to_string(&device->addr, addr_str, sizeof(addr_str));
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "   Device: %s (%s)", device->name, addr_str);
+        #endif
         
         // FIXED: For saved devices, do targeted discovery instead of full discovery
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "🎯 Starting targeted GATT discovery for saved device...");
         ESP_LOGI(TAG, "   Will search for saved UUIDs only");
         ESP_LOGI(TAG, "   Service: %s", config->service_uuid);
         ESP_LOGI(TAG, "   Write: %s", config->write_char_uuid);
         ESP_LOGI(TAG, "   Response: %s", config->response_char_uuid);
+        #endif
 
         elm327_set_active_device(device);
         
@@ -639,8 +744,10 @@ static void on_direct_connection_complete(uint16_t conn_handle, const device_con
         start_targeted_gatt_discovery(conn_handle, config);
         
     } else {
+        #if BLE_VERBOSE_LOGS > 0
         ESP_LOGE(TAG, "❌ Cannot add device to discovered list - list full");
         ESP_LOGE(TAG, "   Terminating connection");
+        #endif
         ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         using_saved_device = false;
         current_state = BLE_STATE_IDLE;
@@ -655,35 +762,43 @@ static bool characteristic_has_write_property_improved(discovered_device_t *devi
             uint8_t props = device->all_characteristics[i].properties;
             bool has_write = (props & BLE_GATT_CHR_PROP_WRITE) || 
                            (props & BLE_GATT_CHR_PROP_WRITE_NO_RSP);
-            
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "    Handle %d: Properties 0x%02x - Write capability: %s", 
                      handle, props, has_write ? "YES" : "NO");
-            
+            #endif
             return has_write;
         }
     }
-    
+    #if BLE_VERBOSE_LOGS == 2
     // Fallback to pattern matching for known ELM327 patterns
     ESP_LOGI(TAG, "    Handle %d: Properties not stored - using pattern matching", handle);
-    
+    #endif
     // Check against known ELM327 patterns
     if (handle == 10) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "    Handle %d: Likely write+notify (common ELM327 pattern)", handle);
+        #endif
         return true;
     }
     
     if (handle == 13) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "    Handle %d: Likely write-only (common ELM327 pattern)", handle);
+        #endif
         return true;
     }
     
     // For unknown handles, assume they might be writable if they're not obviously read-only
     if (handle != device->working_read_handle) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "    Handle %d: Unknown - assuming potentially writable", handle);
+        #endif
         return true;
     }
     
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGW(TAG, "    Handle %d: Assuming not writable", handle);
+    #endif
     return false;
 }
 
@@ -691,33 +806,38 @@ static bool characteristic_has_write_property_improved(discovered_device_t *devi
 int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                      const struct ble_gatt_chr *chr, void *arg) {
     discovered_device_t *device = NULL;
-    
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "[DISC] CHARACTERISTIC DISCOVERY CALLBACK");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
     ESP_LOGI(TAG, "  Error status: %d", error->status);
-    
+    #endif
     // Find the device in our list
     for (int i = 0; i < discovered_count; i++) {
         if (discovered_devices[i].conn_handle == conn_handle) {
             device = &discovered_devices[i];
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  Found device %d in list", i);
+            #endif
             break;
         }
     }
     
     if (!device) {
+        #if BLE_VERBOSE_LOGS > 0
         ESP_LOGE(TAG, "[ERR] Device not found in discovered list for conn_handle %d", conn_handle);
+        #endif
         return 0;
     }
     
     if (error->status == 0) {
         char uuid_str[64];
         ble_uuid_to_str(&chr->uuid.u, uuid_str);
-        
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "[OK] CHARACTERISTIC FOUND:");
         ESP_LOGI(TAG, "  [UUID] UUID: %s", uuid_str);
         ESP_LOGI(TAG, "  [HANDLE] Handle: %d", chr->val_handle);
         ESP_LOGI(TAG, "  [PROP] Properties: 0x%02x", chr->properties);
+        
         
         // Log human-readable properties
         if (chr->properties & BLE_GATT_CHR_PROP_READ) ESP_LOGI(TAG, "    [read] READ");
@@ -725,6 +845,8 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
         if (chr->properties & BLE_GATT_CHR_PROP_WRITE) ESP_LOGI(TAG, "    [write] WRITE");
         if (chr->properties & BLE_GATT_CHR_PROP_NOTIFY) ESP_LOGI(TAG, "    [notify] NOTIFY");
         if (chr->properties & BLE_GATT_CHR_PROP_INDICATE) ESP_LOGI(TAG, "    [indicate] INDICATE");
+        
+        #endif
         
         // NEW: Store ALL characteristics with their properties
         if (device->all_char_count < MAX_DISCOVERED_CHARACTERISTICS) {
@@ -734,9 +856,10 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
             strncpy(device->all_characteristics[idx].uuid_str, uuid_str, 
                    sizeof(device->all_characteristics[idx].uuid_str) - 1);
             device->all_characteristics[idx].is_primary = false; // Will be set later for ELM327 UUIDs
-            
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  [STORED] Handle %d: Properties 0x%02x, UUID %s", 
                      chr->val_handle, chr->properties, uuid_str);
+            #endif
         }
         
         // Determine service context for priority assignment
@@ -751,14 +874,17 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                      current_service->uuid_str, chr->val_handle, 
                      current_service->start_handle, current_service->end_handle);
         }
-        
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "  [CONTEXT] Service context: %s", service_context);
+        #endif
         
         // Priority assignment logic
         bool is_elm327_service = (current_service && current_service->is_elm327_service);
         
         if (is_elm327_service) {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  [PRIORITY] HIGH PRIORITY - FROM ELM327 SERVICE");
+            #endif
             
             // Mark as primary ELM327 characteristic
             if (device->all_char_count > 0) {
@@ -771,28 +897,36 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
 
                 if (device->working_write_handle == 0) {
                     device->working_write_handle = chr->val_handle;
+                    #if BLE_VERBOSE_LOGS == 2
                     ESP_LOGI(TAG, "  [ELM327] SET WORKING WRITE: handle=%d", chr->val_handle);
+                    #endif
                 }
             }
             
             if (chr->properties & BLE_GATT_CHR_PROP_NOTIFY) {
                 if (device->working_notify_handle == 0) {
                     device->working_notify_handle = chr->val_handle;
+                    #if BLE_VERBOSE_LOGS == 2
                     ESP_LOGI(TAG, "  [ELM327] SET WORKING NOTIFY: handle=%d", chr->val_handle);
+                    #endif
                 }
             }
             
             if (chr->properties & BLE_GATT_CHR_PROP_READ) {
                 if (device->working_read_handle == 0) {
                     device->working_read_handle = chr->val_handle;
+                    #if BLE_VERBOSE_LOGS == 2
                     ESP_LOGI(TAG, "  [ELM327] SET WORKING READ: handle=%d", chr->val_handle);
+                    #endif
                 }
             }
         }
         
     } else if (error->status == BLE_HS_EDONE) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "[OK] CHARACTERISTIC DISCOVERY COMPLETE");
         ESP_LOGI(TAG, "  Service %d discovery finished", current_service_discovery);
+        #endif
         
         // Mark current service as discovered
         if (current_service_discovery < service_queue_count) {
@@ -801,14 +935,18 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
         
         // Move to next service
         current_service_discovery++;
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "  Marked service %d as discovered", current_service_discovery - 1);
         ESP_LOGI(TAG, "  Moving to next service: %d", current_service_discovery);
+        #endif
         
         // Continue with next service discovery
         process_next_service_discovery(conn_handle);
         
     } else {
+        #if BLE_VERBOSE_LOGS > 0
         ESP_LOGE(TAG, "[ERR] Characteristic discovery error: %d", error->status);
+        #endif
         
         // Mark as discovered (failed) and continue
         if (current_service_discovery < service_queue_count) {
@@ -825,32 +963,39 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
 
 // Sequential characteristic discovery processor
 void process_next_service_discovery(uint16_t conn_handle) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "[DISC] PROCESS_NEXT_SERVICE_DISCOVERY");
     ESP_LOGI(TAG, "  Current service: %d/%d", current_service_discovery, service_queue_count);
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
+    #endif
     
     // Check if we've processed all services
     if (current_service_discovery >= service_queue_count) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "[OK] ALL CHARACTERISTIC DISCOVERIES COMPLETE");
         ESP_LOGI(TAG, "  Total services processed: %d", service_queue_count);
+        #endif
         
         // Now select the BEST handles using priority system
         for (int i = 0; i < discovered_count; i++) {
             if (discovered_devices[i].conn_handle == conn_handle) {
                 discovered_device_t *device = &discovered_devices[i];
-                
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "[SELECT] HANDLE SELECTION FOR DEVICE %d:", i);
                 ESP_LOGI(TAG, "  Device name: '%s'", device->name);
+                #endif
                 
                 char addr_str[18];
                 addr_to_string(&device->addr, addr_str, sizeof(addr_str));
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "  Device address: %s", addr_str);
+                #endif
                 
                 // SMART HANDLE SELECTION: Primary first, fallback second
                 uint16_t final_write = device->working_write_handle;
                 uint16_t final_notify = device->working_notify_handle;
                 uint16_t final_read = device->working_read_handle;
-
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "  [SELECTION] FINAL HANDLE ASSIGNMENT:");
                 ESP_LOGI(TAG, "  [WRITE] Write: %d %s", final_write,
                          (final_write == device->working_write_handle) ? "(WORKING)" : "(NONE)");
@@ -858,14 +1003,18 @@ void process_next_service_discovery(uint16_t conn_handle) {
                          (final_notify == device->working_notify_handle) ? "(WORKING)" : "(NONE)");
                 ESP_LOGI(TAG, "  [READ] Read: %d %s", final_read,
                          (final_read == device->working_read_handle) ? "(WORKING)" : "(NONE)");
-
+                #endif
                 if (final_write > 0) {
+                    #if BLE_VERBOSE_LOGS == 2
                     ESP_LOGI(TAG, "[OK] Device has write capability - starting ELM327 test");
                     ESP_LOGI(TAG, "[TEST] STARTING ELM327 DEVICE TEST");
+                    #endif
                     elm327_test_device(conn_handle, device);
                 } else {
+                    #if BLE_VERBOSE_LOGS == 2
                     ESP_LOGW(TAG, "[ERR] Device has no write characteristic - skipping");
                     ESP_LOGW(TAG, "  This device cannot be used for ELM327 communication");
+                    #endif
                     ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
                 }
                 break;
@@ -876,20 +1025,22 @@ void process_next_service_discovery(uint16_t conn_handle) {
     
     // Start discovery for current service
     service_queue_t *service = &service_queue[current_service_discovery];
-    
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔎 STARTING CHARACTERISTIC DISCOVERY");
     ESP_LOGI(TAG, "  Service %d/%d: %s", current_service_discovery + 1, service_queue_count, service->uuid_str);
     ESP_LOGI(TAG, "  Handle range: %d-%d", service->start_handle, service->end_handle);
     ESP_LOGI(TAG, "  Is ELM327 service: %s", service->is_elm327_service ? "YES" : "NO");
-    
+    #endif
     int rc = ble_gattc_disc_all_chrs(conn_handle, 
                                     service->start_handle, 
                                     service->end_handle, 
                                     gatt_disc_chr_cb, NULL);
     if (rc != 0) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGE(TAG, "❌ Failed to start characteristic discovery for service %d", current_service_discovery);
         ESP_LOGE(TAG, "  Error code: %d", rc);
         ESP_LOGE(TAG, "  Service UUID: %s", service->uuid_str);
+        #endif
         
         // Mark as discovered (failed) and move to next
         service->discovered = true;
@@ -899,27 +1050,20 @@ void process_next_service_discovery(uint16_t conn_handle) {
         vTaskDelay(pdMS_TO_TICKS(100));
         process_next_service_discovery(conn_handle);
     } else {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "✅ Characteristic discovery initiated successfully");
+        #endif
     }
 }
 
-// Legacy characteristic extraction function (for backward compatibility)
-void ble_extract_characteristics_for_elm327(uint16_t conn_handle, 
-                                           uint16_t* write_handles, int* write_count,
-                                           uint16_t* notify_handles, int* notify_count,
-                                           uint16_t* read_handles, int* read_count) {
-    ESP_LOGI(TAG, "🔄 LEGACY CHARACTERISTIC EXTRACTION - REDIRECTING TO ENHANCED VERSION");
-    ble_extract_all_writable_characteristics_for_elm327(conn_handle, 
-                                                       write_handles, write_count,
-                                                       notify_handles, notify_count,
-                                                       read_handles, read_count);
-}
 
 // ELM327 validation result handler
 void ble_set_elm327_validated(uint16_t conn_handle, bool is_elm327) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🎯 ELM327 VALIDATION RESULT");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
     ESP_LOGI(TAG, "  Is ELM327: %s", is_elm327 ? "✅ YES" : "❌ NO");
+    #endif
     
     // Find device and mark as ELM327
     bool device_found = false;
@@ -929,38 +1073,51 @@ void ble_set_elm327_validated(uint16_t conn_handle, bool is_elm327) {
             addr_to_string(&discovered_devices[i].addr, addr_str, sizeof(addr_str));
             
             discovered_devices[i].is_elm327 = is_elm327;
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  📱 Updated device %d ('%s' - %s): ELM327 = %s", 
                      i + 1, discovered_devices[i].name, addr_str, is_elm327 ? "YES" : "NO");
-            
+            #endif
             device_found = true;
             break;
         }
     }
     
     if (!device_found) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGW(TAG, "⚠️ Could not find device with connection handle %d", conn_handle);
+        #endif
     }
     
     // Continue with device validation process
     if (is_elm327) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "🎉 ELM327 DEVICE VALIDATED");
+        #endif
         current_state = BLE_STATE_CONNECTED;
         if (using_saved_device) {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "✅ SAVED DEVICE VALIDATION COMPLETE - PROCEEDING TO INITIALIZATION");
+            #endif
             elm327_connect_final(&discovered_devices[0]);
         } else {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "🎯 NEW DEVICE VALIDATED - PROCEEDING WITH SELECTION");
+            #endif
             select_best_elm327_device();
         }
     } else {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGW(TAG, "❌ Device failed ELM327 validation");
+        #endif
         update_connection_status("", STATUS_ERROR);
 
         if (using_saved_device) {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGE(TAG, "❌ SAVED DEVICE FAILED ELM327 VALIDATION!");
             ESP_LOGE(TAG, "   This indicates the saved device is not ELM327 compatible");
             ESP_LOGE(TAG, "   🔄 DISCONNECTING AND RETRYING CONNECTION");
             ESP_LOGE(TAG, "   💡 If this persists, long press (3s) to clear config");
+            #endif
             
             // Disconnect and retry connection (maybe device was in wrong state)
             if (current_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
@@ -990,8 +1147,10 @@ int gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
         char uuid_str[64];
         ble_uuid_to_str(&service->uuid.u, uuid_str);
         
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "[SVC] Service found: %s (handles %d-%d)", 
                  uuid_str, service->start_handle, service->end_handle);
+        #endif
         
         // Add to service queue for sequential characteristic discovery
         if (service_queue_count < MAX_SERVICES) {
@@ -1004,19 +1163,23 @@ int gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                                      strstr(uuid_str, "FFF0") != NULL);
             svc->discovered = false;
             
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  [QUEUE] Added to service queue[%d]: %s %s", 
                      service_queue_count, uuid_str, 
                      svc->is_elm327_service ? "(ELM327)" : "(Generic)");
-            
+            #endif
             service_queue_count++;
         }
         
     } else if (error->status == BLE_HS_EDONE) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "[SVC] Service discovery complete, found %d services", service_queue_count);
-        
+        #endif
         if (service_discovery_timer && xTimerIsTimerActive(service_discovery_timer)) {
             xTimerStop(service_discovery_timer, 0);
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "⏹️ Stopped service discovery timeout timer");
+            #endif
         }
 
         // Start sequential characteristic discovery
@@ -1030,10 +1193,12 @@ int gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
 // GATT operations
 esp_err_t ble_write_characteristic(uint16_t conn_handle, uint16_t char_handle, 
                                   const uint8_t *data, uint16_t len) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "✍️ WRITING TO CHARACTERISTIC");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
     ESP_LOGI(TAG, "  Characteristic handle: %d", char_handle);
     ESP_LOGI(TAG, "  Data length: %d bytes", len);
+    #endif
     
     // Log data being written (safely)
     if (len > 0 && data) {
@@ -1042,70 +1207,92 @@ esp_err_t ble_write_characteristic(uint16_t conn_handle, uint16_t char_handle,
             sprintf(&hex_str[i * 3], "%02X ", data[i]);
         }
         hex_str[len * 3] = '\0';
+        #if BLE_VERBOSE_LOGS > 0
         ESP_LOGI(TAG, "  Data: %s%s", hex_str, len > 20 ? "..." : "");
+        #endif
     }
     
     // Try write without response first (faster)
     int rc = ble_gattc_write_no_rsp_flat(conn_handle, char_handle, data, len);
     
     if (rc == 0) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "✅ Characteristic write without response successful");
+        #endif
         return ESP_OK;
     } else {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGW(TAG, "⚠️ Write without response failed (%d), trying write with response", rc);
+        #endif
         
         // Fallback to write with response
         rc = ble_gattc_write_flat(conn_handle, char_handle, data, len, NULL, NULL);
         
         if (rc == 0) {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "✅ Characteristic write with response successful");
+            #endif
             return ESP_OK;
         } else {
+            #if BLE_VERBOSE_LOGS > 0
             ESP_LOGE(TAG, "❌ Both write methods failed: %d", rc);
+            #endif
             return ESP_FAIL;
         }
     }
 }
 
 esp_err_t ble_read_characteristic(uint16_t conn_handle, uint16_t char_handle) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "📖 READING CHARACTERISTIC");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
     ESP_LOGI(TAG, "  Characteristic handle: %d", char_handle);
+    #endif
     
     int rc = ble_gattc_read(conn_handle, char_handle, elm327_read_callback, NULL);
     
     if (rc == 0) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "✅ Characteristic read initiated successfully");
+        #endif
         return ESP_OK;
     } else {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGE(TAG, "❌ Failed to initiate characteristic read: %d", rc);
+        #endif
         return ESP_FAIL;
     }
 }
 
 esp_err_t ble_enable_notifications(uint16_t conn_handle, uint16_t char_handle) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "📢 ENABLING NOTIFICATIONS");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
     ESP_LOGI(TAG, "  Characteristic handle: %d", char_handle);
+    #endif
     
     // Calculate CCCD handle (typically char_handle + 1)
     uint16_t cccd_handle = char_handle + 1;
-    
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "📝 CCCD Configuration:");
     ESP_LOGI(TAG, "  Target characteristic handle: %d", char_handle);
     ESP_LOGI(TAG, "  CCCD handle (calculated): %d", cccd_handle);
     ESP_LOGI(TAG, "  CCCD value: [0x01, 0x00]");
-    
+    #endif
     // Enable notifications by writing 0x0001 to CCCD
     uint8_t notify_value[2] = {0x01, 0x00};
     
     int rc = ble_gattc_write_flat(conn_handle, cccd_handle, notify_value, sizeof(notify_value), NULL, NULL);
     
     if (rc == 0) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "✅ Notifications enabled successfully");
+        #endif
         return ESP_OK;
     } else {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGE(TAG, "❌ Failed to enable notifications: %d", rc);
+        #endif
         return ESP_FAIL;
     }
 }
@@ -1113,13 +1300,16 @@ esp_err_t ble_enable_notifications(uint16_t conn_handle, uint16_t char_handle) {
 static void reconnect_timer_callback(TimerHandle_t timer) {
     bool *reconnection_scheduled = (bool*)pvTimerGetTimerID(timer);
     *reconnection_scheduled = false;
-    
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔄 EXECUTING SCHEDULED RECONNECTION");
+    #endif
     
     // Reset attempt counter and try again
     direct_connection_attempts = 0;
     if (!start_direct_connection(&saved_device_config)) {
+        #if BLE_VERBOSE_LOGS > 0
         ESP_LOGE(TAG, "❌ Failed to start reconnection attempt");
+        #endif
         // Schedule another retry
         *reconnection_scheduled = true;
         xTimerChangePeriod(timer, pdMS_TO_TICKS(5000), 0);
@@ -1138,39 +1328,50 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
         case BLE_GAP_EVENT_DISC: {
             // Only process discovery events if we're in scanning mode (not direct connection)
             if (using_saved_device) {
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGD(TAG, "⏩ Ignoring discovery event - using direct connection");
+                #endif
                 return 0;
             }
-            
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "📱 DEVICE DISCOVERED");
+            #endif
             
             char addr_str[18];
             addr_to_string(&event->disc.addr, addr_str, sizeof(addr_str));
-            
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  Address: %s", addr_str);
             ESP_LOGI(TAG, "  RSSI: %d dBm", event->disc.rssi);
             ESP_LOGI(TAG, "  Data length: %d bytes", event->disc.length_data);
+            #endif
             
             // Extract device name from advertisement data
             char device_name[32] = "Unknown";
             extract_device_name(event->disc.data, event->disc.length_data, 
                                device_name, sizeof(device_name));
-            
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  Name: '%s'", device_name);
+            #endif
             
             // Check if this looks like an ELM327 device
             bool is_potential_elm327 = is_potential_elm327_device(device_name, event->disc.rssi);
             
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  Potential ELM327: %s", is_potential_elm327 ? "YES" : "NO");
+            #endif
             
             if (is_potential_elm327) {
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "🎯 POTENTIAL ELM327 DEVICE FOUND!");
+                #endif
                 
                 // Check for duplicates before adding
                 bool is_duplicate = false;
                 for (int i = 0; i < discovered_count; i++) {
                     if (memcmp(&discovered_devices[i].addr, &event->disc.addr, sizeof(ble_addr_t)) == 0) {
+                        #if BLE_VERBOSE_LOGS == 2
                         ESP_LOGI(TAG, "  📄 Duplicate device - updating RSSI only");
+                        #endif
                         discovered_devices[i].rssi = event->disc.rssi;
                         is_duplicate = true;
                         break;
@@ -1197,11 +1398,14 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
                         device->all_char_count = 0;
                         
                         discovered_count++;
-                        
+                        #if BLE_VERBOSE_LOGS == 2
                         ESP_LOGI(TAG, "  ✅ Added to device list [%d/%d]", 
                                  discovered_count, MAX_DISCOVERED_DEVICES);
+                        #endif
                     } else {
+                        #if BLE_VERBOSE_LOGS == 2
                         ESP_LOGW(TAG, "⚠️ Device list full, ignoring device");
+                        #endif
                     }
                 }
             }
@@ -1212,29 +1416,39 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
         case BLE_GAP_EVENT_DISC_COMPLETE: {
             // Only process discovery complete if we're in scanning mode
             if (using_saved_device) {
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGD(TAG, "⏩ Ignoring discovery complete - using direct connection");
+                #endif
                 return 0;
             }
-            
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "🔍 SCANNING COMPLETE");
             ESP_LOGI(TAG, "  Total devices found: %d", discovered_count);
+            #endif
             
             // Debug: List all discovered devices
             if (discovered_count > 0) {
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "📋 DISCOVERED DEVICE LIST:");
+                #endif
                 for (int i = 0; i < discovered_count; i++) {
                     char addr_str[18];
                     addr_to_string(&discovered_devices[i].addr, addr_str, sizeof(addr_str));
+                    #if BLE_VERBOSE_LOGS == 2
                     ESP_LOGI(TAG, "  Device %d: '%s' (%s) RSSI: %d dBm", 
                              i + 1, discovered_devices[i].name, addr_str, discovered_devices[i].rssi);
+                    #endif
                 }
-                
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "🔗 Starting connection attempts...");
+                #endif
                 current_test_device = 0;
                 test_next_device();
             } else {
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGW(TAG, "❌ No potential ELM327 devices found");
                 ESP_LOGI(TAG, "🔄 Restarting scan in 5 seconds...");
+                #endif
                 vTaskDelay(pdMS_TO_TICKS(5000));
                 start_ble_scanning();
             }
@@ -1243,18 +1457,21 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
         }
             
         case BLE_GAP_EVENT_CONNECT: {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "🔗 CONNECTION EVENT");
             ESP_LOGI(TAG, "  Status: %d", event->connect.status);
             ESP_LOGI(TAG, "  Connection handle: %d", event->connect.conn_handle);
             ESP_LOGI(TAG, "  Using saved device: %s", using_saved_device ? "YES" : "NO");
-
+            #endif
             
             if (event->connect.status == 0) {
                 current_conn_handle = event->connect.conn_handle;
                 
                 if (using_saved_device) {
+                    #if BLE_VERBOSE_LOGS == 2
                     ESP_LOGI(TAG, "✅ DIRECT CONNECTION SUCCESSFUL");
                     ESP_LOGI(TAG, "   Connected to saved device: %s", saved_device_config.device_name);
+                    #endif
                     
                     // Handle direct connection completion
                     on_direct_connection_complete(current_conn_handle, &saved_device_config);
@@ -1266,17 +1483,22 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
                     if (current_test_device < discovered_count) {
                         discovered_devices[current_test_device].conn_handle = current_conn_handle;
                     }
-                    
+                    #if BLE_VERBOSE_LOGS == 2
                     ESP_LOGI(TAG, "✅ Connected successfully, starting service discovery");
+                    #endif
                     start_gatt_discovery(current_conn_handle);
                 }
             } else {
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGE(TAG, "❌ Connection failed: %d", event->connect.status);
+                #endif
                 update_connection_status("", STATUS_ERROR);
                 
                 if (using_saved_device) {
+                    #if BLE_VERBOSE_LOGS > 0
                     ESP_LOGE(TAG, "❌ Direct connection to saved device failed");
                     ESP_LOGE(TAG, "   WILL RETRY FOREVER - NO FALLBACK TO DISCOVERY");
+                    #endif
                     handle_direct_connection_failure();
                 } else {
                     // Normal discovery flow - try next device
@@ -1289,12 +1511,13 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
         }
 
         case BLE_GAP_EVENT_DISCONNECT: {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "🔌 DISCONNECTION EVENT");
             ESP_LOGI(TAG, "  Reason: %d", event->disconnect.reason);
             ESP_LOGI(TAG, "  Connection handle: %d", event->disconnect.conn.conn_handle);
             ESP_LOGI(TAG, "  Was using saved device: %s", using_saved_device ? "YES" : "NO");
-
             ESP_LOGI(TAG, "🧹 CLEANING UP SUBSCRIPTIONS ON DISCONNECT");
+            #endif
             ble_cleanup_all_characteristic_subscriptions(event->disconnect.conn.conn_handle);
             
             // FIXED: Set connection handle first to prevent race conditions
@@ -1320,8 +1543,10 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
             update_connection_status("", STATUS_ERROR);
             
             if (using_saved_device) {
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGW(TAG, "⚠️ SAVED DEVICE DISCONNECTED - STARTING RECONNECTION");
                 ESP_LOGW(TAG, "   Reason code: %d", event->disconnect.reason);
+                #endif
                 
                 // FIXED: Use task delay instead of immediate retry
                 // Schedule reconnection from a task, not interrupt context
@@ -1364,7 +1589,9 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
 
 // Additional BLE functions
 esp_err_t ble_init(void) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔧 INITIALIZING BLE MODULE");
+    #endif
     
     // Initialize NimBLE
     nimble_port_init();
@@ -1375,8 +1602,9 @@ esp_err_t ble_init(void) {
     
     // Start host task
     nimble_port_freertos_init(nimble_host_task);
-    
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "✅ BLE module initialized successfully");
+    #endif
     return ESP_OK;
 }
 
@@ -1385,9 +1613,11 @@ bool ble_is_connected(void) {
 }
 
 static void service_discovery_timeout_callback(TimerHandle_t timer) {
+    #if BLE_VERBOSE_LOGS > 0
     ESP_LOGE(TAG, "⏰ SERVICE DISCOVERY TIMEOUT");
     ESP_LOGE(TAG, "  Current service: %d/%d", current_service_discovery, service_queue_count);
     ESP_LOGE(TAG, "  Device may have disconnected or GATT is unresponsive");
+    #endif
     
     // Clean up discovery state
     service_queue_count = 0;
@@ -1396,13 +1626,17 @@ static void service_discovery_timeout_callback(TimerHandle_t timer) {
     
     // Move to next device or restart scan
     if (using_saved_device) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGE(TAG, "🔄 Saved device GATT discovery failed - retrying connection");
+        #endif
         if (current_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
             ble_gap_terminate(current_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         }
         // Disconnect handler will trigger reconnection
     } else {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGE(TAG, "🔄 Device GATT discovery failed - moving to next device");
+        #endif
         if (current_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
             ble_gap_terminate(current_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         } else {
@@ -1413,8 +1647,10 @@ static void service_discovery_timeout_callback(TimerHandle_t timer) {
 }
 
 void start_gatt_discovery(uint16_t conn_handle) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔍 STARTING GATT DISCOVERY");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
+    #endif
     
     // Reset discovery state
     service_queue_count = 0;
@@ -1425,16 +1661,22 @@ void start_gatt_discovery(uint16_t conn_handle) {
     
     if (service_discovery_timer) {
         if (xTimerStart(service_discovery_timer, pdMS_TO_TICKS(100)) == pdPASS) {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "⏱️ Service discovery timeout timer started");
+            #endif
         } else {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGW(TAG, "⚠️ Failed to start service discovery timer");
+            #endif
         }
     }
     
     // Start service discovery
     int rc = ble_gattc_disc_all_svcs(conn_handle, gatt_disc_svc_cb, NULL);
     if (rc != 0) {
+        #if BLE_VERBOSE_LOGS > 0
         ESP_LOGE(TAG, "❌ Failed to start service discovery: %d", rc);
+        #endif
         
         // FIXED: Safe timer cleanup on failure
         if (service_discovery_timer && xTimerIsTimerActive(service_discovery_timer)) {
@@ -1450,28 +1692,38 @@ void start_gatt_discovery(uint16_t conn_handle) {
             test_next_device();
         }
     } else {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "✅ Service discovery initiated with timeout protection");
+        #endif
     }
 }
 
 // Callback stubs for BLE stack - MODIFIED on_ble_sync
 void on_ble_sync(void) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "📡 BLE stack synchronized");
+    #endif
     
     // Check for saved device configuration first
     if (ble_connect_to_saved_device()) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "🎯 Using saved device configuration - skipping discovery");
+        #endif
         update_connection_status("", STATUS_CONNECTING);
         return;
     }
     
     // No saved device - start normal discovery
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔍 No saved device found - starting discovery scanning");
+    #endif
     start_ble_scanning();
 }
 
 void on_ble_reset(int reason) {
+    #if BLE_VERBOSE_LOGS > 0
     ESP_LOGW(TAG, "🔄 BLE stack reset, reason: %d", reason);
+    #endif
 }
 
 void nimble_host_task(void *param) {
@@ -1480,14 +1732,16 @@ void nimble_host_task(void *param) {
 
 // Start BLE scanning for ELM327 devices
 static void start_ble_scanning(void) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔍 STARTING BLE SCANNING FOR ELM327 DEVICES");
+    #endif
     
     // Reset discovery state
     discovered_count = 0;
     current_test_device = 0;
     current_state = BLE_STATE_SCANNING;
     using_saved_device = false; // Ensure we're not in saved device mode
-    
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "📋 SCAN CONFIGURATION:");
     ESP_LOGI(TAG, "  Scan interval: %.2f ms", scan_params.itvl * 0.625);
     ESP_LOGI(TAG, "  Scan window: %.2f ms", scan_params.window * 0.625);
@@ -1499,20 +1753,24 @@ static void start_ble_scanning(void) {
     ESP_LOGI(TAG, "  -50 to -70 dBm: Good (normal operating range)");
     ESP_LOGI(TAG, "  -70 to -85 dBm: Weak (usable but concerning)");
     ESP_LOGI(TAG, "  -85 to -100 dBm: Very weak (poor quality/distant)");
-    
+    #endif
     int rc = ble_gap_disc(BLE_OWN_ADDR_PUBLIC, SCAN_DURATION_MS, &scan_params, 
                           gap_event_handler, NULL);
     
     if (rc != 0) {
+        #if BLE_VERBOSE_LOGS > 0
         ESP_LOGE(TAG, "❌ Failed to start scanning: %d", rc);
+        #endif
         static int scan_retry_count = 0;
         const int MAX_SCAN_RETRIES = 5;
         const int SCAN_RETRY_DELAY_MS = 2000;
         
         scan_retry_count++;
         if (scan_retry_count <= MAX_SCAN_RETRIES) {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGW(TAG, "🔄 Scan start failed, retrying in %d ms (attempt %d/%d)", 
                      SCAN_RETRY_DELAY_MS, scan_retry_count, MAX_SCAN_RETRIES);
+            #endif
             
             current_state = BLE_STATE_IDLE;  // Temporary state
             update_connection_status("", STATUS_ERROR);
@@ -1521,28 +1779,35 @@ static void start_ble_scanning(void) {
             vTaskDelay(pdMS_TO_TICKS(SCAN_RETRY_DELAY_MS));
             start_ble_scanning();  // Recursive retry
         } else {
+            #if BLE_VERBOSE_LOGS > 0
             ESP_LOGE(TAG, "❌ Max scan retries exceeded - BLE system may be faulty");
             ESP_LOGE(TAG, "💡 Consider restarting the device or checking BLE configuration");
+            #endif
             current_state = BLE_STATE_IDLE;
             update_connection_status("", STATUS_ERROR);
             // Reset retry counter for next attempt
             scan_retry_count = 0;
         }
     } else {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "✅ BLE scanning started successfully");
         ESP_LOGI(TAG, "🔍 Looking for potential ELM327 devices...");
+        #endif
         update_connection_status("", STATUS_SCANNING);
     }
 }
 
 // Device management function stubs
 void test_next_device(void) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔄 TEST NEXT DEVICE");
     ESP_LOGI(TAG, "  Current device: %d/%d", current_test_device + 1, discovered_count);
-    
+    #endif
     if (current_test_device >= discovered_count) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGW(TAG, "❌ All devices tested, no working ELM327 found");
         ESP_LOGI(TAG, "🔄 Restarting scan sequence...");
+        #endif
         restart_scan_sequence();
         return;
     }
@@ -1551,11 +1816,12 @@ void test_next_device(void) {
     
     char addr_str[18];
     addr_to_string(&device->addr, addr_str, sizeof(addr_str));
-    
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔗 Connecting to device %d:", current_test_device + 1);
     ESP_LOGI(TAG, "  Name: '%s'", device->name);
     ESP_LOGI(TAG, "  Address: %s", addr_str);
     ESP_LOGI(TAG, "  RSSI: %d dBm", device->rssi);
+    #endif
 
     
     current_state = BLE_STATE_CONNECTING;
@@ -1566,27 +1832,37 @@ void test_next_device(void) {
                             gap_event_handler, NULL);
     
     if (rc != 0) {
+        #if BLE_VERBOSE_LOGS > 0
         ESP_LOGE(TAG, "❌ Failed to initiate connection: %d", rc);
+        #endif
         current_test_device++;
         update_connection_status(device->name,STATUS_ERROR);
         test_next_device();
     } else {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "✅ Connection attempt initiated");
+        #endif
     }
 }
 
 void select_best_elm327_device(void) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🎯 SELECT BEST ELM327 DEVICE");
+    #endif
     
     // Find the first validated ELM327 device
     for (int i = 0; i < discovered_count; i++) {
         if (discovered_devices[i].is_elm327) {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "✅ Found validated ELM327 device: %d", i);
             ESP_LOGI(TAG, "  Name: '%s'", discovered_devices[i].name);
+            #endif
             
             char addr_str[18];
             addr_to_string(&discovered_devices[i].addr, addr_str, sizeof(addr_str));
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  Address: %s", addr_str);
+            #endif
             
             current_state = BLE_STATE_CONNECTED;            
             // Initialize the ELM327 device
@@ -1595,13 +1871,16 @@ void select_best_elm327_device(void) {
             return;
         }
     }
-    
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGW(TAG, "❌ No validated ELM327 devices found");
+    #endif
     restart_scan_sequence();
 }
 
 void restart_scan_sequence(void) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔄 RESTART SCAN SEQUENCE");
+    #endif
     
     // Reset state
     discovered_count = 0;
@@ -1610,7 +1889,9 @@ void restart_scan_sequence(void) {
     current_state = BLE_STATE_IDLE;
     using_saved_device = false; // Reset saved device mode
     
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "⏳ Waiting 3 seconds before restarting scan...");
+    #endif
     vTaskDelay(pdMS_TO_TICKS(3000));
     
     start_ble_scanning();
@@ -1619,9 +1900,9 @@ void restart_scan_sequence(void) {
 // Smart device detection functions
 bool is_potential_elm327_device(const char* name, int8_t rssi) {
     if (!name) return false;
-    
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔍 Evaluating device: '%s' (RSSI: %d)", name, rssi);
-    
+    #endif
     // Check for common ELM327 device names
     bool name_match = (strstr(name, "OBD") != NULL || 
                       strstr(name, "ELM") != NULL ||
@@ -1633,6 +1914,7 @@ bool is_potential_elm327_device(const char* name, int8_t rssi) {
     // TEMPORARILY DISABLE RSSI CHECK FOR DEBUGGING
     bool rssi_ok = true; // Accept any RSSI for now
     
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "  Name match: %s, RSSI check: DISABLED (actual RSSI: %d dBm)", 
              name_match ? "YES" : "NO", rssi);
     
@@ -1641,10 +1923,11 @@ bool is_potential_elm327_device(const char* name, int8_t rssi) {
         ESP_LOGW(TAG, "     Normal BLE at 50cm should be -50 to -65 dBm");
         ESP_LOGW(TAG, "     Possible causes: weak ELM327 radio, interference, or ESP32 BLE issue");
     }
-    
+    #endif
     bool result = name_match && rssi_ok;
-    
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "  🎯 Final decision: %s", result ? "ACCEPT" : "REJECT");
+    #endif
     
     return result;
 }
@@ -1674,16 +1957,18 @@ void extract_device_name(const uint8_t *data, uint8_t len, char *name, size_t na
             if (name_len > 0 && name_len < name_size) {
                 memcpy(name, &data[i + 2], name_len);
                 name[name_len] = '\0';
-                
+                #if BLE_VERBOSE_LOGS == 2            
                 ESP_LOGI(TAG, "  📛 Extracted name: '%s'", name);
+                #endif
                 return;
             }
         }
         
         i += field_len + 1;
     }
-    
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "  📛 No name found in advertisement data");
+    #endif
 }
 
 bool has_elm327_service_uuid(const uint8_t *data, uint8_t len) {
@@ -1708,7 +1993,9 @@ bool has_elm327_service_uuid(const uint8_t *data, uint8_t len) {
                 if (i + j + 1 < len) {
                     uint16_t uuid = (data[i + j + 2] << 8) | data[i + j + 1];
                     if (uuid == 0xFFF0) {
+                        #if BLE_VERBOSE_LOGS == 2
                         ESP_LOGI(TAG, "  🎯 Found ELM327 service UUID: 0x%04X", uuid);
+                        #endif
                         return true;
                     }
                 }
@@ -1736,14 +2023,17 @@ void ble_cleanup_subscriptions(uint16_t conn_handle,
                               int char_count,
                               uint16_t keep_notify_handle,
                               uint16_t keep_read_handle) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🧹 CLEANING UP BLE SUBSCRIPTIONS");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
     ESP_LOGI(TAG, "  Total characteristics: %d", char_count);
     ESP_LOGI(TAG, "  Keep notify handle: %d", keep_notify_handle);
     ESP_LOGI(TAG, "  Keep read handle: %d", keep_read_handle);
-    
+    #endif
     if (!characteristics || char_count == 0) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGW(TAG, "⚠️ No characteristics to clean up");
+        #endif
         return;
     }
     
@@ -1755,14 +2045,20 @@ void ble_cleanup_subscriptions(uint16_t conn_handle,
         
         // Disable notifications on all characteristics except the one we want to keep
         if (ch->can_notify && ch->handle != keep_notify_handle) {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  📵 Disabling notifications on %s (handle %d)", ch->uuid_str, ch->handle);
+            #endif
             
             esp_err_t ret = ble_disable_notifications(conn_handle, ch->handle);
             if (ret == ESP_OK) {
                 notifications_disabled++;
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "    ✅ Disabled successfully");
+                #endif
             } else {
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGW(TAG, "    ⚠️ Failed to disable");
+                #endif
             }
             
             // Small delay between operations
@@ -1773,10 +2069,13 @@ void ble_cleanup_subscriptions(uint16_t conn_handle,
         // The BLE stack handles this internally, but we count them for logging
         if (ch->can_read && ch->handle != keep_read_handle) {
             reads_cleaned++;
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  📖 Read subscription cleaned on %s (handle %d)", ch->uuid_str, ch->handle);
+            #endif
         }
     }
     
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🧹 CLEANUP COMPLETE:");
     ESP_LOGI(TAG, "  Notifications disabled: %d", notifications_disabled);
     ESP_LOGI(TAG, "  Read subscriptions cleaned: %d", reads_cleaned);
@@ -1784,50 +2083,62 @@ void ble_cleanup_subscriptions(uint16_t conn_handle,
     if (keep_notify_handle > 0) {
         ESP_LOGI(TAG, "  📢 Keeping notifications on handle: %d", keep_notify_handle);
     }
+    #endif
     
     if (keep_read_handle > 0) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "  📖 Keeping read subscription on handle: %d", keep_read_handle);
+        #endif
         
         // Subscribe to the final read characteristic if needed
         esp_err_t ret = ble_read_characteristic(conn_handle, keep_read_handle);
+        #if BLE_VERBOSE_LOGS == 2
         if (ret == ESP_OK) {
             ESP_LOGI(TAG, "    ✅ Final read subscription established");
         } else {
             ESP_LOGW(TAG, "    ⚠️ Failed to establish final read subscription");
         }
+        #endif
     }
 }
 
 esp_err_t ble_disable_notifications(uint16_t conn_handle, uint16_t char_handle) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "📢❌ DISABLING NOTIFICATIONS");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
     ESP_LOGI(TAG, "  Characteristic handle: %d", char_handle);
-    
+    #endif
     // Calculate CCCD handle (typically char_handle + 1)
     uint16_t cccd_handle = char_handle + 1;
-    
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "📝 CCCD Disable Configuration:");
     ESP_LOGI(TAG, "  Target characteristic handle: %d", char_handle);
     ESP_LOGI(TAG, "  CCCD handle (calculated): %d", cccd_handle);
     ESP_LOGI(TAG, "  CCCD value: [0x00, 0x00] (disable)");
-    
+    #endif
     // Disable notifications by writing 0x0000 to CCCD
     uint8_t cccd_value[2] = {0x00, 0x00};
     
     int rc = ble_gattc_write_flat(conn_handle, cccd_handle, cccd_value, sizeof(cccd_value), NULL, NULL);
     
     if (rc == 0) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "✅ Notifications disabled successfully");
+        #endif
         return ESP_OK;
     } else {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGW(TAG, "⚠️ Failed to disable notifications: %d", rc);
+        #endif
         return ESP_FAIL;
     }
 }
 
 void ble_cleanup_all_characteristic_subscriptions(uint16_t conn_handle) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🧹 CLEANING UP ALL CHARACTERISTIC SUBSCRIPTIONS");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
+    #endif
     
     // Find the device in our list
     discovered_device_t *device = NULL;
@@ -1839,27 +2150,37 @@ void ble_cleanup_all_characteristic_subscriptions(uint16_t conn_handle) {
     }
     
     if (!device) {
+        #if BLE_VERBOSE_LOGS > 0
         ESP_LOGW(TAG, "⚠️ Device not found for cleanup");
+        #endif
         return;
     }
     
     int cleanup_count = 0;
     
     // Disable notifications on ALL characteristics that were tested
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "📢 Disabling notifications on all tested characteristics:");
+    #endif
 
     // Clean up working characteristics
     if (device->working_notify_handle > 0) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "  Disabling working notify handle: %d", device->working_notify_handle);
+        #endif
         ble_disable_notifications(conn_handle, device->working_notify_handle);
         cleanup_count++;
     }
     
     // NEW: Stop read operations on all read characteristics
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "📖 Stopping read operations on all tested characteristics:");
+    #endif
 
     if (device->working_read_handle > 0) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "  Stopping working read handle: %d", device->working_read_handle);
+        #endif
         ble_stop_read_operations(conn_handle, device->working_read_handle);
         cleanup_count++;
     }
@@ -1867,20 +2188,26 @@ void ble_cleanup_all_characteristic_subscriptions(uint16_t conn_handle) {
     
     // Clean up discovered characteristics array
     if (device->all_char_count > 0) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "📋 Cleaning up discovered characteristics array (%d characteristics):", device->all_char_count);
+        #endif
         
         for (int i = 0; i < device->all_char_count; i++) {
             char_info_t *ch = &device->all_characteristics[i];
             
             if (ch->can_notify && ch->handle > 0) {
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "  Disabling notify on %s (handle %d)", ch->uuid_str, ch->handle);
+                #endif
                 ble_disable_notifications(conn_handle, ch->handle);
                 cleanup_count++;
             }
             
             // NEW: Stop read operations on all read-capable characteristics
             if (ch->can_read && ch->handle > 0) {
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "  Stopping read on %s (handle %d)", ch->uuid_str, ch->handle);
+                #endif
                 ble_stop_read_operations(conn_handle, ch->handle);
                 cleanup_count++;
             }
@@ -1888,13 +2215,17 @@ void ble_cleanup_all_characteristic_subscriptions(uint16_t conn_handle) {
     }
     
     // NEW: Add delay to ensure cleanup completes
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "⏳ Waiting for cleanup to complete...");
+    #endif
     vTaskDelay(pdMS_TO_TICKS(200));
-    
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "✅ Cleanup complete - disabled %d characteristic operations", cleanup_count);
+    #endif
 }
 
 void ble_subscribe_to_final_characteristic(uint16_t conn_handle, uint16_t notify_handle, uint16_t read_handle) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🎯 SUBSCRIBING TO FINAL CHARACTERISTIC");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
     ESP_LOGI(TAG, "  Notify handle: %d", notify_handle);
@@ -1902,6 +2233,7 @@ void ble_subscribe_to_final_characteristic(uint16_t conn_handle, uint16_t notify
     
     // NEW: Ensure complete cleanup before subscribing
     ESP_LOGI(TAG, "🧹 Performing final cleanup before subscription");
+    #endif
     ble_cleanup_all_characteristic_subscriptions(conn_handle);
     
     // Wait for cleanup to complete
@@ -1909,33 +2241,47 @@ void ble_subscribe_to_final_characteristic(uint16_t conn_handle, uint16_t notify
     
     // Priority: Use notification if available, otherwise use read
     if (notify_handle > 0) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "📢 Enabling notifications on final characteristic (handle %d)", notify_handle);
+        #endif
         esp_err_t ret = ble_enable_notifications(conn_handle, notify_handle);
         if (ret == ESP_OK) {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "✅ Final notification subscription successful");
             
             // NEW: Explicitly mark this as the only active notification
             ESP_LOGI(TAG, "📌 This is now the ONLY active notification source");
+            #endif
         } else {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGW(TAG, "⚠️ Failed to subscribe to final notify characteristic");
+            #endif
             // Fallback to read if notify fails
             if (read_handle > 0) {
+                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "🔄 Falling back to read characteristic");
                 ESP_LOGI(TAG, "📖 Read mode - will use periodic polling");
+                #endif
             }
         }
     } else if (read_handle > 0) {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "📖 Using read characteristic (handle %d) - no notify available", read_handle);
         ESP_LOGI(TAG, "📌 This is now the ONLY active read source");
+        #endif
     } else {
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGW(TAG, "⚠️ No valid response characteristic available");
+        #endif
     }
 }
 
 esp_err_t ble_stop_read_operations(uint16_t conn_handle, uint16_t char_handle) {
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "📖❌ STOPPING READ OPERATIONS");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
     ESP_LOGI(TAG, "  Characteristic handle: %d", char_handle);
+    #endif
     
     // There's no direct "stop read" in NimBLE, but we can:
     // 1. Cancel any pending read operations
@@ -1943,7 +2289,9 @@ esp_err_t ble_stop_read_operations(uint16_t conn_handle, uint16_t char_handle) {
     
     // Additional approach: Try to read once more to clear any pending state
     // This often helps clear internal NimBLE state
+    #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔄 Performing cleanup read to clear internal state");
+    #endif
     ble_gattc_read(conn_handle, char_handle, NULL, NULL);
     
     return ESP_OK;

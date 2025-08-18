@@ -12,7 +12,7 @@
   "idf.openOcdConfigs": [
     "board/esp32s3-builtin.cfg"
   ],
-  "idf.portWin": "COM12",
+  "idf.portWin": "COM3",
   "idf.pythonBinPathWin": "C:\\Users\\Marek\\.espressif\\python_env\\idf5.2_py3.11_env\\Scripts\\python.exe",
   "idf.toolsPathWin": "C:\\Users\\Marek\\.espressif",
   "idf.flashType": "UART",
@@ -66,7 +66,9 @@
     "tuple": "c",
     "type_traits": "c",
     "utility": "c",
-    "ble_svc_gap.h": "c"
+    "ble_svc_gap.h": "c",
+    "stdint.h": "c",
+    "random": "c"
   },
   "idf.gitPathWin": "C:\\Users\\Marek\\.espressif\\tools\\idf-git\\2.39.2\\cmd\\git.exe"
 }
