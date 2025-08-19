@@ -36,6 +36,7 @@
 
 static const char *TAG = "MAIN";
 static bool wifi_initialized = false;
+static bool wifi_mode_active = false;
 static device_config_t saved_device_config = {0};
 static bool has_saved_device = false;
 
@@ -619,6 +620,7 @@ static void handle_long_press_config_operation(void) {
     start_wifi_ap_with_random_credentials();
     
     // Step 4: Show QR code screen if successful
+    wifi_mode_active = true;
     if (wifi_ap_active) {
         show_wlan_qr_screen();
     } else {
@@ -1259,6 +1261,7 @@ static void stop_wifi_ap(void) {
     esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_ap_event_handler);
     esp_wifi_stop();
     wifi_ap_active = false;
+    wifi_mode_active = false;
     
     vTaskDelay(pdMS_TO_TICKS(500)); // Let WiFi settle
     

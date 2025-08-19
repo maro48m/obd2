@@ -76,7 +76,8 @@ typedef enum {
     UI_CMD_SHOW_PID_SCREEN,
     UI_CMD_UPDATE_PID_VALUE,
     UI_CMD_SHOW_NO_DEVICE_SCREEN,
-    UI_CMD_SHOW_CONNECTION_INFO
+    UI_CMD_SHOW_CONNECTION_INFO,
+    UI_CMD_SHOW_WIFI_AP_SCREEN
 } ui_command_type_t;
 
 // UI command structure
