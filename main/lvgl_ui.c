@@ -296,7 +296,10 @@ static void create_pid_gauge_screen(void) {
 // PID update functions
 void update_pid_gauge(const char *pid_name, const char *value, float min_val, float max_val) {
     if (!gauge_title_label || !gauge_value_label || !gauge_scale || !gauge_needle) return;
-    
+
+    if (current_screen_type != SCREEN_PID_GAUGE)   
+      return;
+
     lv_label_set_text(gauge_title_label, pid_name);
     lv_label_set_text(gauge_value_label, value);
     
@@ -451,6 +454,9 @@ void show_pid_display_screen(pid_display_type_t display_type) {
 
 void update_pid_numeric(const char *pid_name, const char *value, const char *unit) {
     if (!numeric_title_label || !numeric_value_label || !numeric_unit_label) return;
+
+    if (current_screen_type != SCREEN_PID_NUMERIC)   
+      return;
     
     lv_label_set_text(numeric_title_label, pid_name);
     lv_label_set_text(numeric_value_label, value);
@@ -459,6 +465,9 @@ void update_pid_numeric(const char *pid_name, const char *value, const char *uni
 
 void update_pid_bar(const char *pid_name, const char *value, float min_val, float max_val) {
     if (!bar_title_label || !bar_value_label || !bar_widget || !bar_range_label) return;
+
+    if (current_screen_type != SCREEN_PID_BAR)   
+      return;
     
     lv_label_set_text(bar_title_label, pid_name);
     lv_label_set_text_fmt(bar_value_label, "%s", value);
@@ -573,7 +582,7 @@ static void wifi_cancel_button_event_cb(lv_event_t * e) {
         wifi_cancel_callback_func();
     }
 }
-
+    
 // Public function to show WiFi QR screen
 void show_wifi_qr_screen(const char* ssid, const char* password, 
                                  const char* qr_content, void (*cancel_callback)(void)) {

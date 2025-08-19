@@ -1270,14 +1270,15 @@ static void stop_wifi_ap(void) {
     // Stop WiFi
     esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_ap_event_handler);
     esp_wifi_stop();
+    
+    vTaskDelay(pdMS_TO_TICKS(2000)); // 2 second breathing room
     wifi_ap_active = false;
     wifi_mode_active = false;
     
-    vTaskDelay(pdMS_TO_TICKS(500)); // Let WiFi settle
-    
     // Restart BLE operations (safe since stack is still alive)
     restart_ble_operations_after_wifi();
-    send_ui_connection_update(STATUS_SCANNING, NULL, "Scanning for devices...");
+    
+    //send_ui_connection_update(STATUS_SCANNING, NULL, "Scanning for devices...");
     ESP_LOGI(TAG, "✅ Back to normal operation");
 }
 
