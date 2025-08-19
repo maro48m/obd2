@@ -104,7 +104,7 @@ int gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
 void on_ble_sync(void);
 void on_ble_reset(int reason);
 void nimble_host_task(void *param);
-
+void start_ble_scanning(void);
 // =============================================================================
 // ELM327 SPECIFIC FUNCTIONS
 // =============================================================================

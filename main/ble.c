@@ -35,8 +35,6 @@ static uint16_t current_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static discovered_device_t discovered_devices[MAX_DISCOVERED_DEVICES];
 static int discovered_count = 0;
 static int current_test_device = 0;
-static QueueHandle_t response_queue = NULL;
-static int connection_retry_count = 0;
 static TimerHandle_t service_discovery_timer = NULL;
 
 // Direct connection state - NEW
@@ -63,7 +61,6 @@ static struct ble_gap_disc_params scan_params = {
 // Forward declarations
 void process_next_service_discovery(uint16_t conn_handle);
 static bool characteristic_has_write_property_improved(discovered_device_t *device, uint16_t handle);
-static void start_ble_scanning(void);
 static void handle_direct_connection_failure(void);
 static void on_direct_connection_complete(uint16_t conn_handle, const device_config_t* config);
 static void start_targeted_gatt_discovery(uint16_t conn_handle, const device_config_t* config);
@@ -993,9 +990,9 @@ void process_next_service_discovery(uint16_t conn_handle) {
                 
                 // SMART HANDLE SELECTION: Primary first, fallback second
                 uint16_t final_write = device->working_write_handle;
+                #if BLE_VERBOSE_LOGS == 2
                 uint16_t final_notify = device->working_notify_handle;
                 uint16_t final_read = device->working_read_handle;
-                #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "  [SELECTION] FINAL HANDLE ASSIGNMENT:");
                 ESP_LOGI(TAG, "  [WRITE] Write: %d %s", final_write,
                          (final_write == device->working_write_handle) ? "(WORKING)" : "(NONE)");
@@ -1731,7 +1728,7 @@ void nimble_host_task(void *param) {
 }
 
 // Start BLE scanning for ELM327 devices
-static void start_ble_scanning(void) {
+void start_ble_scanning(void) {
     #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔍 STARTING BLE SCANNING FOR ELM327 DEVICES");
     #endif

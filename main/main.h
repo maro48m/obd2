@@ -141,7 +141,6 @@ void app_main(void);
 void obd2_response_cb(const char *pid, const char *value);
 void obd2_task(void *arg);
 void display_task(void *arg);
-void update_pid_value(const char *name, const char *value);
 
 // =============================================================================
 // WIFI FUNCTIONS

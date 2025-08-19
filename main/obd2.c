@@ -753,11 +753,14 @@ esp_err_t obd2_send_pid(const char *pid) {
     
     esp_err_t ret = elm327_send_command(cmd, strlen(cmd));
     if (ret != ESP_OK) {
+        #if OBD2_VERBOSE_LOGS > 0
         ESP_LOGE(TAG, "❌ ELM327 send failed: %s", esp_err_to_name(ret));
+        #endif
         return ret;
     }
-    
+    #if OBD2_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "✅ PID command sent to ELM327");
+    #endif
     return ESP_OK;
 }
 

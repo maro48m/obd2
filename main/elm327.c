@@ -411,10 +411,10 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
         #if ELM327_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "🎉 SMART DETECTION COMPLETE - SWITCHED TO OPERATIONAL MODE");
         #endif
-        device_config_t new_config = create_device_config_from_discovery(active_device);
-        //ble_set_elm327_validated(active_device->conn_handle, true);
         
+        //ble_set_elm327_validated(active_device->conn_handle, true);
         /*
+        device_config_t new_config = create_config_from_device(active_device);
         ble_gap_terminate(active_device->conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         cleanup_universal_buffers();
         elm327_disconnect();
@@ -1723,7 +1723,7 @@ static bool find_service_uuid_for_handle(uint16_t char_handle, char* service_uui
 }
 
 // Helper function to create device config from discovered active device
-device_config_t create_device_config_from_discovery(const discovered_device_t* device) {
+device_config_t create_config_from_device(const discovered_device_t* device) {
     #if ELM327_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🏗️ CREATING DEVICE CONFIG FROM DISCOVERED DEVICE");
     #endif

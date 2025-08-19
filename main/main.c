@@ -36,6 +36,8 @@
 
 static const char *TAG = "MAIN";
 static bool wifi_initialized = false;
+static device_config_t saved_device_config = {0};
+static bool has_saved_device = false;
 
 #define LVGL_TICK_RATE_MS 10
 #define MIN_HEAP_THRESHOLD 100000 // 100KB
@@ -91,6 +93,8 @@ static void stop_wifi_ap(void);
 static void generate_random_string(char* buffer, size_t length, bool alphanumeric_only);
 static void show_wlan_qr_screen(void);
 static void wifi_ap_event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data);
+static void restart_ble_operations_after_wifi(void);
+static void stop_ble_operations_for_wifi(void);
 
 // UI command sending functions
 static void send_ui_command(const ui_command_t *cmd) {
@@ -202,19 +206,6 @@ static void monitor_system_health(void) {
         
         last_memory_check = current_time;
     }
-}
-
-// Enhanced debug logging with timestamps
-static void log_debug_event(const char* event, const char* details) {
-    uint32_t timestamp = esp_timer_get_time() / 1000; // Convert to milliseconds
-    ESP_LOGI(TAG, "🐛 DEBUG EVENT [%lu ms]: %s", timestamp, event);
-    if (details) {
-        ESP_LOGI(TAG, "   Details: %s", details);
-    }
-    ESP_LOGI(TAG, "   Current status: %s", debug_info.current_status);
-    ESP_LOGI(TAG, "   Devices found: %d, tested: %d", debug_info.devices_found, debug_info.devices_tested);
-    ESP_LOGI(TAG, "   Connection attempts: %d", debug_info.connection_attempts);
-    ESP_LOGI(TAG, "   ELM327 found: %s", debug_info.elm327_found ? "YES" : "NO");
 }
 
 bool lcd_notify_flush_ready(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_io_event_data_t *event_data, void *user_data) {
@@ -598,19 +589,42 @@ static void init_configuration_system(void) {
 }
 
 static void handle_long_press_config_operation(void) {
-    ESP_LOGI(TAG, "📶 HANDLING LONG PRESS - STARTING WIFI AP SETUP");
+    ESP_LOGI(TAG, "📶 HANDLING LONG PRESS - SAFER BLE→WiFi TOGGLE");
     
     if (wifi_ap_active) {
-        ESP_LOGI(TAG, "⚠️ WiFi AP already active, stopping first");
+        ESP_LOGI(TAG, "⚠️ WiFi AP already active, stopping and restoring BLE");
         stop_wifi_ap();
         return;
     }
     
-    // Start WiFi AP with random credentials
+    // Step 1: Save current device config if we have an active device
+    const discovered_device_t* active_device = elm327_get_active_device();
+    if (active_device && active_device->is_elm327) {
+        ESP_LOGI(TAG, "💾 Saving active device config before WiFi...");
+        saved_device_config = create_config_from_device(active_device);
+        has_saved_device = true;
+        
+        ESP_LOGI(TAG, "   Saved: %s (%s)", saved_device_config.device_name, saved_device_config.device_address);
+    } else {
+        ESP_LOGI(TAG, "📡 No active ELM327 device to save");
+        has_saved_device = false;
+    }
+    
+    // Step 2: Stop BLE operations (but keep stack running)
+    ESP_LOGI(TAG, "⏸️ Stopping BLE operations for WiFi...");
+    stop_ble_operations_for_wifi();
+    
+    // Step 3: Start WiFi AP (should have more memory available now)
+    ESP_LOGI(TAG, "📶 Starting WiFi AP...");
     start_wifi_ap_with_random_credentials();
     
-    // Show QR code screen
-    show_wlan_qr_screen();
+    // Step 4: Show QR code screen if successful
+    if (wifi_ap_active) {
+        show_wlan_qr_screen();
+    } else {
+        ESP_LOGE(TAG, "❌ WiFi AP failed to start, restoring BLE");
+        restart_ble_operations_after_wifi();
+    }
 }
 
 static void save_current_device_to_config(void) {
@@ -647,7 +661,7 @@ static void save_current_device_to_config(void) {
              active_device->working_read_handle);
     
     // Create config from active device (using existing function)
-    device_config_t real_config = create_device_config_from_discovery(active_device);
+    device_config_t real_config = create_config_from_device(active_device);
     
     ESP_LOGI(TAG, "📋 Generated configuration:");
     ESP_LOGI(TAG, "   Service: %s", real_config.service_uuid);
@@ -790,7 +804,7 @@ void obd2_task(void *arg) {
             vTaskDelay(pdMS_TO_TICKS(5000)); // Wait before retrying
             continue;
         }
-        
+        #if MAIN_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "📤 SENDING PID REQUEST");
         ESP_LOGI(TAG, "   Request #%d", successful_requests + failed_requests + 1);
         ESP_LOGI(TAG, "   PID: %s (%s)", current_pid_request, current_pid_name);
@@ -802,38 +816,48 @@ void obd2_task(void *arg) {
                  (100.0 * successful_requests / (successful_requests + failed_requests)) : 0.0);
         ESP_LOGI(TAG, "   Free heap: %lu bytes", esp_get_free_heap_size());
         ESP_LOGI(TAG, "   Memory critical mode: %s", memory_critical_mode ? "YES" : "NO");
-        
+        #endif
         // Send PID request
         esp_err_t ret = obd2_send_pid_by_index(pid_index);
         if (ret != ESP_OK) {
             failed_requests++;
+            #if MAIN_VERBOSE_LOGS ==2
             ESP_LOGE(TAG, "❌ PID REQUEST FAILED");
             ESP_LOGE(TAG, "   PID: %s (%s)", current_pid_request, current_pid_name);
             ESP_LOGE(TAG, "   Error: %s", esp_err_to_name(ret));
             ESP_LOGE(TAG, "   Total failures: %d", failed_requests);
+            #endif
         } else {
             successful_requests++;
+            #if MAIN_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "✅ PID REQUEST SENT");
             ESP_LOGI(TAG, "   PID: %s (%s)", current_pid_request, current_pid_name);
             ESP_LOGI(TAG, "   Total successful: %d", successful_requests);
+            #endif
         }
         
         // Periodic memory cleanup (every 30 seconds)
         if (current_time - last_cleanup_time > 30000) {
+            #if MAIN_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "🧹 Performing periodic memory cleanup");
+            #endif
             cleanup_memory();
             last_cleanup_time = current_time;
         }
         
         // Wait before next request
+        #if MAIN_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "⏳ Waiting 1 second before next request");
+        #endif
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
 
 void obd2_response_cb(const char *pid, const char *value) {
+    #if MAIN_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "📊 OBD2 Response: %s = %s", pid ? pid : "Unknown", value ? value : "No data");
-    
+    #endif
+
     // Update debug info
     snprintf(debug_info.current_status, sizeof(debug_info.current_status), "Data: %s", value ? value : "None");
     debug_info.last_status_update = esp_timer_get_time() / 1000;
@@ -854,17 +878,6 @@ void obd2_response_cb(const char *pid, const char *value) {
     }
 }
 
-// Legacy function for compatibility - now uses UI command queue
-void update_pid_value(const char *name, const char *value) {
-    if (!name || !value) {
-        ESP_LOGE(TAG, "❌ Invalid PID name or value");
-        return;
-    }
-
-    ESP_LOGI(TAG, "📊 Legacy PID update: %s = %s", name, value);
-    send_ui_pid_update(name, value);
-}
-
 void display_task(void *arg) {
     ESP_LOGI(TAG, "🎨 DISPLAY TASK STARTED");
     
@@ -876,7 +889,9 @@ void display_task(void *arg) {
         
         // Process UI commands from queue
         while (xQueueReceive(ui_command_queue, &cmd, pdMS_TO_TICKS(1)) == pdPASS) {
+            #if MAIN_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "🎨 Processing UI command type: %d", cmd.cmd_type);
+            #endif
             
             // Take mutex before any LVGL operation
             if (xSemaphoreTake(ui_mutex, pdMS_TO_TICKS(100)) == pdPASS) {
@@ -888,14 +903,18 @@ void display_task(void *arg) {
                         break;
                         
                     case UI_CMD_SHOW_PID_SCREEN:
+                        #if MAIN_VERBOSE_LOGS == 2
                         ESP_LOGI(TAG, "🎨 Switching to PID screen, mode: %d", cmd.data.pid_screen.mode);
+                        #endif
                         // Small delay to show "Connected!" message
                         vTaskDelay(pdMS_TO_TICKS(500));
                         show_pid_display_screen(cmd.data.pid_screen.mode);
                         break;
                         
                     case UI_CMD_UPDATE_PID_VALUE:
+                        #if MAIN_VERBOSE_LOGS == 2
                         ESP_LOGI(TAG, "📊 Updating PID: %s = %s", cmd.data.pid_value.name, cmd.data.pid_value.value);
+                        #endif
                         // Update local values
                         strncpy(current_pid_name, cmd.data.pid_value.name, sizeof(current_pid_name) - 1);
                         current_pid_name[sizeof(current_pid_name) - 1] = '\0';
@@ -1102,8 +1121,10 @@ void app_main(void) {
             ESP_LOGI(TAG, "   Free heap: %lu bytes", esp_get_free_heap_size());
             ESP_LOGI(TAG, "   Memory warnings: %lu", memory_warning_count);
             ESP_LOGI(TAG, "   Memory critical mode: %s", memory_critical_mode ? "ENABLED" : "DISABLED");
+            #if MAIN_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "   Single PID monitoring: Index 0 only");
             ESP_LOGI(TAG, "   Current PID: %s = %s", current_pid_name, current_pid_value);
+            #endif
             
             last_status_log = current_time;
         }
@@ -1230,26 +1251,23 @@ static void start_wifi_ap_with_random_credentials(void) {
 }
 
 static void stop_wifi_ap(void) {
-    if (!wifi_ap_active) {
-        return;
-    }
+    if (!wifi_ap_active) return;
     
-    ESP_LOGI(TAG, "🛑 Stopping WiFi AP");
-    
-    // Unregister AP event handler
-    esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_ap_event_handler);
+    ESP_LOGI(TAG, "🛑 STOPPING WiFi AND RESTARTING BLE OPERATIONS");
     
     // Stop WiFi
+    esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_ap_event_handler);
     esp_wifi_stop();
     wifi_ap_active = false;
     
-    // Note: We don't call app_wifi_deinit() here because that would fully 
-    // deinitialize WiFi which might be needed for other functionality.
-    // The WiFi remains initialized but stopped.
+    vTaskDelay(pdMS_TO_TICKS(500)); // Let WiFi settle
     
-    // Return to normal operation screen
+    // Restart BLE operations (safe since stack is still alive)
+    restart_ble_operations_after_wifi();
+    
+    // Return to normal screen
     return_to_operating_screen();
-    ESP_LOGI(TAG, "✅ WiFi AP stopped, returned to operating screen");
+    ESP_LOGI(TAG, "✅ Back to normal operation");
 }
 
 static void generate_random_string(char* buffer, size_t length, bool alphanumeric_only) {
@@ -1367,4 +1385,77 @@ void memory_track_detailed(const char* checkpoint_name) {
     if (current_heap < 30000) {
         ESP_LOGE(TAG, "   🚨 MEMORY CRITICAL - System may crash!");
     }
+}
+
+
+
+static void stop_ble_operations_for_wifi(void) {
+    ESP_LOGI(TAG, "⏸️ STOPPING BLE OPERATIONS (KEEPING STACK ALIVE)");
+    
+    size_t heap_before = esp_get_free_heap_size();
+    ESP_LOGI(TAG, "   Memory before stopping BLE ops: %zu KB", heap_before / 1024);
+    
+    // Stop scanning
+    ESP_LOGI(TAG, "   Stopping BLE scanning...");
+    ble_gap_disc_cancel();
+    vTaskDelay(pdMS_TO_TICKS(200));
+    
+    // Disconnect from active device if connected
+    const discovered_device_t* active_device = elm327_get_active_device();
+    if (active_device && active_device->conn_handle != 0) {
+        ESP_LOGI(TAG, "   Disconnecting from device (handle %d)", active_device->conn_handle);
+        
+        int rc = ble_gap_terminate(active_device->conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        if (rc == 0) {
+            ESP_LOGI(TAG, "   Disconnect initiated successfully");
+            vTaskDelay(pdMS_TO_TICKS(1000)); // Wait for disconnect
+        } else {
+            ESP_LOGW(TAG, "   Disconnect failed: %d", rc);
+            vTaskDelay(pdMS_TO_TICKS(500));
+        }
+    }
+    
+    // Clear active device reference (but don't crash the stack)
+    ESP_LOGI(TAG, "   Clearing active device reference...");
+    elm327_set_active_device(NULL);
+    
+    size_t heap_after = esp_get_free_heap_size();
+    ESP_LOGI(TAG, "✅ BLE operations stopped safely");
+    ESP_LOGI(TAG, "   Memory freed: %zu KB", (heap_after - heap_before) / 1024);
+    ESP_LOGI(TAG, "   BLE stack remains alive for easy restart");
+}
+
+static void restart_ble_operations_after_wifi(void) {
+    ESP_LOGI(TAG, "▶️ RESTARTING BLE OPERATIONS AFTER WIFI");
+    
+    // Small delay to ensure WiFi is fully stopped
+    vTaskDelay(pdMS_TO_TICKS(500));
+    
+    ESP_LOGI(TAG, "   BLE stack is still alive, just restarting operations");
+    
+    // If we saved a device config, try to reconnect directly
+    if (has_saved_device) {
+        ESP_LOGI(TAG, "🔗 Attempting direct reconnection to saved device...");
+        ESP_LOGI(TAG, "   Target: %s (%s)", saved_device_config.device_name, saved_device_config.device_address);
+        
+        bool reconnect_success = start_direct_connection(&saved_device_config);
+        
+        if (reconnect_success) {
+            ESP_LOGI(TAG, "✅ Direct reconnection initiated successfully");
+        } else {
+            ESP_LOGW(TAG, "⚠️ Direct reconnection failed, starting scan");
+            ESP_LOGI(TAG, "📡 Starting BLE device scanning...");
+            start_ble_scanning(); // Use existing function!
+        }
+        
+        // Clear saved config
+        has_saved_device = false;
+        memset(&saved_device_config, 0, sizeof(saved_device_config));
+        
+    } else {
+        ESP_LOGI(TAG, "📡 No saved device, starting BLE scanning...");
+        start_ble_scanning(); // Use existing function!
+    }
+    
+    ESP_LOGI(TAG, "✅ BLE operations restarted successfully");
 }
