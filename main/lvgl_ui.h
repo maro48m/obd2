@@ -47,12 +47,6 @@ void update_pid_numeric(const char *pid_name, const char *value, const char *uni
 void update_pid_bar(const char *pid_name, const char *value, float min_val, float max_val);
 
 // =============================================================================
-// SETTINGS SCREEN FUNCTIONS
-// =============================================================================
-
-void return_to_operating_screen(void);
-
-// =============================================================================
 // SCREEN TRANSITION FUNCTIONS
 // =============================================================================
 

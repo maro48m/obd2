@@ -100,10 +100,10 @@ CONFIG_LV_DRAW_SW_CIRCLE_CACHE_SIZE=8
 
 # Better color mixing
 CONFIG_LV_COLOR_MIX_ROUND_OFS=128
-CONFIG_LV_GRADIENT_MAX_STOPS=8
+CONFIG_LV_GRADIENT_MAX_STOPS=24
 
 # More memory for better quality
-CONFIG_LV_MEM_SIZE_KILOBYTES=128
+CONFIG_LV_MEM_SIZE_KILOBYTES=24
 CONFIG_LV_CACHE_DEF_SIZE=16
 
 # =============================================================================

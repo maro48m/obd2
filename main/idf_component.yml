@@ -1,6 +1,6 @@
 dependencies:
-  espressif/esp_lcd_st77916: ^1.0.0
-  espressif/esp_lcd_touch_cst816s: ^1.0.3
+  espressif/esp_lcd_st77916: ^1.0.1
+  espressif/esp_lcd_touch_cst816s: ^1.1.0
   idf: '>=4.4'
-  esp_lcd_gc9a01: ^1.0
-  lvgl/lvgl: ^9.2.2
+  esp_lcd_gc9a01: ^1.2.0
+  lvgl/lvgl: ^9.3.0

@@ -48,7 +48,7 @@ dependencies:
       type: service
     version: 1.1.2
   espressif/esp_lcd_touch_cst816s:
-    component_hash: 439dc245747394d5eeb15a67f1f51bc2f673c32e52068e75d6b27c1534ee66fd
+    component_hash: 51dfa9cee38d8a20f4b625d7f89120dff08c8557e613e09dfb31f53d48648235
     dependencies:
     - name: espressif/esp_lcd_touch
       registry_url: https://components.espressif.com
@@ -60,24 +60,24 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 1.0.6
+    version: 1.1.0
   idf:
     source:
       type: idf
     version: 5.4.1
   lvgl/lvgl:
-    component_hash: 096c69af22eaf8a2b721e3913da91918c5e6bf1a762a113ec01f401aa61337a0
+    component_hash: b702d642e03e95928046d5c6726558e6444e112420c77efa5fdb6650b0a13c5d
     dependencies: []
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 9.2.2
+    version: 9.3.0
 direct_dependencies:
 - espressif/esp_lcd_gc9a01
 - espressif/esp_lcd_st77916
 - espressif/esp_lcd_touch_cst816s
 - idf
 - lvgl/lvgl
-manifest_hash: 36559fa1106eb2917341a06029c2b403fb053fa5df5244ec9780814a147227c5
+manifest_hash: e9697d5773f342c14b36cde6d91ff0e627fd54ad6bdb4c3116ede463ff14bb88
 target: esp32s3
 version: 2.0.0

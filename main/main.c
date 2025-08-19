@@ -620,7 +620,7 @@ static void handle_long_press_config_operation(void) {
     start_wifi_ap_with_random_credentials();
     
     // Step 4: Show QR code screen if successful
-    wifi_mode_active = true;
+    
     if (wifi_ap_active) {
         show_wlan_qr_screen();
     } else {
@@ -764,7 +764,10 @@ void obd2_task(void *arg) {
     
     while (true) {
         monitor_system_health();
-        
+        if (wifi_mode_active){
+          vTaskDelay(pdMS_TO_TICKS(1000));
+          continue;
+        }
         uint32_t current_time = esp_timer_get_time() / 1000;
         uint32_t task_runtime = current_time - task_start_time;
         
@@ -894,7 +897,10 @@ void display_task(void *arg) {
             #if MAIN_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "🎨 Processing UI command type: %d", cmd.cmd_type);
             #endif
-            
+            if (wifi_mode_active){
+              vTaskDelay(pdMS_TO_TICKS(100));
+              continue;
+            }
             // Take mutex before any LVGL operation
             if (xSemaphoreTake(ui_mutex, pdMS_TO_TICKS(100)) == pdPASS) {
                 switch (cmd.cmd_type) {
@@ -933,6 +939,10 @@ void display_task(void *arg) {
                         
                     case UI_CMD_SHOW_CONNECTION_INFO:
                         // Already handled in UPDATE_CONNECTION_STATUS
+                        break;
+                    case UI_CMD_SHOW_WIFI_AP_SCREEN:
+                        wifi_mode_active = true;
+                        show_wifi_qr_screen(wifi_ap_ssid, wifi_ap_password, cmd.data.connection_info.details, stop_wifi_ap);
                         break;
                 }
                 
@@ -1267,9 +1277,7 @@ static void stop_wifi_ap(void) {
     
     // Restart BLE operations (safe since stack is still alive)
     restart_ble_operations_after_wifi();
-    
-    // Return to normal screen
-    return_to_operating_screen();
+    send_ui_connection_update(STATUS_SCANNING, NULL, "Scanning for devices...");
     ESP_LOGI(TAG, "✅ Back to normal operation");
 }
 
@@ -1297,7 +1305,12 @@ static void show_wlan_qr_screen(void) {
     ESP_LOGI(TAG, "🔲 QR Code content: %s", qr_content);
     
     // Show the WiFi configuration screen with QR code
-    show_wifi_qr_screen(wifi_ap_ssid, wifi_ap_password, qr_content, stop_wifi_ap);
+
+    ui_command_t cmd = {0};
+    cmd.cmd_type = UI_CMD_SHOW_WIFI_AP_SCREEN;
+    strncpy(cmd.data.connection_info.details, qr_content, sizeof(cmd.data.connection_info.details) - 1);
+
+    send_ui_command(&cmd);
 }
 
 static void wifi_ap_event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data) {

@@ -521,7 +521,7 @@ static void create_wifi_qr_screen(void) {
     
     // QR Code widget
     wifi_qr_code = lv_qrcode_create(wifi_qr_screen);
-    lv_obj_set_size(wifi_qr_code, 120, 120);
+    lv_obj_set_size(wifi_qr_code, 182, 182);
     lv_obj_align(wifi_qr_code, LV_ALIGN_CENTER, 0, -30);
     lv_obj_set_style_bg_color(wifi_qr_code, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_border_color(wifi_qr_code, lv_color_hex(0xFFFFFF), 0);
@@ -586,7 +586,8 @@ void show_wifi_qr_screen(const char* ssid, const char* password,
     wifi_cancel_callback_func = cancel_callback;
     
     // Update QR code
-    if (wifi_qr_code && qr_content) {
+        if (wifi_qr_code && qr_content) {
+        lv_qrcode_set_size(wifi_qr_code, 180);
         lv_qrcode_update(wifi_qr_code, qr_content, strlen(qr_content));
     }
     
@@ -601,24 +602,4 @@ void show_wifi_qr_screen(const char* ssid, const char* password,
     
     // Switch to WiFi QR screen
     transition_to_screen(SCREEN_WIFI_QR);
-}
-
-// Function to return to operating screen
-void return_to_operating_screen(void) {
-    ESP_LOGI(LVGL_TAG, "Returning to operating screen");
-    
-    // Clear callback
-    wifi_cancel_callback_func = NULL;
-    
-    // Return to appropriate screen based on current state
-    // You can customize this logic based on your app's state
-    if (pid_numeric_screen) {
-        // Return to PID numeric display (main operating screen)
-        show_pid_display_screen(PID_DISPLAY_NUMERIC);
-        ESP_LOGI(LVGL_TAG, "Returned to PID numeric screen");
-    } else {
-        // Fallback to connection screen
-        show_connection_info_screen(STATUS_SCANNING, "OBD2 Scanner", "Ready");
-        ESP_LOGI(LVGL_TAG, "Returned to connection screen");
-    }
 }
