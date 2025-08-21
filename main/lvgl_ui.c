@@ -95,8 +95,8 @@ void init_screen() {
     
     // Start with connection screen
     current_screen_type = SCREEN_CONNECTION_INFO;
-    lv_scr_load(connection_screen);
-    
+    lv_screen_load(connection_screen);
+
     // Set initial status
     show_connection_info_screen(STATUS_SCANNING, NULL, "Starting up...");
     
@@ -128,22 +128,22 @@ void transition_to_screen(screen_type_t screen_type) {
     // Simply load the existing screen
     switch (screen_type) {
         case SCREEN_CONNECTION_INFO:
-            lv_scr_load(connection_screen);
+            lv_screen_load(connection_screen);
             break;
         case SCREEN_NO_DEVICE:
-            lv_scr_load(no_device_screen);
+            lv_screen_load(no_device_screen);
             break;
         case SCREEN_PID_GAUGE:
-            lv_scr_load(pid_gauge_screen);
+            lv_screen_load(pid_gauge_screen);
             break;
         case SCREEN_PID_NUMERIC:
-            lv_scr_load(pid_numeric_screen);
+            lv_screen_load(pid_numeric_screen);
             break;
         case SCREEN_PID_BAR:
-            lv_scr_load(pid_bar_screen);
+            lv_screen_load(pid_bar_screen);
             break;
         case SCREEN_WIFI_QR:
-            lv_scr_load(wifi_qr_screen);
+            lv_screen_load(wifi_qr_screen);
             break;
     }
     
@@ -191,8 +191,6 @@ static void create_connection_screen(void) {
     lv_obj_set_style_text_font(connection_details_label, &lv_font_montserrat_12, 0);
     lv_obj_align(connection_details_label, LV_ALIGN_CENTER, 0, 80);
     lv_label_set_text(connection_details_label, "");
-    
-    lv_scr_load(connection_screen);
 }
 
 static void create_no_device_screen(void) {
@@ -232,8 +230,6 @@ static void create_no_device_screen(void) {
     lv_obj_set_style_text_color(no_device_retry_label, lv_color_hex(0x00A8FF), 0);
     lv_obj_set_style_text_font(no_device_retry_label, &lv_font_montserrat_12, 0);
     lv_obj_align(no_device_retry_label, LV_ALIGN_BOTTOM_MID, 0, -20);
-    
-    lv_scr_load(no_device_screen);
 }
 
 static void create_pid_gauge_screen(void) {
@@ -251,7 +247,7 @@ static void create_pid_gauge_screen(void) {
     
     // Configure scale properties
     lv_scale_set_mode(gauge_scale, LV_SCALE_MODE_ROUND_INNER);
-    lv_scale_set_range(gauge_scale, 0, 8000);
+    lv_scale_set_range(gauge_scale, 0, 800);
     lv_scale_set_total_tick_count(gauge_scale, 9);
     lv_scale_set_major_tick_every(gauge_scale, 1);
     lv_obj_set_style_length(gauge_scale, 14, LV_PART_INDICATOR);
@@ -266,7 +262,7 @@ static void create_pid_gauge_screen(void) {
     gauge_needle = lv_line_create(gauge_scale);
     lv_obj_set_style_line_width(gauge_needle, 6, LV_PART_MAIN);
     lv_obj_set_style_line_color(gauge_needle, lv_color_hex(0xFA0000), LV_PART_MAIN);
-    lv_obj_set_style_line_rounded(gauge_needle, true, LV_PART_MAIN);
+    lv_obj_set_style_line_rounded(gauge_needle, false, LV_PART_MAIN);
 
      static lv_style_t main_line_style;
     lv_style_init(&main_line_style);
@@ -288,8 +284,6 @@ static void create_pid_gauge_screen(void) {
     lv_obj_set_style_text_font(gauge_value_label, &lv_font_montserrat_32, 0);
     lv_obj_align(gauge_value_label, LV_ALIGN_BOTTOM_MID, 0, -LCD_V_RES/4);
     lv_label_set_text(gauge_value_label, "-- --");
-    
-    lv_scr_load(pid_gauge_screen);
 }
 
 
@@ -304,9 +298,16 @@ void update_pid_gauge(const char *pid_name, const char *value, float min_val, fl
     lv_label_set_text(gauge_value_label, value);
     
     // Update gauge needle position
-    float numeric_value = atof(value);
-    // Update the arc needle position
-    lv_scale_set_line_needle_value(gauge_scale,gauge_needle,-30, (int32_t)numeric_value);
+    float actual_rpm = atof(value);
+    
+    // Clamp to reasonable automotive range (0-8000 RPM)
+    if (actual_rpm < 0) actual_rpm = 0;
+    if (actual_rpm > 8000) actual_rpm = 8000;
+    
+    // Simple division: 3000 RPM = 3.0 on scale, 5500 RPM = 5.5 on scale
+    float scale_value = actual_rpm / 10.0f;
+    // Update needle - LVGL only calculates between 0-8 (super fast!)
+    lv_scale_set_line_needle_value(gauge_scale, gauge_needle, -30, (int32_t)(scale_value)); // x10 for decimal precision
 }
 
 static void create_pid_numeric_screen(void) {
@@ -337,8 +338,6 @@ static void create_pid_numeric_screen(void) {
     lv_obj_set_style_text_font(numeric_unit_label, &lv_font_montserrat_20, 0);
     lv_obj_align(numeric_unit_label, LV_ALIGN_CENTER, 0, 40);
     lv_label_set_text(numeric_unit_label, "");
-    
-    lv_scr_load(pid_numeric_screen);
 }
 
 static void create_pid_bar_screen(void) {
@@ -378,8 +377,7 @@ static void create_pid_bar_screen(void) {
     lv_obj_set_style_text_font(bar_range_label, &lv_font_montserrat_12, 0);
     lv_obj_align(bar_range_label, LV_ALIGN_BOTTOM_MID, 0, -20);
     lv_label_set_text(bar_range_label, "Range: 0 - 100");
-    
-    lv_scr_load(pid_bar_screen);
+
 }
 
 

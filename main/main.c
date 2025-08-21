@@ -18,6 +18,7 @@
 #include "esp_wifi.h"
 #include "esp_event.h"
 #include "nvs_flash.h"
+#include "esp_task_wdt.h"
 #include "lwip/err.h"
 #include "lwip/sys.h"
 #include "main.h"
@@ -34,13 +35,14 @@
 
 #include "ui_types.h"
 
+
 static const char *TAG = "MAIN";
 static bool wifi_initialized = false;
 static bool wifi_mode_active = false;
 static device_config_t saved_device_config = {0};
 static bool has_saved_device = false;
 
-#define LVGL_TICK_RATE_MS 10
+#define LVGL_TICK_RATE_MS 20
 #define MIN_HEAP_THRESHOLD 100000 // 100KB
 #define LONG_PRESS_THRESHOLD_MS 3000 // 3 seconds for long press
 
@@ -48,6 +50,9 @@ static bool has_saved_device = false;
 #define MEMORY_CHECK_INTERVAL 30000         // 30 seconds
 
 #define UI_QUEUE_SIZE 10
+
+#define DISPLAY_TASK_STACK_SIZE 12288     // Add this new constant (increased stack)
+#define DISPLAY_TASK_PRIORITY 3 
 
 static size_t initial_heap = 0;
 
@@ -62,6 +67,8 @@ static connection_status_t current_connection_status = STATUS_SCANNING;
 // Memory management variables
 static uint32_t last_memory_check = 0;
 static uint32_t memory_warning_count = 0;
+static uint32_t last_watchdog_reset = 0; 
+
 static bool memory_critical_mode = false;
 
 // UI task communication
@@ -891,7 +898,7 @@ void display_task(void *arg) {
     
     while (true) {
         uint32_t now = esp_timer_get_time() / 1000;
-        
+
         // Process UI commands from queue
         while (xQueueReceive(ui_command_queue, &cmd, pdMS_TO_TICKS(1)) == pdPASS) {
             #if MAIN_VERBOSE_LOGS == 2
@@ -953,7 +960,7 @@ void display_task(void *arg) {
         }
         
         // Handle LVGL timer at regular intervals
-        if (now - last_lvgl_update >= 5) {  // Every 5ms minimum
+        if (now - last_lvgl_update >= 20) {  // Every 5ms minimum
             if (xSemaphoreTake(ui_mutex, pdMS_TO_TICKS(10)) == pdPASS) {
                 lv_timer_handler();
                 xSemaphoreGive(ui_mutex);
@@ -1030,6 +1037,7 @@ void app_main(void) {
     ESP_LOGI(TAG, "✅ User interface ready");
     memory_track_checkpoint("After LVGL screens");
     // Install screen off timer
+    /*
     ESP_LOGI(TAG, "💤 Installing screen off timer");
     esp_timer_create_args_t screen_timer_args = {
         .callback = screen_off_timer,
@@ -1058,7 +1066,7 @@ void app_main(void) {
     memory_track_checkpoint("After ble init");
     // Create display task FIRST (it handles all LVGL operations)
     ESP_LOGI(TAG, "🔧 Creating display task");
-    BaseType_t task_result = xTaskCreate(display_task, "display_task", 8192, NULL, 5, NULL); // Higher priority
+    BaseType_t task_result = xTaskCreate(display_task, "display_task", DISPLAY_TASK_STACK_SIZE, NULL, DISPLAY_TASK_PRIORITY, NULL); // Higher priority
     if (task_result != pdPASS) {
         ESP_LOGE(TAG, "❌ Failed to create display task");
         while (true) vTaskDelay(portMAX_DELAY);
@@ -1140,7 +1148,8 @@ void app_main(void) {
             
             last_status_log = current_time;
         }
-    }
+    }*/
+   lv_demo_widgets();
 }
 
 esp_err_t app_wifi_init(void) {

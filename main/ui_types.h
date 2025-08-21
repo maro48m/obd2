@@ -108,7 +108,7 @@ typedef struct {
 
 #define SCREEN_OFF_TIMEOUT 60000        // 60 seconds
 #define LONG_PRESS_THRESHOLD_MS 3000    // 3 seconds for long press
-#define LVGL_TICK_RATE_MS 10
+#define LVGL_TICK_RATE_MS 20
 #define MIN_HEAP_THRESHOLD 100000       // 100KB
 
 #ifdef __cplusplus
