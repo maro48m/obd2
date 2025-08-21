@@ -52,7 +52,7 @@ static bool has_saved_device = false;
 #define UI_QUEUE_SIZE 10
 
 #define DISPLAY_TASK_STACK_SIZE 12288     // Add this new constant (increased stack)
-#define DISPLAY_TASK_PRIORITY 3 
+#define DISPLAY_TASK_PRIORITY 4 
 
 static size_t initial_heap = 0;
 
@@ -67,7 +67,6 @@ static connection_status_t current_connection_status = STATUS_SCANNING;
 // Memory management variables
 static uint32_t last_memory_check = 0;
 static uint32_t memory_warning_count = 0;
-static uint32_t last_watchdog_reset = 0; 
 
 static bool memory_critical_mode = false;
 
@@ -1037,7 +1036,7 @@ void app_main(void) {
     ESP_LOGI(TAG, "✅ User interface ready");
     memory_track_checkpoint("After LVGL screens");
     // Install screen off timer
-    /*
+    
     ESP_LOGI(TAG, "💤 Installing screen off timer");
     esp_timer_create_args_t screen_timer_args = {
         .callback = screen_off_timer,
@@ -1076,7 +1075,7 @@ void app_main(void) {
     memory_track_checkpoint("After display task");
     // Create OBD2 task
     ESP_LOGI(TAG, "🔧 Creating OBD2 task");
-    task_result = xTaskCreate(obd2_task, "obd2_task", 8192, NULL, 4, NULL); // Lower priority
+    task_result = xTaskCreate(obd2_task, "obd2_task", 8192, NULL, 2, NULL); // Lower priority
     if (task_result != pdPASS) {
         ESP_LOGE(TAG, "❌ Failed to create OBD2 task %d",task_result);
     } else {
@@ -1148,8 +1147,7 @@ void app_main(void) {
             
             last_status_log = current_time;
         }
-    }*/
-   lv_demo_widgets();
+    }
 }
 
 esp_err_t app_wifi_init(void) {

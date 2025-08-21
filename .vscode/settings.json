@@ -68,7 +68,9 @@
     "utility": "c",
     "ble_svc_gap.h": "c",
     "stdint.h": "c",
-    "random": "c"
+    "random": "c",
+    "lv_demos.h": "c",
+    "esp_lcd_st77916.h": "c"
   },
   "idf.gitPathWin": "C:\\Users\\Marek\\.espressif\\tools\\idf-git\\2.39.2\\cmd\\git.exe"
 }
