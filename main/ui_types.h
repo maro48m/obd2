@@ -20,7 +20,8 @@ typedef enum {
     SCREEN_PID_GAUGE,
     SCREEN_PID_NUMERIC,
     SCREEN_PID_BAR,
-    SCREEN_WIFI_QR
+    SCREEN_WIFI_QR,
+    SCREEN_WEB_QR
 } screen_type_t;
 
 // PID display types
@@ -77,7 +78,8 @@ typedef enum {
     UI_CMD_UPDATE_PID_VALUE,
     UI_CMD_SHOW_NO_DEVICE_SCREEN,
     UI_CMD_SHOW_CONNECTION_INFO,
-    UI_CMD_SHOW_WIFI_AP_SCREEN
+    UI_CMD_SHOW_WIFI_AP_SCREEN,
+    UI_CMD_SHOW_WEB_QR_SCREEN
 } ui_command_type_t;
 
 // UI command structure
@@ -99,6 +101,9 @@ typedef struct {
         struct {
             char message[128];
         } no_device;
+        struct {
+            char url[256];
+        } web_qr;
     } data;
 } ui_command_t;
 

@@ -37,6 +37,7 @@ void show_pid_display_screen(pid_display_type_t display_type);
 void show_settings_screen(void);
 void show_wifi_qr_screen(const char* ssid, const char* password, 
                                  const char* qr_content, void (*cancel_callback)(void));
+void show_web_qr_screen(const char* url, void (*exit_callback)(void));
 
 // =============================================================================
 // PID UPDATE FUNCTIONS FOR SPECIFIC DISPLAY TYPES
@@ -51,6 +52,7 @@ void update_pid_bar(const char *pid_name, const char *value, float min_val, floa
 // =============================================================================
 
 void transition_to_screen(screen_type_t screen_type);
+
 #ifdef __cplusplus
 } /*extern "C"*/
 #endif

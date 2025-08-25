@@ -27,6 +27,7 @@
 #include "obd2.h"
 #include "elm327.h"
 #include "config.h"
+#include "web_server.h"
 #ifdef USE_GC9A01
 #include "esp_lcd_gc9a01.h"
 #else
@@ -102,9 +103,11 @@ static void show_wlan_qr_screen(void);
 static void wifi_ap_event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data);
 static void restart_ble_operations_after_wifi(void);
 static void stop_ble_operations_for_wifi(void);
+static void show_web_qr_screen_with_server(void);
 
 // UI command sending functions
 static void send_ui_command(const ui_command_t *cmd) {
+    
     if (ui_command_queue == NULL) {
         ESP_LOGW(TAG, "⚠️ UI command queue not initialized");
         return;
@@ -900,12 +903,16 @@ void display_task(void *arg) {
 
         // Process UI commands from queue
         while (xQueueReceive(ui_command_queue, &cmd, pdMS_TO_TICKS(1)) == pdPASS) {
-            #if MAIN_VERBOSE_LOGS == 2
+            //#if MAIN_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "🎨 Processing UI command type: %d", cmd.cmd_type);
-            #endif
+            //#endif
             if (wifi_mode_active){
-              vTaskDelay(pdMS_TO_TICKS(100));
-              continue;
+                if (cmd.cmd_type != UI_CMD_SHOW_WIFI_AP_SCREEN && 
+                    cmd.cmd_type != UI_CMD_SHOW_WEB_QR_SCREEN) {
+                    ESP_LOGI(TAG, "🔒 Blocking non-WiFi UI command %d during WiFi mode", cmd.cmd_type);
+                    vTaskDelay(pdMS_TO_TICKS(100));
+                    continue;
+                }
             }
             // Take mutex before any LVGL operation
             if (xSemaphoreTake(ui_mutex, pdMS_TO_TICKS(100)) == pdPASS) {
@@ -948,7 +955,12 @@ void display_task(void *arg) {
                         break;
                     case UI_CMD_SHOW_WIFI_AP_SCREEN:
                         wifi_mode_active = true;
+                        
                         show_wifi_qr_screen(wifi_ap_ssid, wifi_ap_password, cmd.data.connection_info.details, stop_wifi_ap);
+                        break;
+                    case UI_CMD_SHOW_WEB_QR_SCREEN:
+                        ESP_LOGI(TAG, "📊 WEB QR screen: %s", cmd.data.web_qr.url);
+                        show_web_qr_screen(cmd.data.web_qr.url, stop_wifi_ap);
                         break;
                 }
                 
@@ -1274,6 +1286,9 @@ static void stop_wifi_ap(void) {
     
     ESP_LOGI(TAG, "🛑 STOPPING WiFi AND RESTARTING BLE OPERATIONS");
     
+    // Stop HTTP server first
+    web_server_stop();
+    
     // Stop WiFi
     esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_ap_event_handler);
     esp_wifi_stop();
@@ -1285,7 +1300,6 @@ static void stop_wifi_ap(void) {
     // Restart BLE operations (safe since stack is still alive)
     restart_ble_operations_after_wifi();
     
-    //send_ui_connection_update(STATUS_SCANNING, NULL, "Scanning for devices...");
     ESP_LOGI(TAG, "✅ Back to normal operation");
 }
 
@@ -1321,38 +1335,74 @@ static void show_wlan_qr_screen(void) {
     send_ui_command(&cmd);
 }
 
+static void show_web_qr_screen_with_server(void) {
+    ESP_LOGI(TAG, "🔥 🌐 show_web_qr_screen_with_server() CALLED");
+    
+    // Start HTTP server
+    esp_err_t ret = web_server_start();
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "❌ Failed to start HTTP server: %s", esp_err_to_name(ret));
+        return;
+    }
+    ESP_LOGI(TAG, "🔥 ✅ HTTP server started successfully");
+    
+    // Get web configuration URL
+    char web_url[128];
+    ret = web_server_get_url(web_url, sizeof(web_url));
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "❌ Failed to get web URL: %s", esp_err_to_name(ret));
+        web_server_stop();
+        return;
+    }
+    
+    ESP_LOGI(TAG, "🔥 🔗 Web configuration URL: %s", web_url);
+    
+    // Show the web configuration screen with QR code
+    ui_command_t cmd = {0};
+    cmd.cmd_type = UI_CMD_SHOW_WEB_QR_SCREEN;
+    strncpy(cmd.data.web_qr.url, web_url, sizeof(cmd.data.web_qr.url) - 1);
+
+    ESP_LOGI(TAG, "🔥 📤 Sending UI_CMD_SHOW_WEB_QR_SCREEN command...");
+    send_ui_command(&cmd);
+    ESP_LOGI(TAG, "🔥 📤 UI command sent successfully");
+}
+
 static void wifi_ap_event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data) {
+    ESP_LOGI(TAG, "🔥 WiFi Event Handler Called - Event Base: %s, Event ID: %ld", event_base, event_id);
+    
     if (event_base == WIFI_EVENT) {
         switch (event_id) {
             case WIFI_EVENT_AP_START:
-                ESP_LOGI(TAG, "📶 WiFi AP started");
+                ESP_LOGI(TAG, "📶 WiFi AP started, showing WiFi QR screen");
+                show_wlan_qr_screen();
                 break;
                 
-            case WIFI_EVENT_AP_STOP:
-                ESP_LOGI(TAG, "📶 WiFi AP stopped");
-                break;
+            case WIFI_EVENT_AP_STACONNECTED: {
+                wifi_event_ap_staconnected_t* event = (wifi_event_ap_staconnected_t*) event_data;
+                ESP_LOGI(TAG, "🔥 🔗 STATION CONNECTED TO AP!");
+                ESP_LOGI(TAG, "🔥 Now calling show_web_qr_screen_with_server()...");
                 
-            case WIFI_EVENT_AP_STACONNECTED:
-                {
-                    wifi_event_ap_staconnected_t* event = (wifi_event_ap_staconnected_t*) event_data;
-                    ESP_LOGI(TAG, "📱 Device connected to AP - MAC: %02x:%02x:%02x:%02x:%02x:%02x", 
-                             event->mac[0], event->mac[1], event->mac[2], 
-                             event->mac[3], event->mac[4], event->mac[5]);
-                }
-                break;
+                // Add small delay to ensure WiFi connection is stable
+                vTaskDelay(pdMS_TO_TICKS(1000));
                 
-            case WIFI_EVENT_AP_STADISCONNECTED:
-                {
-                    wifi_event_ap_stadisconnected_t* event = (wifi_event_ap_stadisconnected_t*) event_data;
-                    ESP_LOGI(TAG, "📱 Device disconnected from AP - MAC: %02x:%02x:%02x:%02x:%02x:%02x", 
-                             event->mac[0], event->mac[1], event->mac[2], 
-                             event->mac[3], event->mac[4], event->mac[5]);
-                }
+                // Switch to web QR screen when someone connects to WiFi
+                show_web_qr_screen_with_server();
+                ESP_LOGI(TAG, "🔥 show_web_qr_screen_with_server() completed");
                 break;
+            }
+                
+            case WIFI_EVENT_AP_STADISCONNECTED: {
+                wifi_event_ap_stadisconnected_t* event = (wifi_event_ap_stadisconnected_t*) event_data;
+                ESP_LOGI(TAG, "📶 Station disconnected from AP");
+                break;
+            }
                 
             default:
+                ESP_LOGI(TAG, "📶 WiFi AP event: %ld", event_id);
                 break;
         }
+    } else {
+        ESP_LOGW(TAG, "⚠️ Unexpected event base: %s", event_base);
     }
 }
 

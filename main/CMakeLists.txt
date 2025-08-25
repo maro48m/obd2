@@ -9,9 +9,7 @@ idf_component_register(
         "obd2.c"
         "elm327.c"
         "lvgl_ui.c"
-                  # NEW: Web configuration system
-              # NEW: Configuration UI components
-        
+        "web_server.c"
     INCLUDE_DIRS 
         "."
         

@@ -21,6 +21,7 @@ static lv_obj_t *pid_gauge_screen = NULL;
 static lv_obj_t *pid_numeric_screen = NULL;
 static lv_obj_t *pid_bar_screen = NULL;
 static lv_obj_t *wifi_qr_screen = NULL;
+static lv_obj_t *web_qr_screen = NULL;
 
 
 
@@ -60,6 +61,15 @@ static lv_obj_t *wifi_cancel_button = NULL;
 static lv_obj_t *wifi_instructions_label = NULL;
 static void (*wifi_cancel_callback_func)(void) = NULL;
 
+
+// Web QR screen widgets
+static lv_obj_t *web_qr_title_label = NULL;
+static lv_obj_t *web_qr_code = NULL;
+static lv_obj_t *web_url_label = NULL;
+static lv_obj_t *web_exit_button = NULL;
+static lv_obj_t *web_instructions_label = NULL;
+static void (*web_exit_callback_func)(void) = NULL;
+
 static bool screens_initialized = false;
 
 // Forward declarations
@@ -72,6 +82,9 @@ static const char* connection_status_to_string(connection_status_t status);
 
 static void create_wifi_qr_screen(void);
 static void wifi_cancel_button_event_cb(lv_event_t * e);
+
+static void create_web_qr_screen(void);
+static void web_cancel_button_event_cb(lv_event_t * e);
 
 void init_screen() {
     ESP_LOGI(LVGL_TAG, "Initializing LVGL UI system");
@@ -90,6 +103,7 @@ void init_screen() {
     create_pid_numeric_screen();
     create_pid_bar_screen();
     create_wifi_qr_screen();
+    create_web_qr_screen();
     
     screens_initialized = true;
     
@@ -144,6 +158,9 @@ void transition_to_screen(screen_type_t screen_type) {
             break;
         case SCREEN_WIFI_QR:
             lv_screen_load(wifi_qr_screen);
+            break;
+        case SCREEN_WEB_QR:
+            lv_screen_load(web_qr_screen);
             break;
     }
     
@@ -609,4 +626,92 @@ void show_wifi_qr_screen(const char* ssid, const char* password,
     
     // Switch to WiFi QR screen
     transition_to_screen(SCREEN_WIFI_QR);
+}
+
+static void create_web_qr_screen(void) {
+    if (web_qr_screen) {
+        return;
+    }
+    
+    ESP_LOGI(LVGL_TAG, "Creating Web QR code screen");
+    
+    web_qr_screen = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(web_qr_screen, lv_color_hex(0x000000), 0);
+    
+    // Title
+    web_qr_title_label = lv_label_create(web_qr_screen);
+    lv_label_set_text(web_qr_title_label, "Web Configuration");
+    lv_obj_set_style_text_color(web_qr_title_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(web_qr_title_label, &lv_font_montserrat_18, 0);
+    lv_obj_align(web_qr_title_label, LV_ALIGN_TOP_MID, 0, 10);
+    
+    // QR Code widget
+    web_qr_code = lv_qrcode_create(web_qr_screen);
+    lv_obj_set_size(web_qr_code, 182, 182);
+    lv_obj_align(web_qr_code, LV_ALIGN_CENTER, 0, -30);
+    lv_obj_set_style_bg_color(web_qr_code, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_color(web_qr_code, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_width(web_qr_code, 2, 0);
+    
+    // URL label
+    web_url_label = lv_label_create(web_qr_screen);
+    lv_obj_set_style_text_color(web_url_label, lv_color_hex(0x00A8FF), 0);
+    lv_obj_set_style_text_font(web_url_label, &lv_font_montserrat_12, 0);
+    lv_obj_align(web_url_label, LV_ALIGN_CENTER, 0, 80);
+    
+    // Instructions
+    web_instructions_label = lv_label_create(web_qr_screen);
+    lv_label_set_text(web_instructions_label, "Scan QR code to configure OBD2");
+    lv_obj_set_style_text_color(web_instructions_label, lv_color_hex(0x888888), 0);
+    lv_obj_set_style_text_font(web_instructions_label, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_align(web_instructions_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(web_instructions_label, LV_ALIGN_BOTTOM_MID, 0, -60);
+    
+    // Exit button
+    web_exit_button = lv_btn_create(web_qr_screen);
+    lv_obj_set_size(web_exit_button, 100, 35);
+    lv_obj_align(web_exit_button, LV_ALIGN_BOTTOM_MID, 0, -20);
+    lv_obj_set_style_bg_color(web_exit_button, lv_color_hex(0xFF4444), 0);
+    lv_obj_set_style_bg_color(web_exit_button, lv_color_hex(0xFF6666), LV_STATE_PRESSED);
+    
+    lv_obj_t *exit_label = lv_label_create(web_exit_button);
+    lv_label_set_text(exit_label, "Cancel");
+    lv_obj_set_style_text_color(exit_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(exit_label);
+    
+    // Add button event
+    lv_obj_add_event_cb(web_exit_button, web_cancel_button_event_cb, LV_EVENT_CLICKED, NULL);
+    
+    ESP_LOGI(LVGL_TAG, "Web QR screen created successfully");
+}
+
+// Exit button event handler for web QR screen
+static void web_cancel_button_event_cb(lv_event_t * e) {
+    ESP_LOGI(LVGL_TAG, "Web QR exit button pressed");
+    
+    if (web_exit_callback_func) {
+        web_exit_callback_func();
+    }
+}
+
+void show_web_qr_screen(const char* url, void (*exit_callback)(void)) {
+    ESP_LOGI(LVGL_TAG, "Showing Web QR screen");
+    ESP_LOGI(LVGL_TAG, "URL: %s", url);
+    
+    // Store exit callback
+    web_exit_callback_func = exit_callback;
+    
+    // Update QR code with URL
+    if (web_qr_code && url) {
+        lv_qrcode_set_size(web_qr_code, 180);
+        lv_qrcode_update(web_qr_code, url, strlen(url));
+    }
+    
+    // Update URL label
+    if (web_url_label && url) {
+        lv_label_set_text(web_url_label, url);
+    }
+    
+    // Switch to Web QR screen
+    transition_to_screen(SCREEN_WEB_QR);
 }
