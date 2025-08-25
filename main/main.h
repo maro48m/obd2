@@ -147,7 +147,6 @@ void display_task(void *arg);
 // =============================================================================
 
 esp_err_t app_wifi_init(void);
-esp_err_t app_wifi_deinit(void);
 
 // =============================================================================
 // STATUS UPDATE FUNCTIONS

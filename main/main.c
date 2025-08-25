@@ -39,6 +39,7 @@
 
 static const char *TAG = "MAIN";
 static bool wifi_initialized = false;
+static bool wifi_ap_initialized = false;
 static bool wifi_mode_active = false;
 static device_config_t saved_device_config = {0};
 static bool has_saved_device = false;
@@ -1176,15 +1177,16 @@ esp_err_t app_wifi_init(void) {
         return ret;
     }
     ESP_LOGI(TAG, "✅ Network interface initialized");
-
+    
     ret = esp_event_loop_create_default();
-    if (ret != ESP_OK) {
+    if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
         ESP_LOGE(TAG, "❌ Event loop creation failed: %s", esp_err_to_name(ret));
         return ret;
     }
     ESP_LOGI(TAG, "✅ Event loop created");
 
-    esp_netif_create_default_wifi_sta();
+    // esp_netif_create_default_wifi_sta();
+
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ret = esp_wifi_init(&cfg);
     if (ret != ESP_OK) {
@@ -1194,27 +1196,6 @@ esp_err_t app_wifi_init(void) {
 
     wifi_initialized = true;
     ESP_LOGI(TAG, "✅ WiFi initialized successfully");
-    return ESP_OK;
-}
-
-esp_err_t app_wifi_deinit(void) {
-    if (!wifi_initialized) {
-        ESP_LOGW(TAG, "⚠️ WiFi not initialized");
-        return ESP_OK;
-    }
-
-    ESP_LOGI(TAG, "📶 DEINITIALIZING WIFI");
-    esp_err_t ret = esp_wifi_deinit();
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "❌ WiFi deinit failed: %s", esp_err_to_name(ret));
-    } else {
-        ESP_LOGI(TAG, "✅ WiFi deinitialized");
-    }
-    
-    esp_event_loop_delete_default();
-    esp_netif_deinit();
-    wifi_initialized = false;
-    ESP_LOGI(TAG, "✅ WiFi cleanup complete");
     return ESP_OK;
 }
 
@@ -1248,7 +1229,10 @@ static void start_wifi_ap_with_random_credentials(void) {
     memory_track_checkpoint("after wifi stop");
     
     // Create AP netif (existing init created STA netif)
-    esp_netif_create_default_wifi_ap();
+    if (!wifi_ap_initialized) {
+      esp_netif_create_default_wifi_ap();
+      wifi_ap_initialized = true;
+    }
     memory_track_checkpoint("after wifi create ap");
     
     // Register AP event handler
