@@ -192,6 +192,11 @@ typedef struct {
 // =============================================================================
 // CONFIGURATION MANAGEMENT STRUCTURES
 // =============================================================================
+typedef enum {
+    PID_DISPLAY_GAUGE,
+    PID_DISPLAY_NUMERIC,
+    PID_DISPLAY_BAR
+} pid_display_type_t;
 
 typedef struct {
     uint16_t pid_table_index;               // Index in the main PID table

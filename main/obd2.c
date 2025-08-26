@@ -32,6 +32,8 @@ static char g_working_buffer[512];
 static char g_pid_code[8];
 static char g_data_part[256];
 
+static const char* current_support_pid_request = NULL;
+
 // PID parsing function type
 typedef void (*pid_parse_fn_t)(const char *value, char *output, size_t output_size);
 
@@ -733,6 +735,10 @@ esp_err_t obd2_send_pid_by_index(size_t index) {
     return result;
 }
 
+static void set_current_support_pid(const char* pid_request) {
+    current_support_pid_request = pid_request;
+}
+
 esp_err_t obd2_send_pid(const char *pid) {
     #if OBD2_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "📤 SENDING PID COMMAND");
@@ -750,6 +756,14 @@ esp_err_t obd2_send_pid(const char *pid) {
     ESP_LOGI(TAG, "  Full command: '%s'", cmd);
     ESP_LOGI(TAG, "  Command length: %zu", strlen(cmd));
     #endif
+
+    if (pid && (strcmp(pid, "0100") == 0 || strcmp(pid, "0120") == 0 || 
+                strcmp(pid, "0140") == 0 || strcmp(pid, "0160") == 0)) {
+        set_current_support_pid(pid);
+        #if OBD2_VERBOSE_LOGS == 2
+        ESP_LOGI(TAG, "📍 Tracking support PID request: %s", pid);
+        #endif
+    }
     
     esp_err_t ret = elm327_send_command(cmd, strlen(cmd));
     if (ret != ESP_OK) {
@@ -1073,67 +1087,24 @@ static void parse_supported_pids(const char *value, char *output, size_t output_
              (unsigned long)bitmap, total_count);
     #endif   
     
-    // Determine which PID range this is by looking at current context
-    // We need to figure out which support PID this response is for
-    uint8_t base_pid = 0;
+    // CORRECTED: Determine base_pid from tracked support PID request
+    uint8_t base_pid = 0x01; // Default to 01-20 range
     
-    // Find which support PID this response belongs to by checking the PID table
-    for (size_t i = 0; i < pid_table_size; i++) {
-        if (pid_table[i].parse_fn == parse_supported_pids) {
-            // Check if this is the PID being processed
-            if (strcmp(pid_table[i].request_pid, "0100") == 0) base_pid = 0x01;
-            else if (strcmp(pid_table[i].request_pid, "0120") == 0) base_pid = 0x21;
-            else if (strcmp(pid_table[i].request_pid, "0140") == 0) base_pid = 0x41;
-            else if (strcmp(pid_table[i].request_pid, "0160") == 0) base_pid = 0x61;
-            
-            // For now, we'll determine the range from the context
-            // This is a simplified approach - in practice you'd need to track which one was requested
-            break;
-        }
+    if (current_support_pid_request) {
+        if (strcmp(current_support_pid_request, "0100") == 0) base_pid = 0x01;
+        else if (strcmp(current_support_pid_request, "0120") == 0) base_pid = 0x21;
+        else if (strcmp(current_support_pid_request, "0140") == 0) base_pid = 0x41;
+        else if (strcmp(current_support_pid_request, "0160") == 0) base_pid = 0x61;
+        
+        #if OBD2_VERBOSE_LOGS == 2
+        ESP_LOGI(TAG, "🎯 Determined PID range %02X-%02X from request %s", 
+                 base_pid, base_pid + 0x1F, current_support_pid_request);
+        #endif
     }
     
-    // Since we can't easily determine which range without more context,
-    // let's try all ranges and see which PIDs we can mark
-    // We'll use a heuristic: try to match against existing PID patterns
-    
+    // Mark individual PIDs as supported (KEEP YOUR EXISTING CODE)
     int marked_count = 0;
     
-    // Try different base PIDs to see which range this bitmap represents
-    uint8_t possible_bases[] = {0x01, 0x21, 0x41, 0x61};
-    
-    for (int base_idx = 0; base_idx < 4; base_idx++) {
-        uint8_t test_base = possible_bases[base_idx];
-        int potential_matches = 0;
-        
-        // Count how many PIDs in this range exist in our table
-        for (int bit = 0; bit < 32; bit++) {
-            if (bitmap & (1UL << (31 - bit))) {  // MSB first
-                uint8_t pid_num = test_base + bit;
-                char pid_request[8];
-                snprintf(pid_request, sizeof(pid_request), "01%02X", pid_num);
-                
-                // Check if this PID exists in our table
-                for (size_t i = 0; i < pid_table_size; i++) {
-                    if (strcmp(pid_table[i].request_pid, pid_request) == 0) {
-                        potential_matches++;
-                        break;
-                    }
-                }
-            }
-        }
-        
-        // If we found matches, this is likely the correct range
-        if (potential_matches > 0) {
-            base_pid = test_base;
-            #if OBD2_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "🎯 Detected PID range: %02X-%02X (%d potential matches)", 
-                     base_pid, base_pid + 0x1F, potential_matches);
-            #endif
-            break;
-        }
-    }
-    
-    // Mark individual PIDs as supported
     if (base_pid > 0) {
         for (int bit = 0; bit < 32; bit++) {
             if (bitmap & (1UL << (31 - bit))) {  // MSB first
@@ -1144,7 +1115,7 @@ static void parse_supported_pids(const char *value, char *output, size_t output_
                 snprintf(pid_request, sizeof(pid_request), "01%02X", pid_num);
                 snprintf(pid_response, sizeof(pid_response), "41%02X", pid_num);
                 
-                // Find and mark PID in table
+                // Find and mark PID in table (KEEP YOUR EXISTING CODE)
                 for (size_t i = 0; i < pid_table_size; i++) {
                     if (strcmp(pid_table[i].request_pid, pid_request) == 0 ||
                         strcmp(pid_table[i].response_pid, pid_response) == 0) {
@@ -1172,7 +1143,7 @@ static void parse_supported_pids(const char *value, char *output, size_t output_
         #endif
     }
     
-    // Return user-friendly message
+    // Return user-friendly message (KEEP YOUR EXISTING CODE)
     snprintf(output, output_size, "%d PIDs", total_count);
 }
 
@@ -1321,4 +1292,89 @@ static void parse_freeze_frame_dtc(const char *value, char *output, size_t outpu
     } else {
         snprintf(output, output_size, "Parse Error");
     }
+}
+
+const char* obd2_get_pid_response(size_t index) {
+    if (index >= pid_table_size) {
+        ESP_LOGE(TAG, "❌ Invalid PID index for response: %zu (max: %zu)", 
+                 index, pid_table_size - 1);
+        return NULL;
+    }
+    return pid_table[index].response_pid;
+}
+
+bool obd2_is_pid_supported(size_t index) {
+    if (index >= pid_table_size) {
+        ESP_LOGE(TAG, "❌ Invalid PID index for support check: %zu (max: %zu)", 
+                 index, pid_table_size - 1);
+        return false;
+    }
+    return pid_table[index].is_supported;
+}
+
+bool obd2_is_pid_custom(size_t index) {
+    if (index >= pid_table_size) {
+        ESP_LOGE(TAG, "❌ Invalid PID index for custom check: %zu (max: %zu)", 
+                 index, pid_table_size - 1);
+        return false;
+    }
+    
+    // In your system, custom PIDs have headers or don't start with "01"
+    const char* header = pid_table[index].header;
+    const char* request_pid = pid_table[index].request_pid;
+    
+    // Has manufacturer-specific header
+    if (header && strlen(header) > 0) {
+        return true;
+    }
+    
+    // Request PID doesn't start with "01" (standard Mode 01)
+    if (request_pid && strlen(request_pid) >= 2) {
+        if (strncmp(request_pid, "01", 2) != 0) {
+            return true;
+        }
+    }
+    
+    return false;
+}
+
+size_t obd2_find_pid_by_request(const char* request_pid) {
+    if (!request_pid) {
+        ESP_LOGE(TAG, "❌ Request PID is NULL");
+        return SIZE_MAX;
+    }
+    
+    for (size_t i = 0; i < pid_table_size; i++) {
+        if (strcmp(pid_table[i].request_pid, request_pid) == 0) {
+            return i;
+        }
+    }
+    
+    ESP_LOGW(TAG, "⚠️ PID not found by request: %s", request_pid);
+    return SIZE_MAX;
+}
+
+size_t obd2_get_supported_pid_count(void) {
+    size_t supported_count = 0;
+    for (size_t i = 0; i < pid_table_size; i++) {
+        if (pid_table[i].is_supported) {
+            supported_count++;
+        }
+    }
+    return supported_count;
+}
+
+esp_err_t obd2_clear_pid_support(void) {
+    ESP_LOGI(TAG, "🧹 Clearing all PID support flags");
+    size_t cleared_count = 0;
+    
+    for (size_t i = 0; i < pid_table_size; i++) {
+        if (pid_table[i].is_supported) {
+            pid_table[i].is_supported = false;
+            cleared_count++;
+        }
+    }
+    
+    ESP_LOGI(TAG, "✅ Cleared %zu PID support flags", cleared_count);
+    return ESP_OK;
 }

@@ -108,6 +108,11 @@ esp_err_t transform_pid_value(const char *hex_data,
 
 esp_err_t discover_supported_pids(void);
 esp_err_t parse_pid_support_response(const char *response_pid, const char *hex_data);                              
+
+const char* obd2_get_pid_response(size_t index);
+bool obd2_is_pid_supported(size_t index);
+bool obd2_is_pid_custom(size_t index);
+size_t obd2_find_pid_by_request(const char* request_pid);
 #ifdef __cplusplus
 }
 #endif

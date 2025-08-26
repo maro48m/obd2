@@ -538,38 +538,19 @@ static void create_wifi_qr_screen(void) {
     
     // Title
     wifi_qr_title_label = lv_label_create(wifi_qr_screen);
-    lv_label_set_text(wifi_qr_title_label, "WiFi Configuration");
+    lv_label_set_text(wifi_qr_title_label, "Polacz z WIFI");
     lv_obj_set_style_text_color(wifi_qr_title_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(wifi_qr_title_label, &lv_font_montserrat_18, 0);
-    lv_obj_align(wifi_qr_title_label, LV_ALIGN_TOP_MID, 0, 10);
+    lv_obj_set_style_text_font(wifi_qr_title_label, &lv_font_montserrat_28, 0);
+    lv_obj_align(wifi_qr_title_label, LV_ALIGN_TOP_MID, 0, 40);
     
     // QR Code widget
     wifi_qr_code = lv_qrcode_create(wifi_qr_screen);
     lv_obj_set_size(wifi_qr_code, 182, 182);
-    lv_obj_align(wifi_qr_code, LV_ALIGN_CENTER, 0, -30);
+    lv_obj_align(wifi_qr_code, LV_ALIGN_CENTER, 0, 20);
     lv_obj_set_style_bg_color(wifi_qr_code, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_border_color(wifi_qr_code, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_border_width(wifi_qr_code, 2, 0);
     
-    // SSID label
-    wifi_ssid_label = lv_label_create(wifi_qr_screen);
-    lv_obj_set_style_text_color(wifi_ssid_label, lv_color_hex(0x00A8FF), 0);
-    lv_obj_set_style_text_font(wifi_ssid_label, &lv_font_montserrat_12, 0);
-    lv_obj_align(wifi_ssid_label, LV_ALIGN_CENTER, 0, 70);
-    
-    // Password label
-    wifi_password_label = lv_label_create(wifi_qr_screen);
-    lv_obj_set_style_text_color(wifi_password_label, lv_color_hex(0xCCCCCC), 0);
-    lv_obj_set_style_text_font(wifi_password_label, &lv_font_montserrat_12, 0);
-    lv_obj_align(wifi_password_label, LV_ALIGN_CENTER, 0, 90);
-    
-    // Instructions
-    wifi_instructions_label = lv_label_create(wifi_qr_screen);
-    lv_label_set_text(wifi_instructions_label, "Scan QR code to connect to WiFi AP");
-    lv_obj_set_style_text_color(wifi_instructions_label, lv_color_hex(0x888888), 0);
-    lv_obj_set_style_text_font(wifi_instructions_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_align(wifi_instructions_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(wifi_instructions_label, LV_ALIGN_BOTTOM_MID, 0, -60);
     
     // Cancel button
     wifi_cancel_button = lv_btn_create(wifi_qr_screen);
@@ -579,7 +560,8 @@ static void create_wifi_qr_screen(void) {
     lv_obj_set_style_bg_color(wifi_cancel_button, lv_color_hex(0xFF6666), LV_STATE_PRESSED);
     
     lv_obj_t *cancel_label = lv_label_create(wifi_cancel_button);
-    lv_label_set_text(cancel_label, "Cancel");
+    lv_label_set_text(cancel_label, "Anuluj");
+    lv_obj_set_style_text_font(cancel_label, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(cancel_label, lv_color_hex(0xFFFFFF), 0);
     lv_obj_center(cancel_label);
     
@@ -615,15 +597,6 @@ void show_wifi_qr_screen(const char* ssid, const char* password,
         lv_qrcode_update(wifi_qr_code, qr_content, strlen(qr_content));
     }
     
-    // Update labels
-    if (wifi_ssid_label && ssid) {
-        lv_label_set_text_fmt(wifi_ssid_label, "SSID: %s", ssid);
-    }
-    
-    if (wifi_password_label && password) {
-        lv_label_set_text_fmt(wifi_password_label, "Password: %s", password);
-    }
-    
     // Switch to WiFi QR screen
     transition_to_screen(SCREEN_WIFI_QR);
 }
@@ -640,32 +613,20 @@ static void create_web_qr_screen(void) {
     
     // Title
     web_qr_title_label = lv_label_create(web_qr_screen);
-    lv_label_set_text(web_qr_title_label, "Web Configuration");
+    lv_label_set_text(web_qr_title_label, "Konfiguracja OBD2");
     lv_obj_set_style_text_color(web_qr_title_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(web_qr_title_label, &lv_font_montserrat_18, 0);
-    lv_obj_align(web_qr_title_label, LV_ALIGN_TOP_MID, 0, 10);
+    lv_obj_set_style_text_font(web_qr_title_label, &lv_font_montserrat_28, 0);
+    lv_obj_align(web_qr_title_label, LV_ALIGN_TOP_MID, 0, 40);
     
     // QR Code widget
     web_qr_code = lv_qrcode_create(web_qr_screen);
     lv_obj_set_size(web_qr_code, 182, 182);
-    lv_obj_align(web_qr_code, LV_ALIGN_CENTER, 0, -30);
+    lv_obj_align(web_qr_code, LV_ALIGN_CENTER, 0, 20);
     lv_obj_set_style_bg_color(web_qr_code, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_border_color(web_qr_code, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_border_width(web_qr_code, 2, 0);
     
-    // URL label
-    web_url_label = lv_label_create(web_qr_screen);
-    lv_obj_set_style_text_color(web_url_label, lv_color_hex(0x00A8FF), 0);
-    lv_obj_set_style_text_font(web_url_label, &lv_font_montserrat_12, 0);
-    lv_obj_align(web_url_label, LV_ALIGN_CENTER, 0, 80);
     
-    // Instructions
-    web_instructions_label = lv_label_create(web_qr_screen);
-    lv_label_set_text(web_instructions_label, "Scan QR code to configure OBD2");
-    lv_obj_set_style_text_color(web_instructions_label, lv_color_hex(0x888888), 0);
-    lv_obj_set_style_text_font(web_instructions_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_align(web_instructions_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(web_instructions_label, LV_ALIGN_BOTTOM_MID, 0, -60);
     
     // Exit button
     web_exit_button = lv_btn_create(web_qr_screen);
@@ -675,7 +636,8 @@ static void create_web_qr_screen(void) {
     lv_obj_set_style_bg_color(web_exit_button, lv_color_hex(0xFF6666), LV_STATE_PRESSED);
     
     lv_obj_t *exit_label = lv_label_create(web_exit_button);
-    lv_label_set_text(exit_label, "Cancel");
+    lv_label_set_text(exit_label, "Anuluj");
+    lv_obj_set_style_text_font(exit_label, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(exit_label, lv_color_hex(0xFFFFFF), 0);
     lv_obj_center(exit_label);
     

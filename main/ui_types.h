@@ -24,12 +24,6 @@ typedef enum {
     SCREEN_WEB_QR
 } screen_type_t;
 
-// PID display types
-typedef enum {
-    PID_DISPLAY_GAUGE,
-    PID_DISPLAY_NUMERIC,
-    PID_DISPLAY_BAR
-} pid_display_type_t;
 
 // =============================================================================
 // TOUCH AND INPUT STRUCTURES
