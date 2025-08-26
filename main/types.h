@@ -31,7 +31,10 @@ extern "C" {
 #define MAX_PID_NAME_LEN 32
 #define MAX_PID_CODE_LEN 8
 #define MAX_PID_UNIT_LEN 16
-#define VERBOSE_LOGGING 1
+#define MAX_PID_LIST_SIZE 5
+#define MAX_CUSTOM_PIDS 20
+
+
 // =============================================================================
 // COMMON ENUMERATIONS
 // =============================================================================
@@ -85,18 +88,6 @@ typedef struct {
     char uuid_str[64];
     bool is_primary;    // true if this is a primary ELM327 characteristic
 } char_info_t;
-
-// Enhanced device configuration structure
-typedef struct {
-    bool valid;                                          // Configuration validity flag
-    char device_name[MAX_DEVICE_NAME_LEN];              // Device name (e.g., "OBDII", "ELM327")
-    char device_address[MAX_DEVICE_ADDR_LEN];           // BLE MAC address "XX:XX:XX:XX:XX:XX"
-    char service_uuid[MAX_UUID_LEN];                    // Service UUID
-    char write_char_uuid[MAX_UUID_LEN];                 // Write characteristic UUID
-    char response_char_uuid[MAX_UUID_LEN];              // Response characteristic UUID  
-    config_response_method_t response_method;           // READ or NOTIFY
-    uint32_t last_updated;                              // Timestamp of last update
-} device_config_t;
 
 // Discovered BLE device structure (consolidated from ble.h)
 typedef struct {
@@ -192,17 +183,60 @@ typedef struct {
     uint8_t decimal_places;
     pid_parse_fn_t parse_fn;
     bool is_supported;
+
+    float min_value;              // NEW: Minimum expected value (for gauges/bars)
+    float max_value;              // NEW: Maximum expected value (for gauges/bars)  
+    float label_scale_factor;
 } pid_info_t;
 
 // =============================================================================
 // CONFIGURATION MANAGEMENT STRUCTURES
 // =============================================================================
 
+typedef struct {
+    uint16_t pid_table_index;               // Index in the main PID table
+    pid_display_type_t display_type;        // How to display this PID (gauge, numeric, bar)
+    uint16_t update_interval_ms;            // How often to request this PID (0 = manual)
+} pid_display_config_t;
+
+
+typedef struct {
+    pid_display_config_t display_list[MAX_PID_LIST_SIZE];   // PIDs to display
+    uint8_t display_list_count;                             // Number of active display PIDs
+    pid_info_t custom_pids[MAX_CUSTOM_PIDS];                // Custom PID definitions
+    uint8_t custom_pids_count;                              // Number of custom PIDs
+    uint8_t active_pid_index;                               // Currently displayed PID (for cycling)
+    bool auto_cycle_enabled;                                // Whether to auto-cycle through PIDs
+    uint16_t cycle_interval_ms;                             // Time between PID cycles
+} pid_config_t;
+
+
+// Enhanced device configuration structure
+typedef struct {
+    bool valid;                                          // Configuration validity flag
+    char device_name[MAX_DEVICE_NAME_LEN];              // Device name (e.g., "OBDII", "ELM327")
+    char device_address[MAX_DEVICE_ADDR_LEN];           // BLE MAC address "XX:XX:XX:XX:XX:XX"
+    char service_uuid[MAX_UUID_LEN];                    // Service UUID
+    char write_char_uuid[MAX_UUID_LEN];                 // Write characteristic UUID
+    char response_char_uuid[MAX_UUID_LEN];              // Response characteristic UUID  
+    config_response_method_t response_method;           // READ or NOTIFY
+    uint32_t last_updated;                              // Timestamp of last update
+} device_config_t;
+
 // Configuration manager structure
 typedef struct {
     bool initialized;
-    device_config_t device;
+    device_config_t device;                               // Device connection settings
     char config_file_path[64];
+    
+    // Application-level PID configuration:
+    pid_display_config_t display_list[MAX_PID_LIST_SIZE]; // PIDs to display
+    uint8_t display_list_count;                           // Number of active display PIDs
+    pid_info_t custom_pids[MAX_CUSTOM_PIDS];              // Custom PID definitions  
+    uint8_t custom_pids_count;                            // Number of custom PIDs
+    uint8_t active_pid_index;                             // Currently displayed PID
+    bool auto_cycle_enabled;                              // Auto-cycling enabled
+    uint16_t cycle_interval_ms;                           // Cycle interval
 } config_manager_t;
 
 // =============================================================================
