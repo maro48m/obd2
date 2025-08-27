@@ -34,6 +34,10 @@ extern "C" {
 #define MAX_PID_LIST_SIZE 5
 #define MAX_CUSTOM_PIDS 20
 
+#define MAX_PID_COMMAND_LEN 16      // Maximum length of PID command
+#define MAX_PID_RESPONSE_LEN 16     // Maximum length of expected response
+#define MAX_PID_HEADER_LEN 16       // Maximum length of PID header
+
 
 // =============================================================================
 // COMMON ENUMERATIONS

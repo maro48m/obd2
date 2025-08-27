@@ -31,6 +31,7 @@ static void init_default_config(device_config_t* config);
 static bool validate_device_config(const device_config_t* config);
 static bool is_valid_mac_address(const char* mac);
 static bool is_valid_uuid(const char* uuid);
+static esp_err_t load_pid_config_from_json(const cJSON* pid_config, config_manager_t* config);
 
 esp_err_t config_init(void) {
     ESP_LOGI(TAG, "🔧 INITIALIZING CONFIGURATION SYSTEM");
@@ -504,6 +505,21 @@ static esp_err_t device_config_from_json(const cJSON* json, device_config_t* con
     
     // Re-validate configuration after loading
     config->valid = validate_device_config(config);
+
+    const cJSON* pid_config_node = cJSON_GetObjectItem(json, "pid_config");
+    if (pid_config_node && cJSON_IsObject(pid_config_node)) {
+        ESP_LOGI(TAG, "📊 Found PID configuration in file");
+        load_pid_config_from_json(pid_config_node, &g_config_manager);
+    } else {
+        ESP_LOGI(TAG, "📄 No PID configuration in file (will be created by web config)");
+        // Initialize with empty PID config
+        memset(&g_config_manager.display_list, 0, sizeof(g_config_manager.display_list));
+        g_config_manager.display_list_count = 0;
+        g_config_manager.custom_pids_count = 0;
+        g_config_manager.auto_cycle_enabled = false;
+        g_config_manager.cycle_interval_ms = 5000;
+        g_config_manager.active_pid_index = 0;
+    }
     
     return ESP_OK;
 }
@@ -601,4 +617,100 @@ static bool is_valid_uuid(const char* uuid) {
     }
     
     return false;
+}
+
+
+static pid_display_type_t config_pid_display_type_from_string(const char* type_str) {
+    if (type_str) {
+        if (strcasecmp(type_str, "GAUGE") == 0) return PID_DISPLAY_GAUGE;
+        if (strcasecmp(type_str, "BAR") == 0) return PID_DISPLAY_BAR;
+    }
+    return PID_DISPLAY_NUMERIC; // Default
+}
+
+static esp_err_t load_pid_config_from_json(const cJSON* pid_config, config_manager_t* config) {
+    if (!pid_config || !config) return ESP_ERR_INVALID_ARG;
+    const cJSON* item;
+    
+    // Load display list
+    if ((item = cJSON_GetObjectItem(pid_config, "display_list")) && cJSON_IsArray(item)) {
+        int array_size = cJSON_GetArraySize(item);
+        config->display_list_count = (array_size > MAX_PID_LIST_SIZE) ? MAX_PID_LIST_SIZE : array_size;
+        
+        for (int i = 0; i < config->display_list_count; i++) {
+            cJSON* display_item = cJSON_GetArrayItem(item, i);
+            if (display_item && cJSON_IsObject(display_item)) {
+                pid_display_config_t* display = &config->display_list[i];
+                
+                cJSON* field;
+                if ((field = cJSON_GetObjectItem(display_item, "pid_index")) && cJSON_IsNumber(field)) {
+                    display->pid_table_index = field->valueint;
+                }
+                if ((field = cJSON_GetObjectItem(display_item, "display_type")) && cJSON_IsString(field)) {
+                    display->display_type = config_pid_display_type_from_string(field->valuestring);
+                }
+                if ((field = cJSON_GetObjectItem(display_item, "update_interval")) && cJSON_IsNumber(field)) {
+                    display->update_interval_ms = field->valueint;
+                }
+            }
+        }
+    }
+    
+    // Load custom PIDs
+    if ((item = cJSON_GetObjectItem(pid_config, "custom_pids")) && cJSON_IsArray(item)) {
+        int array_size = cJSON_GetArraySize(item);
+        config->custom_pids_count = (array_size > MAX_CUSTOM_PIDS) ? MAX_CUSTOM_PIDS : array_size;
+        
+        for (int i = 0; i < config->custom_pids_count; i++) {
+            cJSON* pid_item = cJSON_GetArrayItem(item, i);
+            if (pid_item && cJSON_IsObject(pid_item)) {
+                pid_info_t* custom = &config->custom_pids[i];
+                memset(custom, 0, sizeof(pid_info_t));
+                
+                cJSON* field;
+                if ((field = cJSON_GetObjectItem(pid_item, "name")) && cJSON_IsString(field)) {
+                    strncpy((char*)custom->name, field->valuestring, MAX_PID_NAME_LEN - 1);
+                }
+                if ((field = cJSON_GetObjectItem(pid_item, "request")) && cJSON_IsString(field)) {
+                    strncpy((char*)custom->request_pid, field->valuestring, MAX_PID_COMMAND_LEN - 1);
+                }
+                if ((field = cJSON_GetObjectItem(pid_item, "response")) && cJSON_IsString(field)) {
+                    strncpy((char*)custom->response_pid, field->valuestring, MAX_PID_RESPONSE_LEN - 1);
+                }
+                if ((field = cJSON_GetObjectItem(pid_item, "unit")) && cJSON_IsString(field)) {
+                    strncpy((char*)custom->unit, field->valuestring, MAX_PID_UNIT_LEN - 1);
+                }
+                if ((field = cJSON_GetObjectItem(pid_item, "header")) && cJSON_IsString(field)) {
+                    strncpy((char*)custom->header, field->valuestring, MAX_PID_HEADER_LEN - 1);
+                }
+                if ((field = cJSON_GetObjectItem(pid_item, "min_value")) && cJSON_IsNumber(field)) {
+                    custom->min_value = field->valuedouble;
+                }
+                if ((field = cJSON_GetObjectItem(pid_item, "max_value")) && cJSON_IsNumber(field)) {
+                    custom->max_value = field->valuedouble;
+                }
+                if ((field = cJSON_GetObjectItem(pid_item, "scale_factor")) && cJSON_IsNumber(field)) {
+                    custom->label_scale_factor = field->valuedouble;
+                }
+                // Set other fields with defaults
+                custom->data_bytes = 2;
+                custom->scale = 1.0;
+                custom->decimal_places = 1;
+                custom->is_supported = true;
+            }
+        }
+    }
+    
+    // Load other settings
+    if ((item = cJSON_GetObjectItem(pid_config, "auto_cycle_enabled")) && cJSON_IsBool(item)) {
+        config->auto_cycle_enabled = cJSON_IsTrue(item);
+    }
+    if ((item = cJSON_GetObjectItem(pid_config, "cycle_interval_ms")) && cJSON_IsNumber(item)) {
+        config->cycle_interval_ms = item->valueint;
+    }
+    if ((item = cJSON_GetObjectItem(pid_config, "active_pid_index")) && cJSON_IsNumber(item)) {
+        config->active_pid_index = item->valueint;
+    }
+    
+    return ESP_OK;
 }
