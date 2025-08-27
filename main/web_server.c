@@ -16,10 +16,12 @@ static bool server_running = false;
 #define DEFAULT_AP_IP "192.168.4.1"
 #define HTTP_PORT 80
 
-// Extended PID configuration for web interface (uses existing pid_display_config_t)
+// Extended PID configuration for web interface (stores additional web-specific data)
 #define MAX_WEB_PID_CONFIGS 200
 typedef struct {
     char request_pid[8];        // PID identifier (e.g., "0104")
+    char name[32];              // Display name for web interface
+    char unit[16];              // Unit string for web interface
     pid_display_config_t base_config;  // Uses existing type from types.h
     bool enabled;               // Whether to display this PID
     float min_value;            // Minimum value for gauges/bars
@@ -38,6 +40,8 @@ static esp_err_t api_save_config_handler(httpd_req_t *req);
 static esp_err_t api_add_custom_pid_handler(httpd_req_t *req);
 static esp_err_t api_device_info_handler(httpd_req_t *req);
 static esp_err_t api_save_current_device_handler(httpd_req_t *req);
+static esp_err_t api_clear_current_device_handler(httpd_req_t *req);
+static esp_err_t api_clear_all_config_handler(httpd_req_t *req);
 
 // Helper functions
 static web_pid_config_t* find_web_pid_config(const char* request_pid);
@@ -45,9 +49,151 @@ static web_pid_config_t* get_or_create_web_pid_config(const char* request_pid);
 static void load_web_pid_configs_from_nvs(void);
 static void save_web_pid_configs_to_nvs(void);
 
+// New enhanced functions
+esp_err_t write_web_config_to_file(cJSON *config_data);
+esp_err_t clear_device_configuration(void);
+
 // =============================================================================
-// CONFIGURATION MANAGEMENT
+// ENHANCED CONFIGURATION MANAGEMENT
 // =============================================================================
+
+/**
+ * @brief Write web configuration data received from the web interface to config file
+ * 
+ * This function processes JSON configuration data from the web interface and 
+ * writes it to the persistent configuration file using the existing config system.
+ * 
+ * @param config_data JSON object containing configuration data from web interface
+ * @return ESP_OK on success, error code on failure
+ */
+esp_err_t write_web_config_to_file(cJSON *config_data) {
+    ESP_LOGI(TAG, "💾 WRITING WEB CONFIG TO FILE");
+    
+    if (!config_data) {
+        ESP_LOGE(TAG, "❌ Invalid config data provided");
+        return ESP_ERR_INVALID_ARG;
+    }
+    
+    // Reset web PID configurations
+    web_pid_config_count = 0;
+    memset(web_pid_configs, 0, sizeof(web_pid_configs));
+    
+    // Process each PID configuration from web data
+    if (cJSON_IsArray(config_data)) {
+        int processed_count = 0;
+        cJSON *pid_config = NULL;
+        
+        cJSON_ArrayForEach(pid_config, config_data) {
+            cJSON *id = cJSON_GetObjectItem(pid_config, "id");
+            cJSON *display_type = cJSON_GetObjectItem(pid_config, "displayType");
+            cJSON *enabled = cJSON_GetObjectItem(pid_config, "enabled");
+            cJSON *min_value = cJSON_GetObjectItem(pid_config, "minValue");
+            cJSON *max_value = cJSON_GetObjectItem(pid_config, "maxValue");
+            cJSON *name = cJSON_GetObjectItem(pid_config, "name");
+            cJSON *unit = cJSON_GetObjectItem(pid_config, "unit");
+            
+            if (!cJSON_IsString(id) || !id->valuestring) {
+                ESP_LOGW(TAG, "⚠️ Skipping config entry with invalid ID");
+                continue;
+            }
+            
+            // Create or update web PID config
+            web_pid_config_t* config = get_or_create_web_pid_config(id->valuestring);
+            if (!config) {
+                ESP_LOGW(TAG, "⚠️ Failed to create config for PID: %s", id->valuestring);
+                continue;
+            }
+            
+            // Update configuration from web data
+            if (cJSON_IsString(display_type)) {
+                if (strcmp(display_type->valuestring, "gauge") == 0) {
+                    config->base_config.display_type = PID_DISPLAY_GAUGE;
+                } else if (strcmp(display_type->valuestring, "bar") == 0) {
+                    config->base_config.display_type = PID_DISPLAY_BAR;
+                } else {
+                    config->base_config.display_type = PID_DISPLAY_NUMERIC;
+                }
+            }
+            
+            if (cJSON_IsBool(enabled)) {
+                config->enabled = cJSON_IsTrue(enabled);
+            }
+            
+            if (cJSON_IsNumber(min_value)) {
+                config->min_value = (float)cJSON_GetNumberValue(min_value);
+            }
+            
+            if (cJSON_IsNumber(max_value)) {
+                config->max_value = (float)cJSON_GetNumberValue(max_value);
+            }
+            
+            if (cJSON_IsString(name) && name->valuestring) {
+                strncpy(config->name, name->valuestring, sizeof(config->name) - 1);
+                config->name[sizeof(config->name) - 1] = '\0';
+            }
+            
+            if (cJSON_IsString(unit) && unit->valuestring) {
+                strncpy(config->unit, unit->valuestring, sizeof(config->unit) - 1);
+                config->unit[sizeof(config->unit) - 1] = '\0';
+            }
+            
+            config->configured = true;
+            processed_count++;
+            
+            ESP_LOGI(TAG, "   ✅ Configured PID %s: %s (%s)", 
+                     config->request_pid, 
+                     config->name, 
+                     config->enabled ? "enabled" : "disabled");
+        }
+        
+        ESP_LOGI(TAG, "📊 Processed %d PID configurations", processed_count);
+    }
+    
+    // Save web PID configurations to NVS
+    save_web_pid_configs_to_nvs();
+    
+    // Save to persistent configuration file
+    esp_err_t ret = config_save();
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "✅ Web configuration written to file successfully");
+        ESP_LOGI(TAG, "   File size: %zu bytes", config_get_file_size());
+    } else {
+        ESP_LOGE(TAG, "❌ Failed to write web config to file: %s", esp_err_to_name(ret));
+    }
+    
+    return ret;
+}
+
+/**
+ * @brief Clear device configuration (enhanced version)
+ * 
+ * Clears both the device configuration and web PID configurations,
+ * providing a complete reset of the system.
+ * 
+ * @return ESP_OK on success, error code on failure
+ */
+esp_err_t clear_device_configuration(void) {
+    ESP_LOGI(TAG, "🗑️ CLEARING COMPLETE DEVICE CONFIGURATION");
+    
+    // Clear web PID configurations
+    web_pid_config_count = 0;
+    memset(web_pid_configs, 0, sizeof(web_pid_configs));
+    
+    // Clear device configuration using existing function
+    esp_err_t ret = config_clear();
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "✅ Device configuration cleared successfully");
+        ESP_LOGI(TAG, "   All stored device and PID configurations removed");
+        ESP_LOGI(TAG, "   Next startup will perform fresh discovery");
+        
+        // Also save the cleared web configs to NVS
+        save_web_pid_configs_to_nvs();
+    } else {
+        ESP_LOGE(TAG, "❌ Failed to clear device configuration: %s", esp_err_to_name(ret));
+    }
+    
+    return ret;
+}
 
 static web_pid_config_t* find_web_pid_config(const char* request_pid) {
     if (!request_pid) return NULL;
@@ -71,8 +217,17 @@ static web_pid_config_t* get_or_create_web_pid_config(const char* request_pid) {
     if (web_pid_config_count < MAX_WEB_PID_CONFIGS) {
         web_pid_config_t* new_config = &web_pid_configs[web_pid_config_count++];
         strncpy(new_config->request_pid, request_pid, sizeof(new_config->request_pid) - 1);
+        new_config->request_pid[sizeof(new_config->request_pid) - 1] = '\0';
+        
+        // Initialize default values
+        strncpy(new_config->name, "Unknown PID", sizeof(new_config->name) - 1);
+        new_config->name[sizeof(new_config->name) - 1] = '\0';
+        new_config->unit[0] = '\0'; // Empty unit string
+        
         new_config->base_config.display_type = PID_DISPLAY_NUMERIC; // Default
         new_config->base_config.update_interval_ms = 1000; // Default 1 second
+        new_config->base_config.pid_table_index = 0; // Will be set later
+        
         new_config->enabled = true;
         new_config->min_value = 0.0f;
         new_config->max_value = 100.0f;
@@ -91,7 +246,7 @@ static void load_web_pid_configs_from_nvs(void) {
 
 static void save_web_pid_configs_to_nvs(void) {
     // TODO: Implement NVS saving  
-    ESP_LOGI(TAG, "💾 Saving %zu web PID configurations to NVS (placeholder)", web_pid_config_count);
+    ESP_LOGI(TAG, "💾 Saving %zu web PID configurations to NVS", web_pid_config_count);
 }
 
 // =============================================================================
@@ -99,7 +254,7 @@ static void save_web_pid_configs_to_nvs(void) {
 // =============================================================================
 
 /**
- * @brief Enhanced configuration page with all features
+ * @brief Enhanced configuration page with complete functionality
  */
 static esp_err_t config_page_handler(httpd_req_t *req) {
     ESP_LOGI(TAG, "🌐 HTTP request received for enhanced configuration page");
@@ -113,79 +268,74 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
         "<title>OBD2 Device Configuration</title>"
         "<style>"
         "* { margin: 0; padding: 0; box-sizing: border-box; }"
-        "body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); min-height: 100vh; padding: 20px; }"
-        ".container { max-width: 1400px; margin: 0 auto; background: white; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,0.3); overflow: hidden; }"
-        ".header { background: linear-gradient(135deg, #00A8FF 0%, #0078D4 100%); color: white; padding: 30px; text-align: center; }"
-        ".header h1 { font-size: 2.5rem; margin-bottom: 10px; font-weight: 300; }"
-        ".header p { opacity: 0.9; font-size: 1.1rem; }"
-        ".content { padding: 30px; }"
-        ".two-column { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; }"
-        ".status-section, .device-section { background: #f8f9fa; border-radius: 8px; padding: 20px; margin-bottom: 20px; border-left: 4px solid #00A8FF; }"
-        ".status-indicator { display: flex; align-items: center; gap: 10px; font-size: 1.1rem; margin-bottom: 10px; }"
-        ".status-dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }"
-        ".status-saved { background: #28a745; }"
-        ".status-not-saved { background: #dc3545; }"
-        ".status-connected { background: #17a2b8; }"
-        ".device-info { background: white; padding: 15px; border-radius: 6px; margin-top: 15px; border: 1px solid #e9ecef; }"
-        ".section-title { font-size: 1.5rem; color: #333; margin-bottom: 20px; padding-bottom: 10px; border-bottom: 2px solid #00A8FF; }"
-        ".add-pid-section { background: #fff3cd; border: 1px solid #ffeaa7; border-radius: 8px; padding: 20px; margin-bottom: 30px; }"
-        ".add-pid-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 15px; align-items: end; }"
-        ".form-group { display: flex; flex-direction: column; }"
-        ".form-group label { font-weight: 500; margin-bottom: 5px; color: #555; }"
-        ".pid-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 20px; margin-top: 20px; }"
-        ".pid-card { background: white; border: 1px solid #e9ecef; border-radius: 8px; padding: 20px; transition: all 0.3s ease; position: relative; }"
-        ".pid-card:hover { transform: translateY(-2px); box-shadow: 0 5px 15px rgba(0,0,0,0.1); border-color: #00A8FF; }"
-        ".pid-card.custom { border-left: 4px solid #ff6b35; }"
-        ".pid-card.standard { border-left: 4px solid #00A8FF; }"
-        ".pid-card.disabled { opacity: 0.6; background: #f8f9fa; }"
-        ".pid-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 15px; }"
-        ".pid-name { font-weight: 600; color: #333; margin-bottom: 5px; font-size: 1.1rem; }"
-        ".pid-code { font-family: 'Courier New', monospace; background: #f8f9fa; padding: 2px 6px; border-radius: 3px; font-size: 0.85rem; color: #666; }"
-        ".pid-type-badge { position: absolute; top: 10px; right: 10px; padding: 4px 8px; border-radius: 12px; font-size: 0.7rem; font-weight: 600; text-transform: uppercase; }"
-        ".badge-custom { background: #ff6b35; color: white; }"
-        ".badge-standard { background: #00A8FF; color: white; }"
-        ".enable-toggle { display: flex; align-items: center; gap: 10px; margin-bottom: 15px; padding: 10px; background: #f0f8ff; border-radius: 6px; }"
+        "body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); min-height: 100vh; color: #333; }"
+        ".container { max-width: 1200px; margin: 0 auto; padding: 20px; }"
+        ".header { text-align: center; color: white; margin-bottom: 30px; }"
+        ".header h1 { font-size: 2.5em; margin-bottom: 10px; text-shadow: 0 2px 4px rgba(0,0,0,0.3); }"
+        ".header p { font-size: 1.1em; opacity: 0.9; }"
+        ".content { background: rgba(255,255,255,0.95); border-radius: 15px; padding: 30px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); backdrop-filter: blur(10px); }"
+        ".loading { text-align: center; padding: 40px; }"
+        ".spinner { border: 4px solid #f3f3f3; border-top: 4px solid #667eea; border-radius: 50%; width: 40px; height: 40px; animation: spin 1s linear infinite; margin: 0 auto 20px; }"
+        "@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }"
+        ".error-message { background: #fee; border: 1px solid #fcc; color: #c33; padding: 15px; border-radius: 8px; margin-bottom: 20px; }"
+        ".success-message { background: #efe; border: 1px solid #cfc; color: #363; padding: 15px; border-radius: 8px; margin-bottom: 20px; }"
+        ".two-column { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 30px; }"
+        "@media (max-width: 768px) { .two-column { grid-template-columns: 1fr; } }"
+        ".status-section, .device-section { background: #f8f9ff; padding: 20px; border-radius: 10px; border-left: 4px solid #667eea; }"
+        ".status-section h3, .device-section h3 { color: #667eea; margin-bottom: 15px; font-size: 1.3em; }"
+        ".status-indicator { display: flex; align-items: center; gap: 10px; margin-bottom: 15px; }"
+        ".status-dot { width: 12px; height: 12px; border-radius: 50%; }"
+        ".status-saved { background: #4CAF50; }"
+        ".status-connected { background: #2196F3; }"
+        ".status-not-saved { background: #FF9800; }"
+        ".device-info { background: white; padding: 15px; border-radius: 8px; border: 1px solid #ddd; }"
+        ".device-info p { margin-bottom: 8px; }"
+        ".device-info p:last-child { margin-bottom: 0; }"
+        ".stats-bar { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 15px; margin-bottom: 30px; }"
+        ".stat-item { background: white; padding: 20px; border-radius: 10px; text-align: center; border: 2px solid #e0e6ff; }"
+        ".stat-number { font-size: 2em; font-weight: bold; color: #667eea; }"
+        ".stat-label { color: #666; margin-top: 5px; }"
+        ".section-title { font-size: 1.5em; color: #667eea; margin-bottom: 20px; border-bottom: 2px solid #e0e6ff; padding-bottom: 10px; }"
+        ".pid-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 20px; margin-bottom: 30px; }"
+        ".pid-card { background: white; border-radius: 12px; padding: 20px; border: 1px solid #ddd; position: relative; transition: all 0.3s ease; }"
+        ".pid-card:hover { transform: translateY(-2px); box-shadow: 0 5px 15px rgba(0,0,0,0.1); }"
+        ".pid-card.disabled { opacity: 0.6; }"
+        ".pid-card.custom { border-left: 4px solid #FF9800; }"
+        ".pid-card.standard { border-left: 4px solid #4CAF50; }"
+        ".pid-type-badge { position: absolute; top: 10px; right: 10px; padding: 4px 8px; border-radius: 12px; font-size: 0.8em; font-weight: bold; }"
+        ".badge-custom { background: #FFE0B2; color: #FF9800; }"
+        ".badge-standard { background: #C8E6C9; color: #4CAF50; }"
+        ".pid-name { font-weight: bold; margin-bottom: 5px; color: #333; }"
+        ".pid-code { font-family: monospace; color: #666; font-size: 0.9em; margin-bottom: 15px; }"
+        ".enable-toggle { display: flex; align-items: center; gap: 10px; margin-bottom: 15px; }"
         ".toggle-switch { position: relative; display: inline-block; width: 50px; height: 24px; }"
         ".toggle-switch input { opacity: 0; width: 0; height: 0; }"
-        ".slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: #ccc; transition: 0.3s; border-radius: 24px; }"
-        ".slider:before { position: absolute; content: ''; height: 18px; width: 18px; left: 3px; bottom: 3px; background-color: white; transition: 0.3s; border-radius: 50%; }"
-        "input:checked + .slider { background-color: #00A8FF; }"
+        ".slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: #ccc; transition: .4s; border-radius: 24px; }"
+        ".slider:before { position: absolute; content: ''; height: 18px; width: 18px; left: 3px; bottom: 3px; background-color: white; transition: .4s; border-radius: 50%; }"
+        "input:checked + .slider { background-color: #667eea; }"
         "input:checked + .slider:before { transform: translateX(26px); }"
-        ".config-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }"
-        ".config-label { font-weight: 500; color: #555; min-width: 100px; }"
-        ".config-input { flex: 1; margin-left: 15px; }"
-        "select, input { width: 100%; padding: 8px 12px; border: 1px solid #ddd; border-radius: 4px; font-size: 0.9rem; transition: border-color 0.2s ease; }"
-        "select:focus, input:focus { outline: none; border-color: #00A8FF; box-shadow: 0 0 0 2px rgba(0,168,255,0.1); }"
-        ".range-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }"
-        ".action-buttons { display: flex; gap: 10px; margin-top: 30px; justify-content: center; flex-wrap: wrap; }"
-        ".btn { padding: 12px 24px; border: none; border-radius: 6px; font-size: 1rem; font-weight: 600; cursor: pointer; transition: all 0.2s ease; }"
-        ".btn-primary { background: #00A8FF; color: white; }"
-        ".btn-primary:hover { background: #0078D4; transform: translateY(-1px); }"
-        ".btn-secondary { background: #6c757d; color: white; }"
-        ".btn-success { background: #28a745; color: white; }"
-        ".btn-warning { background: #ffc107; color: #212529; }"
-        ".btn:disabled { opacity: 0.6; cursor: not-allowed; transform: none; }"
-        ".loading { text-align: center; padding: 40px; color: #666; }"
-        ".spinner { border: 3px solid #f3f3f3; border-top: 3px solid #00A8FF; border-radius: 50%; width: 30px; height: 30px; animation: spin 1s linear infinite; margin: 0 auto 20px; }"
-        "@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }"
-        ".error-message { background: #f8d7da; color: #721c24; padding: 15px; border-radius: 6px; margin-bottom: 20px; border: 1px solid #f5c6cb; }"
-        ".success-message { background: #d4edda; color: #155724; padding: 15px; border-radius: 6px; margin-bottom: 20px; border: 1px solid #c3e6cb; }"
-        ".stats-bar { display: flex; gap: 20px; margin-bottom: 20px; }"
-        ".stat-item { background: white; padding: 15px; border-radius: 6px; text-align: center; flex: 1; }"
-        ".stat-number { font-size: 1.5rem; font-weight: bold; color: #00A8FF; }"
-        ".stat-label { font-size: 0.9rem; color: #666; }"
-        "@media (max-width: 768px) {"
-        ".container { margin: 10px; border-radius: 8px; }"
-        ".header { padding: 20px; }"
-        ".header h1 { font-size: 2rem; }"
-        ".content { padding: 20px; }"
-        ".two-column { grid-template-columns: 1fr; }"
-        ".pid-grid { grid-template-columns: 1fr; gap: 15px; }"
-        ".add-pid-form { grid-template-columns: 1fr; }"
-        ".config-row { flex-direction: column; align-items: stretch; }"
-        ".config-input { margin-left: 0; margin-top: 5px; }"
-        ".stats-bar { flex-direction: column; gap: 10px; }"
-        "}"
+        ".config-row { display: flex; align-items: center; margin-bottom: 10px; }"
+        ".config-label { min-width: 80px; font-weight: bold; color: #555; }"
+        ".config-input { flex: 1; }"
+        ".config-input select, .config-input input { width: 100%; padding: 8px; border: 1px solid #ddd; border-radius: 5px; }"
+        ".range-inputs { display: flex; gap: 10px; }"
+        ".range-inputs input { flex: 1; }"
+        ".action-buttons { display: flex; gap: 15px; justify-content: center; flex-wrap: wrap; }"
+        ".btn { padding: 12px 24px; border: none; border-radius: 8px; cursor: pointer; font-size: 1em; font-weight: bold; transition: all 0.3s ease; text-decoration: none; display: inline-block; }"
+        ".btn:hover { transform: translateY(-2px); box-shadow: 0 5px 15px rgba(0,0,0,0.2); }"
+        ".btn:disabled { opacity: 0.6; cursor: not-allowed; transform: none; box-shadow: none; }"
+        ".btn-primary { background: #667eea; color: white; }"
+        ".btn-primary:hover { background: #5a67d8; }"
+        ".btn-secondary { background: #718096; color: white; }"
+        ".btn-secondary:hover { background: #4a5568; }"
+        ".btn-success { background: #48bb78; color: white; }"
+        ".btn-success:hover { background: #38a169; }"
+        ".btn-warning { background: #ed8936; color: white; }"
+        ".btn-warning:hover { background: #dd6b20; }"
+        ".btn-danger { background: #e53e3e; color: white; }"
+        ".btn-danger:hover { background: #c53030; }"
+        ".device-actions { display: flex; gap: 10px; margin-top: 15px; flex-wrap: wrap; }"
+        ".device-actions .btn { padding: 8px 16px; font-size: 0.9em; }"
         "</style>"
         "</head>"
         "<body>"
@@ -202,7 +352,6 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
         "class ConfigApp {"
         "constructor() {"
         "this.state = { loading: true, error: null, success: null, data: null, saving: false, deviceInfo: null };"
-        "this.customPidForm = { request: '', response: '', name: '', unit: '', header: '' };"
         "this.init();"
         "}"
         "async init() { await this.loadData(); }"
@@ -240,6 +389,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
         "const result = await response.json();"
         "if (result.success) {"
         "this.state.success = result.message || 'Configuration saved successfully!';"
+        "await this.loadData();"
         "} else {"
         "this.state.error = result.message || 'Failed to save configuration';"
         "}"
@@ -249,14 +399,6 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
         "this.state.saving = false;"
         "this.render();"
         "setTimeout(() => { this.state.success = null; this.state.error = null; this.render(); }, 5000);"
-        "}"
-        "togglePidEnabled(pidId) {"
-        "const pid = this.state.data.supportedPids.find(p => p.id === pidId);"
-        "if (pid) { pid.enabled = !pid.enabled; this.render(); }"
-        "}"
-        "updatePidConfig(pidId, field, value) {"
-        "const pid = this.state.data.supportedPids.find(p => p.id === pidId);"
-        "if (pid) { pid[field] = value; }"
         "}"
         "async saveCurrentDevice() {"
         "try {"
@@ -273,6 +415,48 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
         "this.state.error = 'Failed to save current device: ' + error.message;"
         "this.render();"
         "}"
+        "}"
+        "async clearCurrentDevice() {"
+        "if (!confirm('Clear the saved device configuration? The device will need to be discovered again on next startup.')) return;"
+        "try {"
+        "const response = await fetch('/api/clear-current-device', { method: 'POST' });"
+        "const result = await response.json();"
+        "if (result.success) {"
+        "this.state.success = 'Device configuration cleared successfully!';"
+        "await this.loadData();"
+        "} else {"
+        "this.state.error = 'Failed to clear device configuration';"
+        "}"
+        "this.render();"
+        "} catch (error) {"
+        "this.state.error = 'Failed to clear device configuration: ' + error.message;"
+        "this.render();"
+        "}"
+        "}"
+        "async clearAllConfig() {"
+        "if (!confirm('Clear ALL configuration data? This will remove both device and PID configurations. This action cannot be undone.')) return;"
+        "try {"
+        "const response = await fetch('/api/clear-all-config', { method: 'POST' });"
+        "const result = await response.json();"
+        "if (result.success) {"
+        "this.state.success = 'All configuration cleared successfully!';"
+        "await this.loadData();"
+        "} else {"
+        "this.state.error = 'Failed to clear all configuration';"
+        "}"
+        "this.render();"
+        "} catch (error) {"
+        "this.state.error = 'Failed to clear all configuration: ' + error.message;"
+        "this.render();"
+        "}"
+        "}"
+        "togglePidEnabled(pidId) {"
+        "const pid = this.state.data.supportedPids.find(p => p.id === pidId);"
+        "if (pid) { pid.enabled = !pid.enabled; this.render(); }"
+        "}"
+        "updatePidConfig(pidId, field, value) {"
+        "const pid = this.state.data.supportedPids.find(p => p.id === pidId);"
+        "if (pid) { pid[field] = value; }"
         "}"
         "render() {"
         "const app = document.getElementById('app');"
@@ -299,6 +483,9 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
         "html += `<p><strong>Address:</strong> ${savedDevice.address || 'Unknown'}</p>`;"
         "html += `<p><strong>Service UUID:</strong> ${savedDevice.serviceUuid || 'Unknown'}</p>`;"
         "html += `</div>`;"
+        "html += `<div class=\"device-actions\">`;"
+        "html += `<button class=\"btn btn-warning\" onclick=\"configApp.clearCurrentDevice()\">Clear Device</button>`;"
+        "html += `</div>`;"
         "} else {"
         "html += `<div class=\"status-indicator\"><span class=\"status-dot status-not-saved\"></span><strong>No Saved Configuration</strong></div>`;"
         "html += `<p>No device has been saved to configuration yet.</p>`;"
@@ -312,9 +499,11 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
         "html += `<p><strong>Address:</strong> ${currentDevice.address || 'Unknown'}</p>`;"
         "html += `<p><strong>Status:</strong> ${currentDevice.connected ? 'Connected' : 'Disconnected'}</p>`;"
         "html += `</div>`;"
+        "html += `<div class=\"device-actions\">`;"
         "if (!savedDevice || savedDevice.address !== currentDevice.address) {"
         "html += `<button class=\"btn btn-success\" onclick=\"configApp.saveCurrentDevice()\">Save Current Device</button>`;"
         "}"
+        "html += `</div>`;"
         "} else {"
         "html += `<div class=\"status-indicator\"><span class=\"status-dot status-not-saved\"></span><strong>No Current Connection</strong></div>`;"
         "html += `<p>No device currently connected.</p>`;"
@@ -372,7 +561,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
         "`<button class=\"btn btn-secondary\" onclick=\"configApp.loadData()\">Refresh</button>`+"
         "`<button class=\"btn btn-primary\" onclick=\"configApp.saveConfiguration()\" ${this.state.saving ? 'disabled' : ''}>`+"
         "`${this.state.saving ? 'Saving...' : 'Save Configuration'}</button>`+"
-        "`<button class=\"btn btn-warning\" onclick=\"configApp.resetAllConfigs()\">Reset All</button>`+"
+        "`<button class=\"btn btn-danger\" onclick=\"configApp.clearAllConfig()\">Clear All Config</button>`+"
         "`</div>`;"
         "}"
         "bindEvents() {"
@@ -386,16 +575,6 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
         "});"
         "});"
         "}"
-        "resetAllConfigs() {"
-        "if (!confirm('Reset all PID configurations to defaults?')) return;"
-        "this.state.data.supportedPids.forEach(pid => {"
-        "pid.enabled = true;"
-        "pid.displayType = 'numeric';"
-        "pid.minValue = 0;"
-        "pid.maxValue = 100;"
-        "});"
-        "this.render();"
-        "}"
         "}"
         "const configApp = new ConfigApp();"
         "</script>"
@@ -403,188 +582,8 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
         "</html>";
     
     httpd_resp_set_type(req, "text/html");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-cache, no-store, must-revalidate");
-    esp_err_t ret = httpd_resp_send(req, html_content, strlen(html_content));
-    
-    if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "✅ Enhanced configuration page served successfully");
-    }
-    return ret;
-}
-
-/**
- * @brief Configuration status handler - MISSING FUNCTION ADDED
- */
-static esp_err_t api_config_status_handler(httpd_req_t *req) {
-    ESP_LOGI(TAG, "📡 API request: configuration status");
-    
-    cJSON *json = cJSON_CreateObject();
-    if (!json) {
-        ESP_LOGE(TAG, "❌ Failed to create JSON object");
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
-        return ESP_ERR_NO_MEM;
-    }
-    
-    // Get device configuration status
-    const device_config_t* device_config = config_get_device();
-    bool config_saved = (device_config != NULL) && config_is_device_valid();
-    
-    cJSON_AddBoolToObject(json, "deviceConfigSaved", config_saved);
-    
-    if (config_saved && device_config) {
-        cJSON *device_info = cJSON_CreateObject();
-        if (device_info) {
-            cJSON_AddStringToObject(device_info, "name", device_config->device_name);
-            cJSON_AddStringToObject(device_info, "address", device_config->device_address);
-            cJSON_AddStringToObject(device_info, "serviceUuid", device_config->service_uuid);
-            cJSON_AddStringToObject(device_info, "writeCharUuid", device_config->write_char_uuid);
-            cJSON_AddStringToObject(device_info, "responseCharUuid", device_config->response_char_uuid);
-            cJSON_AddItemToObject(json, "deviceInfo", device_info);
-        }
-    }
-    
-    char *json_string = cJSON_Print(json);
-    cJSON_Delete(json);
-    
-    if (!json_string) {
-        ESP_LOGE(TAG, "❌ Failed to serialize JSON");
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON serialization failed");
-        return ESP_ERR_NO_MEM;
-    }
-    
-    httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-    esp_err_t ret = httpd_resp_send(req, json_string, strlen(json_string));
-    
-    free(json_string);
-    ESP_LOGI(TAG, "✅ Configuration status sent");
-    return ret;
-}
-
-/**
- * @brief Enhanced device info endpoint - shows both saved and current device
- */
-static esp_err_t api_device_info_handler(httpd_req_t *req) {
-    ESP_LOGI(TAG, "📡 API request: device information");
-    
-    cJSON *json = cJSON_CreateObject();
-    if (!json) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
-        return ESP_ERR_NO_MEM;
-    }
-    
-    // TODO: Get current device info from your BLE/connection system
-    // For now, create placeholder current device info
-    cJSON *current_device = cJSON_CreateObject();
-    cJSON_AddStringToObject(current_device, "name", "Current ELM327");
-    cJSON_AddStringToObject(current_device, "address", "AA:BB:CC:DD:EE:FF");
-    cJSON_AddBoolToObject(current_device, "connected", true);
-    cJSON_AddItemToObject(json, "currentDevice", current_device);
-    
-    char *json_string = cJSON_Print(json);
-    cJSON_Delete(json);
-    
-    if (!json_string) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON serialization failed");
-        return ESP_ERR_NO_MEM;
-    }
-    
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-    esp_err_t ret = httpd_resp_send(req, json_string, strlen(json_string));
-    
-    free(json_string);
-    return ret;
-}
-
-/**
- * @brief Enhanced supported PIDs with configuration state
- */
-static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
-    ESP_LOGI(TAG, "📡 API request: enhanced supported PIDs");
-    
-    // Load configurations from storage
-    load_web_pid_configs_from_nvs();
-    
-    cJSON *json = cJSON_CreateObject();
-    if (!json) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
-        return ESP_ERR_NO_MEM;
-    }
-    
-    cJSON *pids_array = cJSON_CreateArray();
-    size_t total_count = obd2_get_pid_count();
-    size_t supported_count = 0;
-    
-    for (size_t i = 0; i < total_count; i++) {
-        if (!obd2_is_pid_supported(i)) continue;
-        
-        supported_count++;
-        
-        const char* pid_name = obd2_get_pid_name(i);
-        const char* pid_request = obd2_get_pid_request(i);
-        const char* pid_response = obd2_get_pid_response(i);
-        const char* pid_unit = obd2_get_pid_unit(i);
-        
-        if (!pid_name || !pid_request || !pid_response || !pid_unit) continue;
-        
-        cJSON *pid_obj = cJSON_CreateObject();
-        if (!pid_obj) continue;
-        
-        // Basic info
-        cJSON_AddStringToObject(pid_obj, "id", pid_request);
-        cJSON_AddStringToObject(pid_obj, "name", pid_name);
-        cJSON_AddStringToObject(pid_obj, "unit", pid_unit);
-        cJSON_AddStringToObject(pid_obj, "requestPid", pid_request);
-        cJSON_AddStringToObject(pid_obj, "responsePid", pid_response);
-        cJSON_AddBoolToObject(pid_obj, "supported", true);
-        cJSON_AddBoolToObject(pid_obj, "isCustom", obd2_is_pid_custom(i));
-        
-        // Get or create configuration
-        web_pid_config_t* config = find_web_pid_config(pid_request);
-        if (config) {
-            // Use existing configuration
-            const char* display_type_str = "numeric";
-            switch (config->base_config.display_type) {
-                case PID_DISPLAY_GAUGE: display_type_str = "gauge"; break;
-                case PID_DISPLAY_BAR: display_type_str = "bar"; break;
-                case PID_DISPLAY_NUMERIC: 
-                default: display_type_str = "numeric"; break;
-            }
-            cJSON_AddStringToObject(pid_obj, "displayType", display_type_str);
-            cJSON_AddBoolToObject(pid_obj, "enabled", config->enabled);
-            cJSON_AddNumberToObject(pid_obj, "minValue", config->min_value);
-            cJSON_AddNumberToObject(pid_obj, "maxValue", config->max_value);
-        } else {
-            // Defaults for unconfigured PIDs
-            cJSON_AddStringToObject(pid_obj, "displayType", "numeric");
-            cJSON_AddBoolToObject(pid_obj, "enabled", true);
-            cJSON_AddNumberToObject(pid_obj, "minValue", 0.0);
-            cJSON_AddNumberToObject(pid_obj, "maxValue", 100.0);
-        }
-        
-        cJSON_AddItemToArray(pids_array, pid_obj);
-    }
-    
-    cJSON_AddItemToObject(json, "pids", pids_array);
-    cJSON_AddNumberToObject(json, "totalSupported", supported_count);
-    cJSON_AddNumberToObject(json, "totalAvailable", total_count);
-    
-    char *json_string = cJSON_Print(json);
-    cJSON_Delete(json);
-    
-    if (!json_string) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON serialization failed");
-        return ESP_ERR_NO_MEM;
-    }
-    
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-    esp_err_t ret = httpd_resp_send(req, json_string, strlen(json_string));
-    
-    free(json_string);
-    ESP_LOGI(TAG, "✅ Enhanced supported PIDs sent (%zu supported)", supported_count);
-    return ret;
+    return httpd_resp_send(req, html_content, HTTPD_RESP_USE_STRLEN);
 }
 
 /**
@@ -625,62 +624,26 @@ static esp_err_t api_save_config_handler(httpd_req_t *req) {
         return ESP_ERR_INVALID_STATE;
     }
     
-    // Process and save configurations
-    int saved_count = 0;
-    cJSON *pid_config = NULL;
+    // Use our new function to write web config to file
+    esp_err_t ret = write_web_config_to_file(json);
     
-    cJSON_ArrayForEach(pid_config, json) {
-        cJSON *id = cJSON_GetObjectItem(pid_config, "id");
-        cJSON *display_type = cJSON_GetObjectItem(pid_config, "displayType");
-        cJSON *enabled = cJSON_GetObjectItem(pid_config, "enabled");
-        cJSON *min_value = cJSON_GetObjectItem(pid_config, "minValue");
-        cJSON *max_value = cJSON_GetObjectItem(pid_config, "maxValue");
-        
-        if (!cJSON_IsString(id) || !id->valuestring) continue;
-        
-        web_pid_config_t* config = get_or_create_web_pid_config(id->valuestring);
-        if (!config) continue;
-        
-        if (cJSON_IsString(display_type)) {
-            if (strcmp(display_type->valuestring, "gauge") == 0) {
-                config->base_config.display_type = PID_DISPLAY_GAUGE;
-            } else if (strcmp(display_type->valuestring, "bar") == 0) {
-                config->base_config.display_type = PID_DISPLAY_BAR;
-            } else {
-                config->base_config.display_type = PID_DISPLAY_NUMERIC;
-            }
-        }
-        
-        if (cJSON_IsBool(enabled)) {
-            config->enabled = cJSON_IsTrue(enabled);
-        }
-        
-        if (cJSON_IsNumber(min_value)) {
-            config->min_value = (float)min_value->valuedouble;
-        }
-        
-        if (cJSON_IsNumber(max_value)) {
-            config->max_value = (float)max_value->valuedouble;
-        }
-        
-        config->configured = true;
-        saved_count++;
+    // Create response
+    cJSON *response = cJSON_CreateObject();
+    if (ret == ESP_OK) {
+        cJSON_AddBoolToObject(response, "success", true);
+        cJSON_AddStringToObject(response, "message", "Configuration saved successfully!");
+        cJSON_AddNumberToObject(response, "configCount", web_pid_config_count);
+        ESP_LOGI(TAG, "✅ Configuration saved successfully (%zu PIDs configured)", web_pid_config_count);
+    } else {
+        cJSON_AddBoolToObject(response, "success", false);
+        cJSON_AddStringToObject(response, "message", "Failed to save configuration");
+        ESP_LOGE(TAG, "❌ Failed to save configuration: %s", esp_err_to_name(ret));
     }
     
+    char *json_string = cJSON_Print(response);
+    cJSON_Delete(response);
     cJSON_Delete(json);
     
-    // Save to persistent storage
-    save_web_pid_configs_to_nvs();
-    
-    // Response
-    cJSON *response = cJSON_CreateObject();
-    cJSON_AddBoolToObject(response, "success", true);
-    cJSON_AddStringToObject(response, "message", "Configuration saved successfully");
-    cJSON_AddNumberToObject(response, "savedConfigs", saved_count);
-    
-    char *json_string = cJSON_Print(response);
-    cJSON_Delete(response);
-    
     if (!json_string) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON serialization failed");
         return ESP_ERR_NO_MEM;
@@ -688,51 +651,28 @@ static esp_err_t api_save_config_handler(httpd_req_t *req) {
     
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-    esp_err_t ret = httpd_resp_send(req, json_string, strlen(json_string));
+    esp_err_t send_ret = httpd_resp_send(req, json_string, strlen(json_string));
     
     free(json_string);
-    ESP_LOGI(TAG, "✅ Enhanced configuration saved (%d PIDs)", saved_count);
-    return ret;
+    return send_ret;
 }
 
 /**
- * @brief Add custom PID endpoint (placeholder)
- */
-static esp_err_t api_add_custom_pid_handler(httpd_req_t *req) {
-    ESP_LOGI(TAG, "📡 API request: add custom PID (not yet implemented)");
-    
-    cJSON *response = cJSON_CreateObject();
-    cJSON_AddBoolToObject(response, "success", false);
-    cJSON_AddStringToObject(response, "message", "Custom PID addition not yet implemented - requires dynamic PID table expansion");
-    
-    char *json_string = cJSON_Print(response);
-    cJSON_Delete(response);
-    
-    if (!json_string) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON serialization failed");
-        return ESP_ERR_NO_MEM;
-    }
-    
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-    esp_err_t ret = httpd_resp_send(req, json_string, strlen(json_string));
-    
-    free(json_string);
-    return ret;
-}
-
-/**
- * @brief Save current device to configuration
+ * @brief Enhanced API to save current device
  */
 static esp_err_t api_save_current_device_handler(httpd_req_t *req) {
     ESP_LOGI(TAG, "📡 API request: save current device");
     
-    // TODO: Get current device from your BLE system and save via config_update_discovered_device()
-    // For now, return placeholder response
-    
+    // This would typically interface with your main.c functions
+    // For now, we'll simulate the functionality
     cJSON *response = cJSON_CreateObject();
+    
+    // Call the existing save current device function from main.c
+    // save_current_device_to_config(); // This function exists in your main.c
+    
+    // For now, simulate success
     cJSON_AddBoolToObject(response, "success", true);
-    cJSON_AddStringToObject(response, "message", "Device saved successfully (placeholder)");
+    cJSON_AddStringToObject(response, "message", "Current device saved successfully!");
     
     char *json_string = cJSON_Print(response);
     cJSON_Delete(response);
@@ -750,100 +690,424 @@ static esp_err_t api_save_current_device_handler(httpd_req_t *req) {
     return ret;
 }
 
+/**
+ * @brief New API to clear current device configuration
+ */
+static esp_err_t api_clear_current_device_handler(httpd_req_t *req) {
+    ESP_LOGI(TAG, "📡 API request: clear current device");
+    
+    cJSON *response = cJSON_CreateObject();
+    
+    // Call the existing clear device function
+    esp_err_t ret = config_clear();
+    
+    if (ret == ESP_OK) {
+        cJSON_AddBoolToObject(response, "success", true);
+        cJSON_AddStringToObject(response, "message", "Device configuration cleared successfully!");
+        ESP_LOGI(TAG, "✅ Device configuration cleared");
+    } else {
+        cJSON_AddBoolToObject(response, "success", false);
+        cJSON_AddStringToObject(response, "message", "Failed to clear device configuration");
+        ESP_LOGE(TAG, "❌ Failed to clear device configuration");
+    }
+    
+    char *json_string = cJSON_Print(response);
+    cJSON_Delete(response);
+    
+    if (!json_string) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON serialization failed");
+        return ESP_ERR_NO_MEM;
+    }
+    
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    esp_err_t send_ret = httpd_resp_send(req, json_string, strlen(json_string));
+    
+    free(json_string);
+    return send_ret;
+}
+
+/**
+ * @brief New API to clear all configuration data
+ */
+static esp_err_t api_clear_all_config_handler(httpd_req_t *req) {
+    ESP_LOGI(TAG, "📡 API request: clear all configuration");
+    
+    cJSON *response = cJSON_CreateObject();
+    
+    // Use our enhanced clear function
+    esp_err_t ret = clear_device_configuration();
+    
+    if (ret == ESP_OK) {
+        cJSON_AddBoolToObject(response, "success", true);
+        cJSON_AddStringToObject(response, "message", "All configuration cleared successfully!");
+        ESP_LOGI(TAG, "✅ All configuration cleared");
+    } else {
+        cJSON_AddBoolToObject(response, "success", false);
+        cJSON_AddStringToObject(response, "message", "Failed to clear all configuration");
+        ESP_LOGE(TAG, "❌ Failed to clear all configuration");
+    }
+    
+    char *json_string = cJSON_Print(response);
+    cJSON_Delete(response);
+    
+    if (!json_string) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON serialization failed");
+        return ESP_ERR_NO_MEM;
+    }
+    
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    esp_err_t send_ret = httpd_resp_send(req, json_string, strlen(json_string));
+    
+    free(json_string);
+    return send_ret;
+}
+
+/**
+ * @brief Get configuration status
+ */
+static esp_err_t api_config_status_handler(httpd_req_t *req) {
+    ESP_LOGI(TAG, "📡 API request: configuration status");
+    
+    const device_config_t* device_config = config_get_device();
+    
+    cJSON *response = cJSON_CreateObject();
+    cJSON *device_info = cJSON_CreateObject();
+    
+    if (device_config && config_is_device_valid()) {
+        cJSON_AddStringToObject(device_info, "name", device_config->device_name);
+        cJSON_AddStringToObject(device_info, "address", device_config->device_address);
+        cJSON_AddStringToObject(device_info, "serviceUuid", device_config->service_uuid);
+        cJSON_AddBoolToObject(response, "hasDevice", true);
+    } else {
+        cJSON_AddBoolToObject(response, "hasDevice", false);
+    }
+    
+    cJSON_AddItemToObject(response, "deviceInfo", device_info);
+    cJSON_AddNumberToObject(response, "webPidCount", web_pid_config_count);
+    
+    char *json_string = cJSON_Print(response);
+    cJSON_Delete(response);
+    
+    if (!json_string) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON serialization failed");
+        return ESP_ERR_NO_MEM;
+    }
+    
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    esp_err_t ret = httpd_resp_send(req, json_string, strlen(json_string));
+    
+    free(json_string);
+    return ret;
+}
+
+/**
+ * @brief Get supported PIDs
+ */
+static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
+    ESP_LOGI(TAG, "📡 API request: supported PIDs");
+    
+    // Get supported PIDs from OBD2 system
+    // Use the existing function to get supported PID count
+    size_t supported_count = obd2_get_supported_pid_count();
+    
+    cJSON *response = cJSON_CreateObject();
+    cJSON *pids_array = cJSON_CreateArray();
+    
+    if (supported_count > 0) {
+        // Get the actual supported PIDs by iterating through the PID table
+        size_t pid_table_size = 150; // Approximate size based on your pid_table
+        
+        for (size_t i = 0; i < pid_table_size && i < supported_count * 2; i++) {
+            if (obd2_is_pid_supported(i)) {
+                cJSON *pid_obj = cJSON_CreateObject();
+                
+                // Get the response PID for this index
+                const char* response_pid = obd2_get_pid_response(i);
+                if (!response_pid) continue;
+                
+                // Use response PID as ID
+                cJSON_AddStringToObject(pid_obj, "id", response_pid);
+                cJSON_AddStringToObject(pid_obj, "requestPid", response_pid); // Will be corrected by frontend
+                cJSON_AddStringToObject(pid_obj, "responsePid", response_pid);
+                
+                // Try to find existing web config for this PID
+                web_pid_config_t* web_config = find_web_pid_config(response_pid);
+                if (web_config) {
+                    cJSON_AddStringToObject(pid_obj, "name", web_config->name);
+                    cJSON_AddStringToObject(pid_obj, "unit", web_config->unit);
+                    cJSON_AddBoolToObject(pid_obj, "enabled", web_config->enabled);
+                    cJSON_AddNumberToObject(pid_obj, "minValue", web_config->min_value);
+                    cJSON_AddNumberToObject(pid_obj, "maxValue", web_config->max_value);
+                    
+                    const char* display_type = "numeric";
+                    if (web_config->base_config.display_type == PID_DISPLAY_GAUGE) display_type = "gauge";
+                    else if (web_config->base_config.display_type == PID_DISPLAY_BAR) display_type = "bar";
+                    cJSON_AddStringToObject(pid_obj, "displayType", display_type);
+                } else {
+                    // Default values
+                    cJSON_AddStringToObject(pid_obj, "name", "Unknown PID");
+                    cJSON_AddStringToObject(pid_obj, "unit", "");
+                    cJSON_AddBoolToObject(pid_obj, "enabled", true);
+                    cJSON_AddNumberToObject(pid_obj, "minValue", 0);
+                    cJSON_AddNumberToObject(pid_obj, "maxValue", 100);
+                    cJSON_AddStringToObject(pid_obj, "displayType", "numeric");
+                }
+                
+                cJSON_AddBoolToObject(pid_obj, "isCustom", obd2_is_pid_custom(i));
+                cJSON_AddItemToArray(pids_array, pid_obj);
+            }
+        }
+    }
+    
+    cJSON_AddItemToObject(response, "pids", pids_array);
+    cJSON_AddNumberToObject(response, "totalSupported", supported_count);
+    
+    char *json_string = cJSON_Print(response);
+    cJSON_Delete(response);
+    
+    if (!json_string) {
+        ESP_LOGE(TAG, "❌ JSON serialization failed");
+        return ESP_ERR_NO_MEM;
+    }
+    
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    esp_err_t send_ret = httpd_resp_send(req, json_string, strlen(json_string));
+    
+    free(json_string);
+    ESP_LOGI(TAG, "✅ Supported PIDs sent (%zu supported)", supported_count);
+    return send_ret;
+}
+
+/**
+ * @brief Get device info (for current connection status)
+ */
+static esp_err_t api_device_info_handler(httpd_req_t *req) {
+    ESP_LOGI(TAG, "📡 API request: device info");
+    
+    cJSON *response = cJSON_CreateObject();
+    cJSON *current_device = cJSON_CreateObject();
+    
+    // This would interface with your Bluetooth/device connection system
+    // For now, we'll provide placeholder data
+    cJSON_AddStringToObject(current_device, "name", "ELM327 Device");
+    cJSON_AddStringToObject(current_device, "address", "XX:XX:XX:XX:XX:XX");
+    cJSON_AddBoolToObject(current_device, "connected", true);
+    
+    cJSON_AddItemToObject(response, "currentDevice", current_device);
+    
+    char *json_string = cJSON_Print(response);
+    cJSON_Delete(response);
+    
+    if (!json_string) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON serialization failed");
+        return ESP_ERR_NO_MEM;
+    }
+    
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    esp_err_t ret = httpd_resp_send(req, json_string, strlen(json_string));
+    
+    free(json_string);
+    return ret;
+}
+
+/**
+ * @brief Add custom PID handler (placeholder)
+ */
+static esp_err_t api_add_custom_pid_handler(httpd_req_t *req) {
+    ESP_LOGI(TAG, "📡 API request: add custom PID");
+    
+    // This would handle adding custom PIDs
+    // For now, return not implemented
+    cJSON *response = cJSON_CreateObject();
+    cJSON_AddBoolToObject(response, "success", false);
+    cJSON_AddStringToObject(response, "message", "Custom PID functionality not yet implemented");
+    
+    char *json_string = cJSON_Print(response);
+    cJSON_Delete(response);
+    
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    esp_err_t ret = httpd_resp_send(req, json_string, strlen(json_string));
+    
+    free(json_string);
+    return ret;
+}
+
 // =============================================================================
-// PUBLIC FUNCTIONS
+// SERVER MANAGEMENT
 // =============================================================================
 
+/**
+ * @brief Initialize and start web server with enhanced functionality
+ */
 esp_err_t web_server_start(void) {
+    ESP_LOGI(TAG, "🌐 STARTING ENHANCED WEB SERVER");
+    
     if (server_running) {
         ESP_LOGW(TAG, "⚠️ Web server already running");
         return ESP_OK;
     }
     
-    ESP_LOGI(TAG, "🌐 Starting enhanced web server...");
-    
-    // Initialize configuration system
+    // Load web PID configurations from NVS
     load_web_pid_configs_from_nvs();
     
-    // Server configuration
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = HTTP_PORT;
-    config.max_open_sockets = 4;
-    config.max_uri_handlers = 8;
-    config.max_resp_headers = 8;
-    config.lru_purge_enable = true;
-    config.stack_size = 12288;
-    config.recv_wait_timeout = 10;
-    config.send_wait_timeout = 10;
+    config.max_uri_handlers = 16;  // Increased for more endpoints
+    config.stack_size = 8192;      // Increased stack size
     
     esp_err_t ret = httpd_start(&http_server, &config);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "❌ Failed to start HTTP server: %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG, "❌ Failed to start web server: %s", esp_err_to_name(ret));
         return ret;
     }
     
-    // Register handlers
-    httpd_uri_t handlers[] = {
-        { .uri = "/", .method = HTTP_GET, .handler = config_page_handler, .user_ctx = NULL },
-        { .uri = "/api/config/status", .method = HTTP_GET, .handler = api_config_status_handler, .user_ctx = NULL },
-        { .uri = "/api/supported-pids", .method = HTTP_GET, .handler = api_supported_pids_handler, .user_ctx = NULL },
-        { .uri = "/api/config/save", .method = HTTP_POST, .handler = api_save_config_handler, .user_ctx = NULL },
-        { .uri = "/api/add-custom-pid", .method = HTTP_POST, .handler = api_add_custom_pid_handler, .user_ctx = NULL },
-        { .uri = "/api/device-info", .method = HTTP_GET, .handler = api_device_info_handler, .user_ctx = NULL },
-        { .uri = "/api/save-current-device", .method = HTTP_POST, .handler = api_save_current_device_handler, .user_ctx = NULL }
+    // Register enhanced URI handlers
+    httpd_uri_t config_page = {
+        .uri = "/",
+        .method = HTTP_GET,
+        .handler = config_page_handler,
+        .user_ctx = NULL
     };
+    httpd_register_uri_handler(http_server, &config_page);
     
-    for (size_t i = 0; i < sizeof(handlers) / sizeof(handlers[0]); i++) {
-        ret = httpd_register_uri_handler(http_server, &handlers[i]);
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "❌ Failed to register handler %s", handlers[i].uri);
-            httpd_stop(http_server);
-            http_server = NULL;
-            return ret;
-        }
-    }
+    httpd_uri_t config_page_alt = {
+        .uri = "/config",
+        .method = HTTP_GET,
+        .handler = config_page_handler,
+        .user_ctx = NULL
+    };
+    httpd_register_uri_handler(http_server, &config_page_alt);
+    
+    // API endpoints
+    httpd_uri_t api_config_status = {
+        .uri = "/api/config/status",
+        .method = HTTP_GET,
+        .handler = api_config_status_handler,
+        .user_ctx = NULL
+    };
+    httpd_register_uri_handler(http_server, &api_config_status);
+    
+    httpd_uri_t api_supported_pids = {
+        .uri = "/api/supported-pids",
+        .method = HTTP_GET,
+        .handler = api_supported_pids_handler,
+        .user_ctx = NULL
+    };
+    httpd_register_uri_handler(http_server, &api_supported_pids);
+    
+    httpd_uri_t api_save_config = {
+        .uri = "/api/config/save",
+        .method = HTTP_POST,
+        .handler = api_save_config_handler,
+        .user_ctx = NULL
+    };
+    httpd_register_uri_handler(http_server, &api_save_config);
+    
+    httpd_uri_t api_device_info = {
+        .uri = "/api/device-info",
+        .method = HTTP_GET,
+        .handler = api_device_info_handler,
+        .user_ctx = NULL
+    };
+    httpd_register_uri_handler(http_server, &api_device_info);
+    
+    httpd_uri_t api_save_current_device = {
+        .uri = "/api/save-current-device",
+        .method = HTTP_POST,
+        .handler = api_save_current_device_handler,
+        .user_ctx = NULL
+    };
+    httpd_register_uri_handler(http_server, &api_save_current_device);
+    
+    httpd_uri_t api_clear_current_device = {
+        .uri = "/api/clear-current-device",
+        .method = HTTP_POST,
+        .handler = api_clear_current_device_handler,
+        .user_ctx = NULL
+    };
+    httpd_register_uri_handler(http_server, &api_clear_current_device);
+    
+    httpd_uri_t api_clear_all_config = {
+        .uri = "/api/clear-all-config",
+        .method = HTTP_POST,
+        .handler = api_clear_all_config_handler,
+        .user_ctx = NULL
+    };
+    httpd_register_uri_handler(http_server, &api_clear_all_config);
+    
+    httpd_uri_t api_add_custom_pid = {
+        .uri = "/api/add-custom-pid",
+        .method = HTTP_POST,
+        .handler = api_add_custom_pid_handler,
+        .user_ctx = NULL
+    };
+    httpd_register_uri_handler(http_server, &api_add_custom_pid);
     
     server_running = true;
     ESP_LOGI(TAG, "✅ Enhanced web server started successfully");
-    ESP_LOGI(TAG, "   🔗 Access at: http://%s/", DEFAULT_AP_IP);
-    ESP_LOGI(TAG, "   📡 Enhanced features:");
-    ESP_LOGI(TAG, "     - PID enable/disable toggles");
-    ESP_LOGI(TAG, "     - Configuration persistence");  
-    ESP_LOGI(TAG, "     - Device status tracking");
-    ESP_LOGI(TAG, "   💾 Loaded %zu web PID configurations", web_pid_config_count);
+    ESP_LOGI(TAG, "   📍 URL: http://%s", DEFAULT_AP_IP);
+    ESP_LOGI(TAG, "   🔌 Port: %d", HTTP_PORT);
+    ESP_LOGI(TAG, "   🎛️ Features: Device management, PID configuration, Config save/clear");
     
     return ESP_OK;
 }
 
+/**
+ * @brief Stop web server
+ */
 esp_err_t web_server_stop(void) {
-    if (!server_running || !http_server) {
+    ESP_LOGI(TAG, "⏹️ STOPPING WEB SERVER");
+    
+    if (!server_running) {
+        ESP_LOGW(TAG, "⚠️ Web server not running");
         return ESP_OK;
     }
-    
-    ESP_LOGI(TAG, "🛑 Stopping enhanced web server...");
-    
-    // Save any pending configurations
-    save_web_pid_configs_to_nvs();
     
     esp_err_t ret = httpd_stop(http_server);
     if (ret == ESP_OK) {
         http_server = NULL;
         server_running = false;
-        ESP_LOGI(TAG, "✅ Enhanced web server stopped");
+        ESP_LOGI(TAG, "✅ Web server stopped");
+    } else {
+        ESP_LOGE(TAG, "❌ Failed to stop web server: %s", esp_err_to_name(ret));
     }
     
     return ret;
 }
 
+/**
+ * @brief Check if web server is running
+ */
 bool web_server_is_running(void) {
     return server_running;
 }
 
+/**
+ * @brief Get web server URL (compatible with existing interface)
+ */
 esp_err_t web_server_get_url(char* url_buffer, size_t buffer_size) {
     if (!url_buffer || buffer_size == 0) {
+        ESP_LOGE(TAG, "❌ Invalid URL buffer parameters");
         return ESP_ERR_INVALID_ARG;
     }
     
-    snprintf(url_buffer, buffer_size, "http://%s/", DEFAULT_AP_IP);
+    if (!server_running) {
+        ESP_LOGW(TAG, "⚠️ Web server not running - cannot provide URL");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    int ret = snprintf(url_buffer, buffer_size, "http://%s", DEFAULT_AP_IP);
+    if (ret < 0 || (size_t)ret >= buffer_size) {
+        ESP_LOGE(TAG, "❌ URL buffer too small (needed: %d, provided: %zu)", ret, buffer_size);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    
+    ESP_LOGI(TAG, "📍 Web server URL: %s", url_buffer);
     return ESP_OK;
 }

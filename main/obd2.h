@@ -113,6 +113,7 @@ const char* obd2_get_pid_response(size_t index);
 bool obd2_is_pid_supported(size_t index);
 bool obd2_is_pid_custom(size_t index);
 size_t obd2_find_pid_by_request(const char* request_pid);
+size_t obd2_get_supported_pid_count(void);
 #ifdef __cplusplus
 }
 #endif
