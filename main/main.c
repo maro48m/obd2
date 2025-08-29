@@ -496,7 +496,7 @@ lv_display_t *init_display()
 
     void *buf1 = NULL;
     void *buf2 = NULL;
-    int lines_multiply = 60;
+    int lines_multiply = LCD_V_RES;
     do{
         size_t total_lines = lines_multiply * 1;
         draw_buffer_sz =  LCD_H_RES * total_lines * sizeof(lv_color_t);
