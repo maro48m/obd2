@@ -493,30 +493,39 @@ lv_display_t *init_display()
 
     // Use conservative buffer size
     size_t draw_buffer_sz = 0;
-    ESP_LOGI(TAG, "🎨 Trying to allocate %zu bytes per buffer", draw_buffer_sz);
 
     void *buf1 = NULL;
     void *buf2 = NULL;
-    int lines_multiply = 3;
+    int lines_multiply = 60;
     do{
         size_t total_lines = lines_multiply * 1;
         draw_buffer_sz =  LCD_H_RES * total_lines * sizeof(lv_color_t);
         ESP_LOGI(TAG, "🎨 Trying to allocate %zu bytes per buffer", draw_buffer_sz);
-        buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
-        buf2 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
+
+        
+        buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_SPIRAM);
+        buf2 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_SPIRAM);
         if (!buf1 || !buf2) {
-            ESP_LOGW(TAG, "⚠️ DMA allocation failed, trying internal memory");
+            ESP_LOGW(TAG, "⚠️ PSRAM allocation failed, trying internal memory");
             if (buf1) { heap_caps_free(buf1); buf1 = NULL; }
             if (buf2) { heap_caps_free(buf2); buf2 = NULL; }
-            
-            // Fallback to internal memory
-            buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_INTERNAL);
-            buf2 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_INTERNAL);
+        
+            buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
+            buf2 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_DMA);
             if (!buf1 || !buf2) {
-                ESP_LOGW(TAG, "⚠️ INTERNAL allocation failed, lowering buffer");
+                ESP_LOGW(TAG, "⚠️ DMA allocation failed, trying internal memory");
                 if (buf1) { heap_caps_free(buf1); buf1 = NULL; }
                 if (buf2) { heap_caps_free(buf2); buf2 = NULL; }
-                lines_multiply--;
+                
+                // Fallback to internal memory
+                buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_INTERNAL);
+                buf2 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_INTERNAL);
+                if (!buf1 || !buf2) {
+                    ESP_LOGW(TAG, "⚠️ INTERNAL allocation failed, lowering buffer");
+                    if (buf1) { heap_caps_free(buf1); buf1 = NULL; }
+                    if (buf2) { heap_caps_free(buf2); buf2 = NULL; }
+                    lines_multiply--;
+                }
             }
         }
     }while ((!buf1 || !buf2) && lines_multiply > 0);
