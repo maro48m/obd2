@@ -20,8 +20,8 @@
 #define SMART_DETECTION_TIMEOUT_MS 8000
 #define ELM327_INIT_DELAY_MS 2000
 #define MAX_CHARACTERISTICS 10
-#define MAX_UNIVERSAL_BUFFERS 10
-#define UNIVERSAL_BUFFER_SIZE 1024
+#define MAX_UNIVERSAL_BUFFERS 5
+#define UNIVERSAL_BUFFER_SIZE 128
 
 // Static state variables
 static elm327_state_t current_state = ELM327_STATE_DISCONNECTED;
@@ -30,7 +30,7 @@ static QueueHandle_t response_queue = NULL;
 static TimerHandle_t response_timer = NULL;
 static TimerHandle_t smart_detection_timer = NULL;
 static bool waiting_for_response = false;
-static char expected_response[64] = {0};
+static char expected_response[16] = {0};
 static bool device_validated = false;
 static bool notifications_enabled = false;
 static int command_count = 0;

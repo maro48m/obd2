@@ -77,8 +77,8 @@ static QueueHandle_t ui_command_queue = NULL;
 static SemaphoreHandle_t ui_mutex = NULL;
 
 // Current PID display values
-static char current_pid_name[32] = {0};
-static char current_pid_value[32] = {0};
+static char current_pid_name[16] = {0};
+static char current_pid_value[16] = {0};
 
 // Forward declarations
 static void init_configuration_system(void);
@@ -496,8 +496,12 @@ lv_display_t *init_display()
 
     void *buf1 = NULL;
     void *buf2 = NULL;
-    int lines_multiply = LCD_V_RES;
-    do{
+    int lines_multiply = 3;
+    #ifdef CONFIG_IDF_TARGET_ESP32S3
+        lines_multiply = LCD_V_RES / 20;
+    #endif
+
+    do {
         size_t total_lines = lines_multiply * 1;
         draw_buffer_sz =  LCD_H_RES * total_lines * sizeof(lv_color_t);
         ESP_LOGI(TAG, "🎨 Trying to allocate %zu bytes per buffer", draw_buffer_sz);
