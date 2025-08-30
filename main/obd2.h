@@ -31,30 +31,7 @@ esp_err_t obd2_init(obd2_response_cb_t callback);
  */
 size_t obd2_get_pid_count(void);
 
-/**
- * @brief Get PID request string by index
- * 
- * @param index PID index (0 to obd2_get_pid_count()-1)
- * @return PID request string (e.g., "010C"), or NULL if invalid index
- */
-const char* obd2_get_pid_request(size_t index);
-
-/**
- * @brief Get PID name by index
- * 
- * @param index PID index (0 to obd2_get_pid_count()-1)
- * @return PID name (e.g., "RPM"), or NULL if invalid index
- */
-const char* obd2_get_pid_name(size_t index);
-
-/**
- * @brief Get PID unit by index
- * 
- * @param index PID index (0 to obd2_get_pid_count()-1)
- * @return PID unit (e.g., "rpm"), or NULL if invalid index
- */
-const char* obd2_get_pid_unit(size_t index);
-
+pid_info_t* obd2_get_pid_info(size_t index);
 /**
  * @brief Send PID request by index
  * 

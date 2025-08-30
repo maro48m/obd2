@@ -822,16 +822,6 @@ void obd2_task(void *arg) {
             vTaskDelay(pdMS_TO_TICKS(2000));
         }
         
-        // Get current PID info (always use index 0)
-        const char *current_pid_request = obd2_get_pid_request(pid_index);
-        const char *current_pid_name = obd2_get_pid_name(pid_index);
-        
-        if (!current_pid_request || !current_pid_name) {
-            ESP_LOGE(TAG, "❌ Invalid PID index: %d", pid_index);
-            ESP_LOGE(TAG, "   Total PIDs available: %zu", total_pids);
-            vTaskDelay(pdMS_TO_TICKS(5000)); // Wait before retrying
-            continue;
-        }
         #if MAIN_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "📤 SENDING PID REQUEST");
         ESP_LOGI(TAG, "   Request #%d", successful_requests + failed_requests + 1);
@@ -1243,6 +1233,7 @@ static void start_wifi_ap_with_random_credentials(void) {
     
     // Create AP netif (existing init created STA netif)
     if (!wifi_ap_initialized) {
+      esp_netif_create_default_wifi_sta();
       esp_netif_create_default_wifi_ap();
       wifi_ap_initialized = true;
     }
@@ -1252,7 +1243,7 @@ static void start_wifi_ap_with_random_credentials(void) {
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_ap_event_handler, NULL));
     
     // Configure WiFi AP
-    wifi_config_t wifi_config = {
+    wifi_config_t wifi_ap_config = {
         .ap = {
             .ssid_len = strlen(wifi_ap_ssid),
             .channel = 1,
@@ -1264,14 +1255,30 @@ static void start_wifi_ap_with_random_credentials(void) {
             },
         },
     };
+
+    wifi_config_t wifi_sta_config = {
+        .sta = {
+            .ssid = "zrodlo",
+            .password = "LothLorien.#13",
+            .bssid_set = false,
+            .channel = 0,
+            .listen_interval = 0,
+            .threshold.authmode = WIFI_AUTH_WPA2_PSK,
+            .pmf_cfg = {
+                .required = false,
+            },
+        },
+    };
     
     // Copy SSID and password
-    strcpy((char*)wifi_config.ap.ssid, wifi_ap_ssid);
-    strcpy((char*)wifi_config.ap.password, wifi_ap_password);
+    strcpy((char*)wifi_ap_config.ap.ssid, wifi_ap_ssid);
+    strcpy((char*)wifi_ap_config.ap.password, wifi_ap_password);
     
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi_config));
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi_ap_config));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_sta_config));
     ESP_ERROR_CHECK(esp_wifi_start());
+    ESP_ERROR_CHECK(esp_wifi_connect());
     memory_track_detailed("after wifi START");
     
     wifi_ap_active = true;

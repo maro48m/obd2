@@ -51,30 +51,6 @@ bool web_server_is_running(void);
  */
 esp_err_t web_server_get_url(char* url_buffer, size_t buffer_size);
 
-// =============================================================================
-// ENHANCED CONFIGURATION FUNCTIONS
-// =============================================================================
-
-/**
- * @brief Write web configuration data received from web interface to config file
- * 
- * This function processes JSON configuration data from the web interface and 
- * writes it to the persistent configuration file using the existing config system.
- * It handles PID configurations including display types, ranges, and enable/disable states.
- * 
- * Features:
- * - Processes JSON array of PID configurations from web interface
- * - Updates web PID configuration storage
- * - Saves to persistent configuration file via config_save()
- * - Supports display types: gauge, bar, numeric
- * - Handles min/max ranges for gauges and bars
- * - Manages enable/disable states for each PID
- * 
- * @param config_data JSON object containing configuration data from web interface
- * @return ESP_OK on success, error code on failure
- */
-esp_err_t write_web_config_to_file(cJSON *config_data);
-
 /**
  * @brief Clear complete device configuration (enhanced version)
  * 

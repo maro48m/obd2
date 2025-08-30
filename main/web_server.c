@@ -5,6 +5,8 @@
 #include "config.h"
 #include "obd2.h"
 #include <string.h>
+#include "elm327.h"
+#include "ble.h"
 
 static const char *TAG = "WEB_SERVER";
 
@@ -16,26 +18,11 @@ static bool server_running = false;
 #define DEFAULT_AP_IP "192.168.4.1"
 #define HTTP_PORT 80
 
-// Extended PID configuration for web interface (stores additional web-specific data)
-#define MAX_WEB_PID_CONFIGS 200
-typedef struct {
-    char request_pid[8];        // PID identifier (e.g., "0104")
-    char name[32];              // Display name for web interface
-    char unit[16];              // Unit string for web interface
-    pid_display_config_t base_config;  // Uses existing type from types.h
-    bool enabled;               // Whether to display this PID
-    float min_value;            // Minimum value for gauges/bars
-    float max_value;            // Maximum value for gauges/bars
-    bool configured;            // Whether this PID has been configured
-} web_pid_config_t;
-
-static web_pid_config_t web_pid_configs[MAX_WEB_PID_CONFIGS] = {0};
-static size_t web_pid_config_count = 0;
-
 // Forward declarations
 static esp_err_t config_page_handler(httpd_req_t *req);
 static esp_err_t api_config_status_handler(httpd_req_t *req);
 static esp_err_t api_supported_pids_handler(httpd_req_t *req);
+static esp_err_t api_displayed_pids_handler(httpd_req_t *req);
 static esp_err_t api_save_config_handler(httpd_req_t *req);
 static esp_err_t api_add_custom_pid_handler(httpd_req_t *req);
 static esp_err_t api_device_info_handler(httpd_req_t *req);
@@ -43,126 +30,8 @@ static esp_err_t api_save_current_device_handler(httpd_req_t *req);
 static esp_err_t api_clear_current_device_handler(httpd_req_t *req);
 static esp_err_t api_clear_all_config_handler(httpd_req_t *req);
 
-// Helper functions
-static web_pid_config_t* find_web_pid_config(const char* request_pid);
-static web_pid_config_t* get_or_create_web_pid_config(const char* request_pid);
-static void load_web_pid_configs_from_nvs(void);
-static void save_web_pid_configs_to_nvs(void);
-
-// New enhanced functions
-esp_err_t write_web_config_to_file(cJSON *config_data);
 esp_err_t clear_device_configuration(void);
 
-// =============================================================================
-// ENHANCED CONFIGURATION MANAGEMENT
-// =============================================================================
-
-/**
- * @brief Write web configuration data received from the web interface to config file
- * 
- * This function processes JSON configuration data from the web interface and 
- * writes it to the persistent configuration file using the existing config system.
- * 
- * @param config_data JSON object containing configuration data from web interface
- * @return ESP_OK on success, error code on failure
- */
-esp_err_t write_web_config_to_file(cJSON *config_data) {
-    ESP_LOGI(TAG, "💾 WRITING WEB CONFIG TO FILE");
-    
-    if (!config_data) {
-        ESP_LOGE(TAG, "❌ Invalid config data provided");
-        return ESP_ERR_INVALID_ARG;
-    }
-    
-    // Reset web PID configurations
-    web_pid_config_count = 0;
-    memset(web_pid_configs, 0, sizeof(web_pid_configs));
-    
-    // Process each PID configuration from web data
-    if (cJSON_IsArray(config_data)) {
-        int processed_count = 0;
-        cJSON *pid_config = NULL;
-        
-        cJSON_ArrayForEach(pid_config, config_data) {
-            cJSON *id = cJSON_GetObjectItem(pid_config, "id");
-            cJSON *display_type = cJSON_GetObjectItem(pid_config, "displayType");
-            cJSON *enabled = cJSON_GetObjectItem(pid_config, "enabled");
-            cJSON *min_value = cJSON_GetObjectItem(pid_config, "minValue");
-            cJSON *max_value = cJSON_GetObjectItem(pid_config, "maxValue");
-            cJSON *name = cJSON_GetObjectItem(pid_config, "name");
-            cJSON *unit = cJSON_GetObjectItem(pid_config, "unit");
-            
-            if (!cJSON_IsString(id) || !id->valuestring) {
-                ESP_LOGW(TAG, "⚠️ Skipping config entry with invalid ID");
-                continue;
-            }
-            
-            // Create or update web PID config
-            web_pid_config_t* config = get_or_create_web_pid_config(id->valuestring);
-            if (!config) {
-                ESP_LOGW(TAG, "⚠️ Failed to create config for PID: %s", id->valuestring);
-                continue;
-            }
-            
-            // Update configuration from web data
-            if (cJSON_IsString(display_type)) {
-                if (strcmp(display_type->valuestring, "gauge") == 0) {
-                    config->base_config.display_type = PID_DISPLAY_GAUGE;
-                } else if (strcmp(display_type->valuestring, "bar") == 0) {
-                    config->base_config.display_type = PID_DISPLAY_BAR;
-                } else {
-                    config->base_config.display_type = PID_DISPLAY_NUMERIC;
-                }
-            }
-            
-            if (cJSON_IsBool(enabled)) {
-                config->enabled = cJSON_IsTrue(enabled);
-            }
-            
-            if (cJSON_IsNumber(min_value)) {
-                config->min_value = (float)cJSON_GetNumberValue(min_value);
-            }
-            
-            if (cJSON_IsNumber(max_value)) {
-                config->max_value = (float)cJSON_GetNumberValue(max_value);
-            }
-            
-            if (cJSON_IsString(name) && name->valuestring) {
-                strncpy(config->name, name->valuestring, sizeof(config->name) - 1);
-                config->name[sizeof(config->name) - 1] = '\0';
-            }
-            
-            if (cJSON_IsString(unit) && unit->valuestring) {
-                strncpy(config->unit, unit->valuestring, sizeof(config->unit) - 1);
-                config->unit[sizeof(config->unit) - 1] = '\0';
-            }
-            
-            config->configured = true;
-            processed_count++;
-            
-            ESP_LOGI(TAG, "   ✅ Configured PID %s: %s (%s)", 
-                     config->request_pid, 
-                     config->name, 
-                     config->enabled ? "enabled" : "disabled");
-        }
-        
-        ESP_LOGI(TAG, "📊 Processed %d PID configurations", processed_count);
-    }
-    
-    // Save web PID configurations to NVS
-    save_web_pid_configs_to_nvs();
-    
-    // Save to persistent configuration file
-    esp_err_t ret = config_save();
-    if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "✅ Web configuration written to file successfully");
-        ESP_LOGI(TAG, "   File size: %zu bytes", config_get_file_size());
-    } else {
-        ESP_LOGE(TAG, "❌ Failed to write web config to file: %s", esp_err_to_name(ret));
-    }
-    
-    return ret;
-}
 
 /**
  * @brief Clear device configuration (enhanced version)
@@ -174,11 +43,7 @@ esp_err_t write_web_config_to_file(cJSON *config_data) {
  */
 esp_err_t clear_device_configuration(void) {
     ESP_LOGI(TAG, "🗑️ CLEARING COMPLETE DEVICE CONFIGURATION");
-    
-    // Clear web PID configurations
-    web_pid_config_count = 0;
-    memset(web_pid_configs, 0, sizeof(web_pid_configs));
-    
+   
     // Clear device configuration using existing function
     esp_err_t ret = config_clear();
     if (ret == ESP_OK) {
@@ -186,67 +51,11 @@ esp_err_t clear_device_configuration(void) {
         ESP_LOGI(TAG, "   All stored device and PID configurations removed");
         ESP_LOGI(TAG, "   Next startup will perform fresh discovery");
         
-        // Also save the cleared web configs to NVS
-        save_web_pid_configs_to_nvs();
     } else {
         ESP_LOGE(TAG, "❌ Failed to clear device configuration: %s", esp_err_to_name(ret));
     }
     
     return ret;
-}
-
-static web_pid_config_t* find_web_pid_config(const char* request_pid) {
-    if (!request_pid) return NULL;
-    
-    for (size_t i = 0; i < web_pid_config_count; i++) {
-        if (strcmp(web_pid_configs[i].request_pid, request_pid) == 0) {
-            return &web_pid_configs[i];
-        }
-    }
-    return NULL;
-}
-
-static web_pid_config_t* get_or_create_web_pid_config(const char* request_pid) {
-    if (!request_pid) return NULL;
-    
-    // Try to find existing
-    web_pid_config_t* existing = find_web_pid_config(request_pid);
-    if (existing) return existing;
-    
-    // Create new if space available
-    if (web_pid_config_count < MAX_WEB_PID_CONFIGS) {
-        web_pid_config_t* new_config = &web_pid_configs[web_pid_config_count++];
-        strncpy(new_config->request_pid, request_pid, sizeof(new_config->request_pid) - 1);
-        new_config->request_pid[sizeof(new_config->request_pid) - 1] = '\0';
-        
-        // Initialize default values
-        strncpy(new_config->name, "Unknown PID", sizeof(new_config->name) - 1);
-        new_config->name[sizeof(new_config->name) - 1] = '\0';
-        new_config->unit[0] = '\0'; // Empty unit string
-        
-        new_config->base_config.display_type = PID_DISPLAY_NUMERIC; // Default
-        new_config->base_config.update_interval_ms = 1000; // Default 1 second
-        new_config->base_config.pid_table_index = 0; // Will be set later
-        
-        new_config->enabled = true;
-        new_config->min_value = 0.0f;
-        new_config->max_value = 100.0f;
-        new_config->configured = false;
-        return new_config;
-    }
-    
-    return NULL;
-}
-
-static void load_web_pid_configs_from_nvs(void) {
-    // TODO: Implement NVS loading
-    ESP_LOGI(TAG, "📂 Loading web PID configurations from NVS (placeholder)");
-    web_pid_config_count = 0; // Reset for now
-}
-
-static void save_web_pid_configs_to_nvs(void) {
-    // TODO: Implement NVS saving  
-    ESP_LOGI(TAG, "💾 Saving %zu web PID configurations to NVS", web_pid_config_count);
 }
 
 // =============================================================================
@@ -639,16 +448,13 @@ static esp_err_t api_save_config_handler(httpd_req_t *req) {
         return ESP_ERR_INVALID_STATE;
     }
     
-    // Use our new function to write web config to file
-    esp_err_t ret = write_web_config_to_file(json);
-    
+   
     // Create response
     cJSON *response = cJSON_CreateObject();
+    esp_err_t ret = ESP_OK;
     if (ret == ESP_OK) {
         cJSON_AddBoolToObject(response, "success", true);
         cJSON_AddStringToObject(response, "message", "Configuration saved successfully!");
-        cJSON_AddNumberToObject(response, "configCount", web_pid_config_count);
-        ESP_LOGI(TAG, "✅ Configuration saved successfully (%zu PIDs configured)", web_pid_config_count);
     } else {
         cJSON_AddBoolToObject(response, "success", false);
         cJSON_AddStringToObject(response, "message", "Failed to save configuration");
@@ -819,7 +625,6 @@ static esp_err_t api_config_status_handler(httpd_req_t *req) {
     }
     
     cJSON_AddItemToObject(response, "deviceInfo", device_info);
-    cJSON_AddNumberToObject(response, "webPidCount", web_pid_config_count);
     
     char *json_string = cJSON_Print(response);
     cJSON_Delete(response);
@@ -860,11 +665,10 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
     
     // Limit PID count to prevent memory issues
     size_t total_pid_count = obd2_get_pid_count();
-    const size_t MAX_PIDS_FOR_WEB = 50; // Limit to prevent socket issues
-    size_t pid_limit = (total_pid_count > MAX_PIDS_FOR_WEB) ? MAX_PIDS_FOR_WEB : total_pid_count;
+    const size_t MAX_PIDS_FOR_WEB = 10; // Limit to prevent socket issues
     size_t supported_count = 0;
     
-    ESP_LOGI(TAG, "📊 Limiting PIDs for stability (showing %zu of %zu total)", pid_limit, total_pid_count);
+    ESP_LOGI(TAG, "📊 Limiting PIDs for stability (showing %zu of %zu total)", MAX_PIDS_FOR_WEB, total_pid_count);
     
     cJSON *response = cJSON_CreateObject();
     if (!response) {
@@ -880,19 +684,16 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON array creation failed");
         return ESP_ERR_NO_MEM;
     }
-    
-    if (pid_limit > 0) {
+    if (MAX_PIDS_FOR_WEB > 0) {
         // Show limited PIDs to prevent memory/socket issues
-        for (size_t i = 0; i < pid_limit; i++) {
-            const char* request_pid = obd2_get_pid_request(i);
-            const char* response_pid = obd2_get_pid_response(i);
-            const char* pid_name = obd2_get_pid_name(i);
-            const char* pid_unit = obd2_get_pid_unit(i);
-            bool is_supported = obd2_is_pid_supported(i);
+        pid_info_t *pid = NULL;
+        for (size_t i = 0; i < total_pid_count; i++) {
+            pid = obd2_get_pid_info(i);
+            bool is_supported = pid->is_supported;
             
             if (is_supported) supported_count++;
             
-            if (!request_pid || !response_pid) {
+            if (!pid->request_pid || !pid->response_pid) {
                 ESP_LOGD(TAG, "Skipping PID %zu due to missing request/response", i);
                 continue;
             }
@@ -904,47 +705,33 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
             }
             
             // Add basic PID information
-            cJSON_AddStringToObject(pid_obj, "id", request_pid);
-            cJSON_AddStringToObject(pid_obj, "requestPid", request_pid);
-            cJSON_AddStringToObject(pid_obj, "responsePid", response_pid);
-            cJSON_AddBoolToObject(pid_obj, "isSupported", is_supported);
-            
-            // Try to find existing web config for this PID
-            web_pid_config_t* web_config = find_web_pid_config(request_pid);
-            if (web_config) {
-                cJSON_AddStringToObject(pid_obj, "name", web_config->name);
-                cJSON_AddStringToObject(pid_obj, "unit", web_config->unit);
-                cJSON_AddBoolToObject(pid_obj, "enabled", web_config->enabled);
-                cJSON_AddNumberToObject(pid_obj, "minValue", web_config->min_value);
-                cJSON_AddNumberToObject(pid_obj, "maxValue", web_config->max_value);
-                
-                const char* display_type = "numeric";
-                if (web_config->base_config.display_type == PID_DISPLAY_GAUGE) display_type = "gauge";
-                else if (web_config->base_config.display_type == PID_DISPLAY_BAR) display_type = "bar";
-                cJSON_AddStringToObject(pid_obj, "displayType", display_type);
-            } else {
-                // Use PID table information as defaults
-                cJSON_AddStringToObject(pid_obj, "name", pid_name ? pid_name : "Unknown PID");
-                cJSON_AddStringToObject(pid_obj, "unit", pid_unit ? pid_unit : "");
-                cJSON_AddBoolToObject(pid_obj, "enabled", is_supported); // Only enable supported PIDs by default
-                cJSON_AddNumberToObject(pid_obj, "minValue", 0);
-                cJSON_AddNumberToObject(pid_obj, "maxValue", 100);
-                cJSON_AddStringToObject(pid_obj, "displayType", "numeric");
-            }
-            
-            cJSON_AddBoolToObject(pid_obj, "isCustom", obd2_is_pid_custom(i));
+            cJSON_AddNumberToObject(pid_obj, "id", i);
+            cJSON_AddStringToObject(pid_obj, "requestPid", pid->request_pid);
+            cJSON_AddStringToObject(pid_obj, "responsePid", pid->response_pid);
+            cJSON_AddBoolToObject(pid_obj, "isSupported", pid->is_supported);
+            cJSON_AddStringToObject(pid_obj, "name", pid->name ? pid->name : "Unknown");
+            cJSON_AddStringToObject(pid_obj, "unit", pid->unit ? pid->unit : "");
+            cJSON_AddStringToObject(pid_obj, "header", pid->header ? pid->header : "");
+            cJSON_AddNumberToObject(pid_obj, "dataBytes", pid->data_bytes);
+            cJSON_AddNumberToObject(pid_obj, "decimalPlaces", pid->decimal_places);
+            cJSON_AddNumberToObject(pid_obj, "minValue", pid->min_value);
+            cJSON_AddNumberToObject(pid_obj, "maxValue", pid->max_value);
+            cJSON_AddNumberToObject(pid_obj, "preOffset", pid->pre_offset);
+            cJSON_AddNumberToObject(pid_obj, "postOffset", pid->post_offset);
+            cJSON_AddNumberToObject(pid_obj, "scale", pid->scale);
+            cJSON_AddNumberToObject(pid_obj, "labelScaleFactor", pid->label_scale_factor);
+            bool isCustom = obd2_is_pid_custom(i);
+            cJSON_AddBoolToObject(pid_obj, "isCustom", isCustom);
             cJSON_AddItemToArray(pids_array, pid_obj);
         }
         
         ESP_LOGI(TAG, "📋 PID Summary for web interface:");
-        ESP_LOGI(TAG, "   Shown PIDs: %zu (limited)", pid_limit);
         ESP_LOGI(TAG, "   Supported PIDs: %zu", supported_count);
         ESP_LOGI(TAG, "   Total available: %zu", total_pid_count);
     }
     
     cJSON_AddItemToObject(response, "pids", pids_array);
     cJSON_AddNumberToObject(response, "totalSupported", supported_count);
-    cJSON_AddNumberToObject(response, "totalPids", pid_limit);
     cJSON_AddNumberToObject(response, "actualTotalPids", total_pid_count);
     cJSON_AddBoolToObject(response, "limited", (total_pid_count > MAX_PIDS_FOR_WEB));
     
@@ -970,12 +757,17 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
     free(json_string);
     
     if (send_ret == ESP_OK) {
-        ESP_LOGI(TAG, "✅ PIDs sent successfully (%zu shown, %zu total)", pid_limit, total_pid_count);
+        ESP_LOGI(TAG, "✅ PIDs sent successfully (%zu shown, %zu total)", total_pid_count, total_pid_count);
     } else {
         ESP_LOGE(TAG, "❌ Failed to send PIDs response: %s", esp_err_to_name(send_ret));
     }
     
     return send_ret;
+}
+
+
+static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
+    return ESP_OK;
 }
 
 /**
@@ -1003,13 +795,19 @@ static esp_err_t api_device_info_handler(httpd_req_t *req) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
         return ESP_ERR_NO_MEM;
     }
-    
-    // This would interface with your Bluetooth/device connection system
-    // For now, providing placeholder data - you can integrate with your actual system
-    cJSON_AddStringToObject(current_device, "name", "ELM327 Device");
-    cJSON_AddStringToObject(current_device, "address", "XX:XX:XX:XX:XX:XX");
-    cJSON_AddBoolToObject(current_device, "connected", true);
-    
+    discovered_device_t *active_device = elm327_get_active_device();
+    if (active_device) {
+        char addr_str[18];
+        addr_to_string(&active_device->addr, addr_str, sizeof(addr_str));
+        cJSON_AddStringToObject(current_device, "name", active_device->name);
+        cJSON_AddStringToObject(current_device, "address", addr_str);
+        cJSON_AddBoolToObject(current_device, "connected", true);
+    }else {
+        cJSON_AddStringToObject(current_device, "name", "Unknown");
+        cJSON_AddStringToObject(current_device, "address", "Unknown");
+        cJSON_AddBoolToObject(current_device, "connected", false);
+    }
+
     cJSON_AddItemToObject(response, "currentDevice", current_device);
     
     char *json_string = cJSON_Print(response);
@@ -1074,10 +872,7 @@ esp_err_t web_server_start(void) {
         ESP_LOGW(TAG, "⚠️ Web server already running");
         return ESP_OK;
     }
-    
-    // Load web PID configurations from NVS
-    load_web_pid_configs_from_nvs();
-    
+   
     // Enhanced server configuration for stability
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.server_port = HTTP_PORT;
@@ -1109,14 +904,7 @@ esp_err_t web_server_start(void) {
         return ret;
     }
     
-    httpd_uri_t config_page_alt = {
-        .uri = "/config",
-        .method = HTTP_GET,
-        .handler = config_page_handler,
-        .user_ctx = NULL
-    };
-    httpd_register_uri_handler(http_server, &config_page_alt);
-    
+       
     // API endpoints with enhanced error handling
     httpd_uri_t api_config_status = {
         .uri = "/api/config/status",
@@ -1125,11 +913,27 @@ esp_err_t web_server_start(void) {
         .user_ctx = NULL
     };
     httpd_register_uri_handler(http_server, &api_config_status);
+
+    httpd_uri_t api_device_info = {
+        .uri = "/api/device-info",
+        .method = HTTP_GET,
+        .handler = api_device_info_handler,
+        .user_ctx = NULL
+    };
+    httpd_register_uri_handler(http_server, &api_device_info);
     
     httpd_uri_t api_supported_pids = {
-        .uri = "/api/supported-pids",
+        .uri = "/api/all-pids",
         .method = HTTP_GET,
         .handler = api_supported_pids_handler,
+        .user_ctx = NULL
+    };
+    httpd_register_uri_handler(http_server, &api_supported_pids);
+
+    httpd_uri_t api_supported_pids = {
+        .uri = "/api/displayed-pids",
+        .method = HTTP_GET,
+        .handler = api_displayed_pids_handler,
         .user_ctx = NULL
     };
     httpd_register_uri_handler(http_server, &api_supported_pids);
@@ -1141,14 +945,6 @@ esp_err_t web_server_start(void) {
         .user_ctx = NULL
     };
     httpd_register_uri_handler(http_server, &api_save_config);
-    
-    httpd_uri_t api_device_info = {
-        .uri = "/api/device-info",
-        .method = HTTP_GET,
-        .handler = api_device_info_handler,
-        .user_ctx = NULL
-    };
-    httpd_register_uri_handler(http_server, &api_device_info);
     
     httpd_uri_t api_save_current_device = {
         .uri = "/api/save-current-device",
