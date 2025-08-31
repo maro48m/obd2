@@ -766,8 +766,106 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
 }
 
 
-static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
-    return ESP_OK;
+static const char* display_type_to_string(pid_display_type_t type) {
+    switch (type) {
+        case PID_DISPLAY_GAUGE:   return "gauge";
+        case PID_DISPLAY_NUMERIC: return "numeric";
+        case PID_DISPLAY_BAR:     return "bar";
+        default:                  return "numeric";
+    }
+}
+
+static esp_err_t api_displayed_pids_handler(httpd_req_t *req) {
+    ESP_LOGI(TAG, "📡 API request: displayed PIDs list");
+    
+    if (!req) {
+        ESP_LOGE(TAG, "❌ Invalid request");
+        return ESP_ERR_INVALID_ARG;
+    }
+    
+    cJSON *response = cJSON_CreateObject();
+    if (!response) {
+        ESP_LOGE(TAG, "❌ Failed to create JSON response");
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
+        return ESP_ERR_NO_MEM;
+    }
+    
+    cJSON *displayed_pids_array = cJSON_CreateArray();
+    if (!displayed_pids_array) {
+        ESP_LOGE(TAG, "❌ Failed to create PIDs array");
+        cJSON_Delete(response);
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
+        return ESP_ERR_NO_MEM;
+    }
+    
+    // Use getter functions for clean access
+    uint8_t display_count = config_get_display_list_count();
+    const pid_display_config_t* display_list = config_get_display_list();
+    
+    uint8_t pids_added = 0;
+    
+    if (display_list && display_count > 0) {
+        ESP_LOGI(TAG, "📊 Processing %d configured display PIDs", display_count);
+        
+        for (int i = 0; i < display_count; i++) {
+            const pid_display_config_t *display_config = &display_list[i];
+            
+            // Get PID info from the OBD2 module
+            pid_info_t *pid_info = obd2_get_pid_info(display_config->pid_table_index);
+            if (!pid_info) {
+                ESP_LOGW(TAG, "⚠️ Invalid PID index %d in display list", display_config->pid_table_index);
+                continue;
+            }
+            
+            // Create minimal PID object
+            cJSON *pid_obj = cJSON_CreateObject();
+            if (!pid_obj) {
+                ESP_LOGW(TAG, "⚠️ Failed to create PID object for index %d", i);
+                continue;
+            }
+            
+            // Add PID number (request code) and display type
+            cJSON_AddStringToObject(pid_obj, "pidNumber", pid_info->request_pid);
+            cJSON_AddStringToObject(pid_obj, "displayType", display_type_to_string(display_config->display_type));
+            
+            // Optional: Add update interval for completeness
+            // cJSON_AddNumberToObject(pid_obj, "updateInterval", display_config->update_interval_ms);
+            
+            cJSON_AddItemToArray(displayed_pids_array, pid_obj);
+            pids_added++;
+        }
+    } else {
+        ESP_LOGI(TAG, "📄 No display PIDs configured yet");
+    }
+    
+    // Build minimal response as requested
+    cJSON_AddBoolToObject(response, "success", true);
+    cJSON_AddItemToObject(response, "displayedPids", displayed_pids_array);
+    cJSON_AddNumberToObject(response, "count", pids_added);    
+    
+    char *json_string = cJSON_Print(response);
+    cJSON_Delete(response);
+    
+    if (!json_string) {
+        ESP_LOGE(TAG, "❌ JSON serialization failed");
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON serialization failed");
+        return ESP_ERR_NO_MEM;
+    }
+    
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    esp_err_t ret = httpd_resp_send(req, json_string, strlen(json_string));
+    
+    free(json_string);
+    
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "✅ Displayed PIDs list sent successfully (%d PIDs)", pids_added);
+    } else {
+        ESP_LOGE(TAG, "❌ Failed to send displayed PIDs list: %s", esp_err_to_name(ret));
+    }
+    
+    return ret;
 }
 
 /**
@@ -930,13 +1028,13 @@ esp_err_t web_server_start(void) {
     };
     httpd_register_uri_handler(http_server, &api_supported_pids);
 
-    httpd_uri_t api_supported_pids = {
+    httpd_uri_t api_displayed_pids = {
         .uri = "/api/displayed-pids",
         .method = HTTP_GET,
         .handler = api_displayed_pids_handler,
         .user_ctx = NULL
     };
-    httpd_register_uri_handler(http_server, &api_supported_pids);
+    httpd_register_uri_handler(http_server, &api_displayed_pids);
     
     httpd_uri_t api_save_config = {
         .uri = "/api/config/save",

@@ -140,6 +140,10 @@ const char* config_response_method_to_string(config_response_method_t method);
  */
 config_response_method_t config_response_method_from_string(const char* method_str);
 
+uint8_t config_get_display_list_count(void);
+const pid_display_config_t* config_get_display_list(void);
+
+
 #ifdef __cplusplus
 }
 #endif

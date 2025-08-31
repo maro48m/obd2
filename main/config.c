@@ -714,3 +714,19 @@ static esp_err_t load_pid_config_from_json(const cJSON* pid_config, config_manag
     
     return ESP_OK;
 }
+
+uint8_t config_get_display_list_count(void) {
+    if (!g_config_manager.initialized) {
+        ESP_LOGW(TAG, "⚠️ Configuration not initialized - returning 0 display count");
+        return 0;
+    }
+    return g_config_manager.display_list_count;
+}
+
+const pid_display_config_t* config_get_display_list(void) {
+    if (!g_config_manager.initialized) {
+        ESP_LOGW(TAG, "⚠️ Configuration not initialized - returning NULL display list");
+        return NULL;
+    }
+    return g_config_manager.display_list;
+}
