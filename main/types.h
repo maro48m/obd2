@@ -215,8 +215,6 @@ typedef struct {
     pid_info_t custom_pids[MAX_CUSTOM_PIDS];                // Custom PID definitions
     uint8_t custom_pids_count;                              // Number of custom PIDs
     uint8_t active_pid_index;                               // Currently displayed PID (for cycling)
-    bool auto_cycle_enabled;                                // Whether to auto-cycle through PIDs
-    uint16_t cycle_interval_ms;                             // Time between PID cycles
 } pid_config_t;
 
 
@@ -244,8 +242,6 @@ typedef struct {
     pid_info_t custom_pids[MAX_CUSTOM_PIDS];              // Custom PID definitions  
     uint8_t custom_pids_count;                            // Number of custom PIDs
     uint8_t active_pid_index;                             // Currently displayed PID
-    bool auto_cycle_enabled;                              // Auto-cycling enabled
-    uint16_t cycle_interval_ms;                           // Cycle interval
 } config_manager_t;
 
 // =============================================================================

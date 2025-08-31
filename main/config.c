@@ -516,8 +516,6 @@ static esp_err_t device_config_from_json(const cJSON* json, device_config_t* con
         memset(&g_config_manager.display_list, 0, sizeof(g_config_manager.display_list));
         g_config_manager.display_list_count = 0;
         g_config_manager.custom_pids_count = 0;
-        g_config_manager.auto_cycle_enabled = false;
-        g_config_manager.cycle_interval_ms = 5000;
         g_config_manager.active_pid_index = 0;
     }
     
@@ -701,13 +699,6 @@ static esp_err_t load_pid_config_from_json(const cJSON* pid_config, config_manag
         }
     }
     
-    // Load other settings
-    if ((item = cJSON_GetObjectItem(pid_config, "auto_cycle_enabled")) && cJSON_IsBool(item)) {
-        config->auto_cycle_enabled = cJSON_IsTrue(item);
-    }
-    if ((item = cJSON_GetObjectItem(pid_config, "cycle_interval_ms")) && cJSON_IsNumber(item)) {
-        config->cycle_interval_ms = item->valueint;
-    }
     if ((item = cJSON_GetObjectItem(pid_config, "active_pid_index")) && cJSON_IsNumber(item)) {
         config->active_pid_index = item->valueint;
     }
