@@ -538,7 +538,7 @@ static void create_wifi_qr_screen(void) {
     
     // Title
     wifi_qr_title_label = lv_label_create(wifi_qr_screen);
-    lv_label_set_text(wifi_qr_title_label, "Polacz z WIFI");
+    lv_label_set_text(wifi_qr_title_label, "WIFI");
     lv_obj_set_style_text_color(wifi_qr_title_label, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_text_font(wifi_qr_title_label, &lv_font_montserrat_28, 0);
     lv_obj_align(wifi_qr_title_label, LV_ALIGN_TOP_MID, 0, 40);
@@ -613,7 +613,7 @@ static void create_web_qr_screen(void) {
     
     // Title
     web_qr_title_label = lv_label_create(web_qr_screen);
-    lv_label_set_text(web_qr_title_label, "Konfiguracja OBD2");
+    lv_label_set_text(web_qr_title_label, "WWW");
     lv_obj_set_style_text_color(web_qr_title_label, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_text_font(web_qr_title_label, &lv_font_montserrat_28, 0);
     lv_obj_align(web_qr_title_label, LV_ALIGN_TOP_MID, 0, 40);
