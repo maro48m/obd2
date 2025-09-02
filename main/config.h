@@ -3,6 +3,7 @@
 
 #include "esp_err.h"
 #include "types.h"           // Include common types
+#include "cJSON.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -102,6 +103,7 @@ esp_err_t config_update_discovered_device(const char* device_name,
  * @return true if configuration is valid, false otherwise
  */
 bool config_is_device_valid(void);
+void save_current_device_to_config(void);
 
 // =============================================================================
 // UTILITY FUNCTIONS
@@ -131,17 +133,12 @@ void config_print_current(void);
  * @return String representation ("READ" or "NOTIFY")
  */
 const char* config_response_method_to_string(config_response_method_t method);
-
-/**
- * @brief Convert response method string to enum
- * 
- * @param method_str String representation ("READ" or "NOTIFY")
- * @return Response method enum value, CONFIG_RESPONSE_METHOD_READ if invalid
- */
 config_response_method_t config_response_method_from_string(const char* method_str);
-
 uint8_t config_get_display_list_count(void);
 const pid_display_config_t* config_get_display_list(void);
+esp_err_t config_save_displayed_pids(cJSON *displayed_pids_array);
+esp_err_t config_add_custom_pid(cJSON *custom_pid_data);
+esp_err_t config_delete_custom_pid(const char *pid_id);
 
 
 #ifdef __cplusplus

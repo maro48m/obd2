@@ -83,7 +83,6 @@ static char current_pid_value[16] = {0};
 // Forward declarations
 static void init_configuration_system(void);
 static void handle_long_press_config_operation(void);
-static void save_current_device_to_config(void);
 static void clear_device_config(void);
 
 static void send_ui_command(const ui_command_t *cmd);
@@ -649,80 +648,6 @@ static void handle_long_press_config_operation(void) {
     } else {
         ESP_LOGE(TAG, "❌ WiFi AP failed to start, restoring BLE");
         restart_ble_operations_after_wifi();
-    }
-}
-
-static void save_current_device_to_config(void) {
-    ESP_LOGI(TAG, "💾 SAVING CURRENT ACTIVE DEVICE TO CONFIG");
-    
-    const discovered_device_t* active_device = elm327_get_active_device();
-
-    
-    if (!active_device) {
-        ESP_LOGE(TAG, "❌ No active device available");
-        lvgl_ui_update_pid("Config", "No active device");
-        return;
-    }
-    
-    if (!active_device->detection_complete) {
-        ESP_LOGE(TAG, "❌ Active device detection not complete");
-        lvgl_ui_update_pid("Config", "Detection incomplete");
-        return;
-    }
-
-    if (!active_device->is_elm327) {
-        ESP_LOGW(TAG, "⚠️ No validated ELM327 device to save");
-        lvgl_ui_update_pid("Config", "No device to save");
-        return;
-    }
-
-
-    
-    ESP_LOGI(TAG, "✅ Saving real device configuration:");
-    ESP_LOGI(TAG, "   Device: %s", active_device->name);
-    ESP_LOGI(TAG, "   Write: %d, Notify: %d, Read: %d", 
-             active_device->working_write_handle,
-             active_device->working_notify_handle, 
-             active_device->working_read_handle);
-    
-    // Create config from active device (using existing function)
-    device_config_t real_config = create_config_from_device(active_device);
-    
-    ESP_LOGI(TAG, "📋 Generated configuration:");
-    ESP_LOGI(TAG, "   Service: %s", real_config.service_uuid);
-    ESP_LOGI(TAG, "   Write Char: %s", real_config.write_char_uuid);
-    ESP_LOGI(TAG, "   Response Char: %s", real_config.response_char_uuid);
-    ESP_LOGI(TAG, "   Response Method: %s", config_response_method_to_string(real_config.response_method));
-    
-    // Save to persistent storage
-    esp_err_t ret = config_set_device(&real_config);
-    if (ret == ESP_OK) {
-        ret = config_save();
-    }
-    
-    if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "✅ REAL DEVICE CONFIG SAVED SUCCESSFULLY");
-        ESP_LOGI(TAG, "   💾 Exact working characteristics saved to flash");
-        ESP_LOGI(TAG, "   ⚡ Next boot will connect directly - no discovery needed");
-        lvgl_ui_update_pid("Config", "Device saved!");
-    } else {
-        ESP_LOGE(TAG, "❌ Failed to save: %s", esp_err_to_name(ret));
-        lvgl_ui_update_pid("Config", "Save failed");
-    }
-}
-
-static void clear_device_config(void) {
-    ESP_LOGI(TAG, "🗑️ CLEARING DEVICE CONFIGURATION");
-    
-    esp_err_t ret = config_clear();
-    if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "✅ Configuration cleared successfully");
-        ESP_LOGI(TAG, "   All stored device information removed");
-        ESP_LOGI(TAG, "   Next startup will perform fresh discovery");
-        send_ui_pid_update("Config", "Config cleared!");
-    } else {
-        ESP_LOGE(TAG, "❌ Failed to clear configuration: %s", esp_err_to_name(ret));
-        send_ui_pid_update("Config", "Clear failed");
     }
 }
 
