@@ -138,6 +138,7 @@ uint8_t config_get_display_list_count(void);
 const pid_display_config_t* config_get_display_list(void);
 esp_err_t config_save_displayed_pids(cJSON *displayed_pids_array);
 esp_err_t config_add_custom_pid(cJSON *custom_pid_data);
+esp_err_t config_update_custom_pid(cJSON *update_data);
 esp_err_t config_delete_custom_pid(const char *pid_id);
 
 

@@ -20,6 +20,7 @@
 #include "main.h"
 #include "config.h"
 #include "types.h"
+#include "esp_nimble_hci.h"
 
 
 #define TAG "BLE"
@@ -1602,6 +1603,104 @@ esp_err_t ble_init(void) {
     #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "✅ BLE module initialized successfully");
     #endif
+    return ESP_OK;
+}
+
+esp_err_t ble_deinit(void) {
+    ESP_LOGI(TAG, "🛑 COMPLETELY DEINITIALIZING BLE MODULE");
+    
+    // 1. Stop all active BLE operations first
+    ESP_LOGI(TAG, "   Stopping all BLE operations...");
+    
+    // Cancel scanning
+    int rc = ble_gap_disc_cancel();
+    if (rc != 0 && rc != BLE_HS_EALREADY) {
+        ESP_LOGW(TAG, "   Scan cancel result: %d", rc);
+    }
+    
+    // Terminate any active connections
+    if (current_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+        ESP_LOGI(TAG, "   Terminating connection (handle %d)...", current_conn_handle);
+        rc = ble_gap_terminate(current_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        if (rc == 0) {
+            // Wait for disconnect to complete
+            vTaskDelay(pdMS_TO_TICKS(2000));
+        }
+        current_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    }
+    
+    // Stop any timers
+    if (service_discovery_timer != NULL) {
+        xTimerStop(service_discovery_timer, 0);
+        xTimerDelete(service_discovery_timer, 0);
+        service_discovery_timer = NULL;
+    }
+    
+    // 2. Stop the NimBLE port (this stops the host task)
+    ESP_LOGI(TAG, "   Stopping NimBLE port...");
+    rc = nimble_port_stop();
+    if (rc != 0) {
+        ESP_LOGW(TAG, "   nimble_port_stop returned: %d", rc);
+    }
+    
+    // 3. CRITICAL: Wait for the host task to actually terminate
+    ESP_LOGI(TAG, "   Waiting for nimble_host_task to terminate...");
+    vTaskDelay(pdMS_TO_TICKS(3000));  // Give it time to stop properly
+    
+    // 4. Now safely deinitialize the stack
+    ESP_LOGI(TAG, "   Deinitializing NimBLE stack...");
+    rc = nimble_port_deinit();
+    if (rc != 0) {
+        ESP_LOGW(TAG, "   nimble_port_deinit returned: %d", rc);
+    }
+    
+    // 5. Deinitialize HCI layer
+    ESP_LOGI(TAG, "   Deinitializing HCI layer...");
+    esp_err_t ret = esp_nimble_hci_deinit();
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "   esp_nimble_hci_deinit returned: %s", esp_err_to_name(ret));
+    }
+    
+    // 6. Deinitialize FreeRTOS components
+    ESP_LOGI(TAG, "   Deinitializing FreeRTOS components...");
+    nimble_port_freertos_deinit();
+    
+    // 7. Reset all state variables
+    current_state = BLE_STATE_IDLE;
+    discovered_count = 0;
+    current_test_device = 0;
+    service_queue_count = 0;
+    current_service_discovery = 0;
+    all_services_found = false;
+    
+    ESP_LOGI(TAG, "✅ BLE module completely deinitialized");
+    return ESP_OK;
+}
+
+esp_err_t ble_reinit(void) {
+    ESP_LOGI(TAG, "🔄 REINITIALIZING BLE MODULE FROM SCRATCH");
+    
+    // Call the original ble_init() function
+    esp_err_t ret = ble_init();
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "   Failed to reinitialize BLE: %s", esp_err_to_name(ret));
+        return ret;
+    }
+    
+    // Wait for BLE to sync
+    ESP_LOGI(TAG, "   Waiting for BLE host to sync...");
+    int wait_count = 0;
+    while (!ble_hs_synced() && wait_count < 100) {  // Wait up to 10 seconds
+        vTaskDelay(pdMS_TO_TICKS(100));
+        wait_count++;
+    }
+    
+    if (!ble_hs_synced()) {
+        ESP_LOGE(TAG, "   BLE host failed to sync after 10 seconds");
+        return ESP_FAIL;
+    }
+    
+    ESP_LOGI(TAG, "✅ BLE module reinitialized successfully");
     return ESP_OK;
 }
 

@@ -620,28 +620,15 @@ static void handle_long_press_config_operation(void) {
         return;
     }
     
-    // Step 1: Save current device config if we have an active device
-    const discovered_device_t* active_device = elm327_get_active_device();
-    if (active_device && active_device->is_elm327) {
-        ESP_LOGI(TAG, "💾 Saving active device config before WiFi...");
-        saved_device_config = create_config_from_device(active_device);
-        has_saved_device = true;
-        
-        ESP_LOGI(TAG, "   Saved: %s (%s)", saved_device_config.device_name, saved_device_config.device_address);
-    } else {
-        ESP_LOGI(TAG, "📡 No active ELM327 device to save");
-        has_saved_device = false;
-    }
-    
-    // Step 2: Stop BLE operations (but keep stack running)
+    // Step 1: Stop BLE operations (but keep stack running)
     ESP_LOGI(TAG, "⏸️ Stopping BLE operations for WiFi...");
     stop_ble_operations_for_wifi();
     
-    // Step 3: Start WiFi AP (should have more memory available now)
+    // Step 2: Start WiFi AP (should have more memory available now)
     ESP_LOGI(TAG, "📶 Starting WiFi AP...");
     start_wifi_ap_with_random_credentials();
     
-    // Step 4: Show QR code screen if successful
+    // Step 3: Show QR code screen if successful
     
     if (wifi_ap_active) {
         show_wlan_qr_screen();
@@ -1391,7 +1378,6 @@ void memory_track_detailed(const char* checkpoint_name) {
 }
 
 
-
 static void stop_ble_operations_for_wifi(void) {
     ESP_LOGI(TAG, "⏸️ STOPPING BLE OPERATIONS (KEEPING STACK ALIVE)");
     
@@ -1405,6 +1391,17 @@ static void stop_ble_operations_for_wifi(void) {
     
     // Disconnect from active device if connected
     const discovered_device_t* active_device = elm327_get_active_device();
+    if (active_device && active_device->is_elm327) {
+        ESP_LOGI(TAG, "💾 Saving active device config before WiFi...");
+        saved_device_config = create_config_from_device(active_device);
+        has_saved_device = true;
+        
+        ESP_LOGI(TAG, "   Saved: %s (%s)", saved_device_config.device_name, saved_device_config.device_address);
+    } else {
+        ESP_LOGI(TAG, "📡 No active ELM327 device to save");
+        has_saved_device = false;
+    }
+
     if (active_device && active_device->conn_handle != 0) {
         ESP_LOGI(TAG, "   Disconnecting from device (handle %d)", active_device->conn_handle);
         
@@ -1420,7 +1417,8 @@ static void stop_ble_operations_for_wifi(void) {
     
     // Clear active device reference (but don't crash the stack)
     ESP_LOGI(TAG, "   Clearing active device reference...");
-    elm327_set_active_device(NULL);
+    elm327_set_temp_device(active_device);
+    elm327_set_active_device(NULL);    
     
     size_t heap_after = esp_get_free_heap_size();
     ESP_LOGI(TAG, "✅ BLE operations stopped safely");
@@ -1435,7 +1433,6 @@ static void restart_ble_operations_after_wifi(void) {
     vTaskDelay(pdMS_TO_TICKS(500));
     
     ESP_LOGI(TAG, "   BLE stack is still alive, just restarting operations");
-    
     // If we saved a device config, try to reconnect directly
     if (has_saved_device) {
         ESP_LOGI(TAG, "🔗 Attempting direct reconnection to saved device...");

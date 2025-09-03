@@ -117,7 +117,7 @@ esp_err_t config_save(void) {
 void save_current_device_to_config(void) {
     ESP_LOGI(TAG, "💾 SAVING CURRENT ACTIVE DEVICE TO CONFIG");
     
-    const discovered_device_t* active_device = elm327_get_active_device();
+    const discovered_device_t* active_device = elm327_get_temp_device();
 
     
     if (!active_device) {
@@ -852,34 +852,27 @@ esp_err_t config_save_displayed_pids(cJSON *displayed_pids_array) {
  * @brief Add custom PID from JSON data
  */
 esp_err_t config_add_custom_pid(cJSON *custom_pid_data) {
-    ESP_LOGI(TAG, "➕ Adding custom PID");
-    
-    if (!g_config_manager.initialized) {
-        ESP_LOGE(TAG, "❌ Configuration not initialized");
-        return ESP_ERR_INVALID_STATE;
-    }
-    
-    if (!custom_pid_data || !cJSON_IsObject(custom_pid_data)) {
-        ESP_LOGE(TAG, "❌ Invalid custom PID data");
-        return ESP_ERR_INVALID_ARG;
-    }
-    
-    if (g_config_manager.custom_pids_count >= MAX_CUSTOM_PIDS) {
+    if (!custom_pid_data || g_config_manager.custom_pids_count >= MAX_CUSTOM_PIDS) {
         ESP_LOGE(TAG, "❌ Maximum custom PIDs reached (%d)", MAX_CUSTOM_PIDS);
         return ESP_ERR_NO_MEM;
     }
     
-    // Extract required fields
+    // Extract all fields (required and optional)
     cJSON *pid_code = cJSON_GetObjectItem(custom_pid_data, "pidCode");
     cJSON *name = cJSON_GetObjectItem(custom_pid_data, "name");
     cJSON *unit = cJSON_GetObjectItem(custom_pid_data, "unit");
+    cJSON *response_pid = cJSON_GetObjectItem(custom_pid_data, "responsePid");
+    cJSON *header = cJSON_GetObjectItem(custom_pid_data, "header");
     cJSON *data_bytes = cJSON_GetObjectItem(custom_pid_data, "dataBytes");
+    cJSON *pre_offset = cJSON_GetObjectItem(custom_pid_data, "preOffset");
+    cJSON *scale = cJSON_GetObjectItem(custom_pid_data, "scale");
+    cJSON *post_offset = cJSON_GetObjectItem(custom_pid_data, "postOffset");
     cJSON *min_value = cJSON_GetObjectItem(custom_pid_data, "minValue");
     cJSON *max_value = cJSON_GetObjectItem(custom_pid_data, "maxValue");
-    cJSON *scale = cJSON_GetObjectItem(custom_pid_data, "scale");
-    cJSON *offset = cJSON_GetObjectItem(custom_pid_data, "offset");
+    cJSON *label_scale = cJSON_GetObjectItem(custom_pid_data, "labelScaleFactor");
     cJSON *decimal_places = cJSON_GetObjectItem(custom_pid_data, "decimalPlaces");
     
+    // Validate required fields
     if (!pid_code || !cJSON_IsString(pid_code) || !name || !cJSON_IsString(name)) {
         ESP_LOGE(TAG, "❌ Missing required fields (pidCode, name)");
         return ESP_ERR_INVALID_ARG;
@@ -894,39 +887,89 @@ esp_err_t config_add_custom_pid(cJSON *custom_pid_data) {
         }
     }
     
-    // Create new custom PID
+    // Create new custom PID with all fields
     pid_info_t *new_pid = &g_config_manager.custom_pids[g_config_manager.custom_pids_count];
     memset(new_pid, 0, sizeof(pid_info_t));
     
-    // Set PID data
+    // Required fields
     strncpy(new_pid->name, name->valuestring, sizeof(new_pid->name) - 1);
     strncpy(new_pid->request_pid, pid_code_str, sizeof(new_pid->request_pid) - 1);
-    strncpy(new_pid->response_pid, pid_code_str, sizeof(new_pid->response_pid) - 1); // Same for custom
     
+    // Response PID (default to same as request if not specified)
+    if (response_pid && cJSON_IsString(response_pid) && strlen(response_pid->valuestring) > 0) {
+        strncpy(new_pid->response_pid, response_pid->valuestring, sizeof(new_pid->response_pid) - 1);
+    } else {
+        strncpy(new_pid->response_pid, pid_code_str, sizeof(new_pid->response_pid) - 1);
+    }
+    
+    // Optional fields with defaults
     if (unit && cJSON_IsString(unit)) {
         strncpy(new_pid->unit, unit->valuestring, sizeof(new_pid->unit) - 1);
     }
     
-    new_pid->data_bytes = (data_bytes && cJSON_IsNumber(data_bytes)) ? data_bytes->valueint : 2;
-    new_pid->min_value = (min_value && cJSON_IsNumber(min_value)) ? min_value->valuedouble : 0;
-    new_pid->max_value = (max_value && cJSON_IsNumber(max_value)) ? max_value->valuedouble : 100;
-    new_pid->scale = (scale && cJSON_IsNumber(scale)) ? scale->valuedouble : 1.0;
-    new_pid->pre_offset = (offset && cJSON_IsNumber(offset)) ? offset->valuedouble : 0;
-    new_pid->decimal_places = (decimal_places && cJSON_IsNumber(decimal_places)) ? decimal_places->valueint : 1;
+    if (header && cJSON_IsString(header) && strlen(header->valuestring) > 0) {
+        strncpy(new_pid->header, header->valuestring, sizeof(new_pid->header) - 1);
+    }
     
-    // Mark as supported and custom
+    // Numeric fields with validation
+    new_pid->data_bytes = (data_bytes && cJSON_IsNumber(data_bytes)) ? 
+        (uint8_t)data_bytes->valueint : 2;
+    
+    new_pid->pre_offset = (pre_offset && cJSON_IsNumber(pre_offset)) ? 
+        pre_offset->valuedouble : 0.0;
+    
+    new_pid->scale = (scale && cJSON_IsNumber(scale)) ? 
+        scale->valuedouble : 1.0;
+    
+    new_pid->post_offset = (post_offset && cJSON_IsNumber(post_offset)) ? 
+        post_offset->valuedouble : 0.0;
+    
+    new_pid->min_value = (min_value && cJSON_IsNumber(min_value)) ? 
+        min_value->valuedouble : 0.0;
+    
+    new_pid->max_value = (max_value && cJSON_IsNumber(max_value)) ? 
+        max_value->valuedouble : 100.0;
+    
+    new_pid->label_scale_factor = (label_scale && cJSON_IsNumber(label_scale)) ? 
+        label_scale->valuedouble : 1.0;
+    
+    new_pid->decimal_places = (decimal_places && cJSON_IsNumber(decimal_places)) ? 
+        (uint8_t)decimal_places->valueint : 1;
+    
+    // Validation checks
+    if (new_pid->data_bytes < 1 || new_pid->data_bytes > 4) {
+        ESP_LOGW(TAG, "⚠️ Invalid data_bytes %d, defaulting to 2", new_pid->data_bytes);
+        new_pid->data_bytes = 2;
+    }
+    
+    if (new_pid->decimal_places > 3) {
+        ESP_LOGW(TAG, "⚠️ Invalid decimal_places %d, limiting to 3", new_pid->decimal_places);
+        new_pid->decimal_places = 3;
+    }
+    
+    if (new_pid->scale <= 0) {
+        ESP_LOGW(TAG, "⚠️ Invalid scale %.3f, defaulting to 1.0", new_pid->scale);
+        new_pid->scale = 1.0;
+    }
+    
+    if (new_pid->label_scale_factor <= 0) {
+        ESP_LOGW(TAG, "⚠️ Invalid label scale %.3f, defaulting to 1.0", new_pid->label_scale_factor);
+        new_pid->label_scale_factor = 1.0;
+    }
+    
+    // Mark as custom PID
     new_pid->is_supported = true;
-    new_pid->label_scale_factor = 1.0;
     
+    // Increment count and save
     g_config_manager.custom_pids_count++;
     
-    ESP_LOGI(TAG, "✅ Custom PID added successfully");
-    ESP_LOGI(TAG, "   Code: %s", new_pid->request_pid);
-    ESP_LOGI(TAG, "   Name: %s", new_pid->name);
-    ESP_LOGI(TAG, "   Unit: %s", new_pid->unit);
-    ESP_LOGI(TAG, "   Total custom PIDs: %d", g_config_manager.custom_pids_count);
+    ESP_LOGI(TAG, "✅ Added custom PID: %s (%s)", new_pid->request_pid, new_pid->name);
+    ESP_LOGI(TAG, "   📊 Processing: ((raw + %.2f) × %.3f + %.2f) × %.3f", 
+             new_pid->pre_offset, new_pid->scale, new_pid->post_offset, new_pid->label_scale_factor);
+    ESP_LOGI(TAG, "   📏 Range: %.1f - %.1f %s, %d decimals", 
+             new_pid->min_value, new_pid->max_value, new_pid->unit, new_pid->decimal_places);
     
-    // Save to persistent storage
+    // Save configuration
     return config_save();
 }
 
@@ -993,5 +1036,102 @@ esp_err_t config_delete_custom_pid(const char *pid_id) {
     ESP_LOGI(TAG, "   Remaining custom PIDs: %d", g_config_manager.custom_pids_count);
     
     // Save to persistent storage
+    return config_save();
+}
+
+esp_err_t config_update_custom_pid(cJSON *update_data) {
+    // Extract original PID code to find the PID to update
+    cJSON *original_pid_code = cJSON_GetObjectItem(update_data, "originalPidCode");
+    if (!original_pid_code || !cJSON_IsString(original_pid_code)) {
+        ESP_LOGE(TAG, "❌ Missing originalPidCode");
+        return ESP_ERR_INVALID_ARG;
+    }
+    
+    // Find the custom PID to update
+    int pid_index = -1;
+    for (int i = 0; i < g_config_manager.custom_pids_count; i++) {
+        if (strcmp(g_config_manager.custom_pids[i].request_pid, original_pid_code->valuestring) == 0) {
+            pid_index = i;
+            break;
+        }
+    }
+    
+    if (pid_index == -1) {
+        ESP_LOGE(TAG, "❌ Custom PID not found: %s", original_pid_code->valuestring);
+        return ESP_ERR_NOT_FOUND;
+    }
+    
+    // Extract all update fields (same as add function)
+    cJSON *pid_code = cJSON_GetObjectItem(update_data, "pidCode");
+    cJSON *name = cJSON_GetObjectItem(update_data, "name");
+    cJSON *unit = cJSON_GetObjectItem(update_data, "unit");
+    cJSON *response_pid = cJSON_GetObjectItem(update_data, "responsePid");
+    cJSON *header = cJSON_GetObjectItem(update_data, "header");
+    cJSON *data_bytes = cJSON_GetObjectItem(update_data, "dataBytes");
+    cJSON *pre_offset = cJSON_GetObjectItem(update_data, "preOffset");
+    cJSON *scale = cJSON_GetObjectItem(update_data, "scale");
+    cJSON *post_offset = cJSON_GetObjectItem(update_data, "postOffset");
+    cJSON *min_value = cJSON_GetObjectItem(update_data, "minValue");
+    cJSON *max_value = cJSON_GetObjectItem(update_data, "maxValue");
+    cJSON *label_scale = cJSON_GetObjectItem(update_data, "labelScaleFactor");
+    cJSON *decimal_places = cJSON_GetObjectItem(update_data, "decimalPlaces");
+    
+    // Validate required fields
+    if (!pid_code || !cJSON_IsString(pid_code) || !name || !cJSON_IsString(name)) {
+        ESP_LOGE(TAG, "❌ Missing required fields (pidCode, name)");
+        return ESP_ERR_INVALID_ARG;
+    }
+    
+    // Check if new PID code conflicts with existing PIDs (except the one being updated)
+    const char *new_pid_code = pid_code->valuestring;
+    for (int i = 0; i < g_config_manager.custom_pids_count; i++) {
+        if (i != pid_index && strcmp(g_config_manager.custom_pids[i].request_pid, new_pid_code) == 0) {
+            ESP_LOGE(TAG, "❌ PID code already exists: %s", new_pid_code);
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+    
+    // Update the PID with all fields
+    pid_info_t *pid = &g_config_manager.custom_pids[pid_index];
+    memset(pid, 0, sizeof(pid_info_t));
+    
+    // Update all fields (same logic as add function)
+    strncpy(pid->name, name->valuestring, sizeof(pid->name) - 1);
+    strncpy(pid->request_pid, new_pid_code, sizeof(pid->request_pid) - 1);
+    
+    if (response_pid && cJSON_IsString(response_pid) && strlen(response_pid->valuestring) > 0) {
+        strncpy(pid->response_pid, response_pid->valuestring, sizeof(pid->response_pid) - 1);
+    } else {
+        strncpy(pid->response_pid, new_pid_code, sizeof(pid->response_pid) - 1);
+    }
+    
+    if (unit && cJSON_IsString(unit)) {
+        strncpy(pid->unit, unit->valuestring, sizeof(pid->unit) - 1);
+    }
+    
+    if (header && cJSON_IsString(header) && strlen(header->valuestring) > 0) {
+        strncpy(pid->header, header->valuestring, sizeof(pid->header) - 1);
+    }
+    
+    pid->data_bytes = (data_bytes && cJSON_IsNumber(data_bytes)) ? (uint8_t)data_bytes->valueint : 2;
+    pid->pre_offset = (pre_offset && cJSON_IsNumber(pre_offset)) ? pre_offset->valuedouble : 0.0;
+    pid->scale = (scale && cJSON_IsNumber(scale)) ? scale->valuedouble : 1.0;
+    pid->post_offset = (post_offset && cJSON_IsNumber(post_offset)) ? post_offset->valuedouble : 0.0;
+    pid->min_value = (min_value && cJSON_IsNumber(min_value)) ? min_value->valuedouble : 0.0;
+    pid->max_value = (max_value && cJSON_IsNumber(max_value)) ? max_value->valuedouble : 100.0;
+    pid->label_scale_factor = (label_scale && cJSON_IsNumber(label_scale)) ? label_scale->valuedouble : 1.0;
+    pid->decimal_places = (decimal_places && cJSON_IsNumber(decimal_places)) ? (uint8_t)decimal_places->valueint : 1;
+    
+    // Validation and defaults (same as add function)
+    if (pid->data_bytes < 1 || pid->data_bytes > 4) pid->data_bytes = 2;
+    if (pid->decimal_places > 3) pid->decimal_places = 3;
+    if (pid->scale <= 0) pid->scale = 1.0;
+    if (pid->label_scale_factor <= 0) pid->label_scale_factor = 1.0;
+    
+    pid->is_supported = true;
+    
+    ESP_LOGI(TAG, "✅ Updated custom PID: %s (%s)", pid->request_pid, pid->name);
+    
+    // Save configuration
     return config_save();
 }

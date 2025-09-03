@@ -41,6 +41,7 @@ static universal_buffer_t universal_buffers[MAX_UNIVERSAL_BUFFERS];
 static int universal_buffer_count = 0;
 
 static discovered_device_t* active_device = NULL;
+static discovered_device_t* temp_device = NULL;
 
 static void response_timeout_callback(TimerHandle_t timer);
 static void smart_detection_timeout_callback(TimerHandle_t timer);
@@ -407,6 +408,7 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
 
         // Mark as validated and proceed to initialization
         device_validated = true;
+        active_device->is_elm327 = true;
         current_state = ELM327_STATE_READY;
         #if ELM327_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "🎉 SMART DETECTION COMPLETE - SWITCHED TO OPERATIONAL MODE");
@@ -1840,4 +1842,16 @@ device_config_t create_config_from_device(const discovered_device_t* device) {
 
 const discovered_device_t* elm327_get_active_device(void) {
     return active_device;
+}
+
+esp_err_t elm327_set_temp_device(const discovered_device_t* device) {
+    temp_device = device;
+    #if ELM327_VERBOSE_LOGS == 2
+    ESP_LOGI(TAG, "🎯 Active device set: %s", device->name);
+    #endif
+    return ESP_OK;
+}
+
+const discovered_device_t* elm327_get_temp_device(void) {
+    return temp_device;
 }

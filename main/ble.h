@@ -21,6 +21,8 @@ extern int service_queue_count;
 // =============================================================================
 
 esp_err_t ble_init(void);
+esp_err_t ble_deinit(void);
+esp_err_t ble_reinit(void);
 bool ble_is_connected(void);
 
 // =============================================================================

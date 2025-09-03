@@ -167,7 +167,9 @@ void elm327_set_validated(bool is_validated);
  */
 bool elm327_is_validated(void);
 esp_err_t elm327_set_active_device(const discovered_device_t* device);
+esp_err_t elm327_set_temp_device(const discovered_device_t* device);
 const discovered_device_t* elm327_get_active_device(void);
+const discovered_device_t* elm327_get_temp_device(void);
 device_config_t create_config_from_device(const discovered_device_t* device);
 
 #ifdef __cplusplus
