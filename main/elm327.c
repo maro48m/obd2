@@ -20,7 +20,7 @@
 #define SMART_DETECTION_TIMEOUT_MS 8000
 #define ELM327_INIT_DELAY_MS 2000
 #define MAX_CHARACTERISTICS 10
-#define MAX_UNIVERSAL_BUFFERS 5
+#define MAX_UNIVERSAL_BUFFERS 15
 #define UNIVERSAL_BUFFER_SIZE 128
 
 // Static state variables
@@ -1627,7 +1627,8 @@ static void init_universal_buffers(void) {
 esp_err_t elm327_set_active_device(const discovered_device_t* device) {
     active_device = device;  // Just store pointer, BLE owns the data
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🎯 Active device set: %s", device->name);
+    if (device)
+        ESP_LOGI(TAG, "🎯 Active device set: %s", device->name);
     #endif
     return ESP_OK;
 }
