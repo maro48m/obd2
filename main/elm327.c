@@ -494,16 +494,21 @@ static void response_timeout_callback(TimerHandle_t timer) {
     }
     
     if (current_state == ELM327_STATE_SMART_DETECTING) {
-        #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "🧠 SMART DETECTION TIMEOUT - TRYING NEXT CHARACTERISTIC");
-        #endif
+        ESP_LOGI(TAG, "🧠 SMART DETECTION TIMEOUT");
         waiting_for_response = false;
         
         // Try next characteristic (will handle \r vs \r\n automatically)
-        if (active_device->retry_with_crlf) {
-            try_next_write_characteristic_crlf();
+        if (!active_device->retry_with_crlf) {
+            // First timeout (\r format) - try same characteristic with \r\n
+            ESP_LOGI(TAG, "  Switching to \\r\\n format for same characteristic");
+            active_device->retry_with_crlf = true;
+            try_next_write_characteristic_crlf();  // Call CRLF function
         } else {
-            try_next_write_characteristic();
+            // Second timeout (\r\n format) - advance to next characteristic with \r
+            ESP_LOGI(TAG, "  Both formats failed - advancing to next characteristic");
+            active_device->current_write_test++;
+            active_device->retry_with_crlf = false;  // Reset to \r format
+            try_next_write_characteristic();  // Call CR function
         }
     } else if (current_state == ELM327_STATE_INITIALIZING) {
         #if ELM327_VERBOSE_LOGS == 2
