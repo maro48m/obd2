@@ -1011,7 +1011,7 @@ static bool extract_characteristics_from_device_info(void *device_info) {
         ch->can_write = true;
         ch->can_notify = false;
         ch->can_read = false;
-        snprintf(ch->uuid_str, sizeof(ch->uuid_str), "WRITE_%d", write_handles[i]);
+        //snprintf(ch->uuid_str, sizeof(ch->uuid_str), "WRITE_%d", write_handles[i]);
         #if ELM327_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "  Added write characteristic: handle %d", ch->handle);
         #endif
@@ -1027,9 +1027,10 @@ static bool extract_characteristics_from_device_info(void *device_info) {
                 // Update existing characteristic to include notify
                 active_device->all_characteristics[j].can_notify = true;
                 active_device->all_characteristics[j].properties |= 0x10; // Add notify
-                snprintf(active_device->all_characteristics[j].uuid_str, 
+                /*snprintf(active_device->all_characteristics[j].uuid_str, 
                         sizeof(active_device->all_characteristics[j].uuid_str), 
                         "WRITE_NOTIFY_%d", notify_handles[i]);
+                */
                 #if ELM327_VERBOSE_LOGS == 2                        
                 ESP_LOGI(TAG, "  Updated handle %d: added notify capability", notify_handles[i]);
                 #endif
@@ -1046,7 +1047,7 @@ static bool extract_characteristics_from_device_info(void *device_info) {
             ch->can_write = false;
             ch->can_notify = true;
             ch->can_read = false;
-            snprintf(ch->uuid_str, sizeof(ch->uuid_str), "NOTIFY_%d", notify_handles[i]);
+            //snprintf(ch->uuid_str, sizeof(ch->uuid_str), "NOTIFY_%d", notify_handles[i]);
             #if ELM327_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  Added notify-only characteristic: handle %d", ch->handle);
             #endif
@@ -1079,7 +1080,7 @@ static bool extract_characteristics_from_device_info(void *device_info) {
             ch->can_write = false;
             ch->can_notify = false;
             ch->can_read = true;
-            snprintf(ch->uuid_str, sizeof(ch->uuid_str), "READ_%d", read_handles[i]);
+            //snprintf(ch->uuid_str, sizeof(ch->uuid_str), "READ_%d", read_handles[i]);
             #if ELM327_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  Added read-only characteristic: handle %d", ch->handle);
             #endif

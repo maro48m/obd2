@@ -90,7 +90,6 @@ typedef struct {
     bool can_notify;
     bool can_read;
     char uuid_str[64];
-    bool is_primary;    // true if this is a primary ELM327 characteristic
 } char_info_t;
 
 // Discovered BLE device structure (consolidated from ble.h)
@@ -138,7 +137,6 @@ typedef struct {
     uint16_t end_handle;
     ble_uuid_any_t uuid;            // FIXED: Added missing uuid field
     char uuid_str[64];
-    bool is_elm327_service;
     bool discovered;
 } service_queue_t;
 

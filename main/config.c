@@ -463,6 +463,30 @@ static esp_err_t read_config_from_file(device_config_t* config) {
     buffer[file_size] = '\0';
     ESP_LOGI(TAG, "  📄 Read %zu bytes from config file", read_size);
     
+    // ADD THIS DEBUG SECTION HERE:
+    ESP_LOGI(TAG, "🔍 DEBUG: Complete JSON configuration content:");
+    ESP_LOGI(TAG, "┌─────────────────────────────────────────────────────────┐");
+    // Print JSON content line by line to handle long configs properly
+    char* line_start = buffer;
+    char* line_end;
+    int line_number = 1;
+    
+    while ((line_end = strchr(line_start, '\n')) != NULL) {
+        *line_end = '\0';  // Temporarily terminate the line
+        ESP_LOGI(TAG, "│ %02d: %s", line_number, line_start);
+        *line_end = '\n';  // Restore the newline
+        line_start = line_end + 1;
+        line_number++;
+    }
+    
+    // Print the last line if it doesn't end with a newline
+    if (*line_start != '\0') {
+        ESP_LOGI(TAG, "│ %02d: %s", line_number, line_start);
+    }
+    
+    ESP_LOGI(TAG, "└─────────────────────────────────────────────────────────┘");
+    ESP_LOGI(TAG, "🔍 DEBUG: End of JSON configuration content");
+    
     // Parse JSON
     cJSON* json = cJSON_Parse(buffer);
     free(buffer);

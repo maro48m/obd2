@@ -343,7 +343,6 @@ static int targeted_gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt
             device->all_characteristics[idx].properties = chr->properties;
             strncpy(device->all_characteristics[idx].uuid_str, uuid_str, 
                    sizeof(device->all_characteristics[idx].uuid_str) - 1);
-            device->all_characteristics[idx].is_primary = (is_write_char || is_response_char);
         }
         
     } else if (error->status == BLE_HS_EDONE) {
@@ -599,7 +598,6 @@ static int targeted_gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt
                 svc->end_handle = service->end_handle;
                 svc->uuid = service->uuid;
                 strncpy(svc->uuid_str, uuid_str, sizeof(svc->uuid_str) - 1);
-                svc->is_elm327_service = true; // We know this is our target service
                 svc->discovered = false;
                 #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "   Added target service to queue[%d]", service_queue_count);
@@ -853,7 +851,6 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
             device->all_characteristics[idx].properties = chr->properties;
             strncpy(device->all_characteristics[idx].uuid_str, uuid_str, 
                    sizeof(device->all_characteristics[idx].uuid_str) - 1);
-            device->all_characteristics[idx].is_primary = false; // Will be set later for ELM327 UUIDs
             #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  [STORED] Handle %d: Properties 0x%02x, UUID %s", 
                      chr->val_handle, chr->properties, uuid_str);
@@ -875,50 +872,6 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
         #if BLE_VERBOSE_LOGS == 2
         ESP_LOGI(TAG, "  [CONTEXT] Service context: %s", service_context);
         #endif
-        
-        // Priority assignment logic
-        bool is_elm327_service = (current_service && current_service->is_elm327_service);
-        
-        if (is_elm327_service) {
-            #if BLE_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  [PRIORITY] HIGH PRIORITY - FROM ELM327 SERVICE");
-            #endif
-            
-            // Mark as primary ELM327 characteristic
-            if (device->all_char_count > 0) {
-                device->all_characteristics[device->all_char_count - 1].is_primary = true;
-            }
-            
-            // ELM327 characteristics get PRIMARY assignment
-            if ((chr->properties & BLE_GATT_CHR_PROP_WRITE_NO_RSP) || 
-                (chr->properties & BLE_GATT_CHR_PROP_WRITE)) {
-
-                if (device->working_write_handle == 0) {
-                    device->working_write_handle = chr->val_handle;
-                    #if BLE_VERBOSE_LOGS == 2
-                    ESP_LOGI(TAG, "  [ELM327] SET WORKING WRITE: handle=%d", chr->val_handle);
-                    #endif
-                }
-            }
-            
-            if (chr->properties & BLE_GATT_CHR_PROP_NOTIFY) {
-                if (device->working_notify_handle == 0) {
-                    device->working_notify_handle = chr->val_handle;
-                    #if BLE_VERBOSE_LOGS == 2
-                    ESP_LOGI(TAG, "  [ELM327] SET WORKING NOTIFY: handle=%d", chr->val_handle);
-                    #endif
-                }
-            }
-            
-            if (chr->properties & BLE_GATT_CHR_PROP_READ) {
-                if (device->working_read_handle == 0) {
-                    device->working_read_handle = chr->val_handle;
-                    #if BLE_VERBOSE_LOGS == 2
-                    ESP_LOGI(TAG, "  [ELM327] SET WORKING READ: handle=%d", chr->val_handle);
-                    #endif
-                }
-            }
-        }
         
     } else if (error->status == BLE_HS_EDONE) {
         #if BLE_VERBOSE_LOGS == 2
@@ -1027,7 +980,6 @@ void process_next_service_discovery(uint16_t conn_handle) {
     ESP_LOGI(TAG, "🔎 STARTING CHARACTERISTIC DISCOVERY");
     ESP_LOGI(TAG, "  Service %d/%d: %s", current_service_discovery + 1, service_queue_count, service->uuid_str);
     ESP_LOGI(TAG, "  Handle range: %d-%d", service->start_handle, service->end_handle);
-    ESP_LOGI(TAG, "  Is ELM327 service: %s", service->is_elm327_service ? "YES" : "NO");
     #endif
     int rc = ble_gattc_disc_all_chrs(conn_handle, 
                                     service->start_handle, 
@@ -1157,14 +1109,11 @@ int gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
             svc->end_handle = service->end_handle;
             svc->uuid = service->uuid;
             strncpy(svc->uuid_str, uuid_str, sizeof(svc->uuid_str) - 1);
-            svc->is_elm327_service = (strstr(uuid_str, "fff0") != NULL || 
-                                     strstr(uuid_str, "FFF0") != NULL);
             svc->discovered = false;
             
             #if BLE_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  [QUEUE] Added to service queue[%d]: %s %s", 
-                     service_queue_count, uuid_str, 
-                     svc->is_elm327_service ? "(ELM327)" : "(Generic)");
+            ESP_LOGI(TAG, "  [QUEUE] Added to service queue[%d]: %s", 
+                     service_queue_count, uuid_str);
             #endif
             service_queue_count++;
         }
