@@ -447,14 +447,13 @@ static void process_targeted_characteristic_discovery(uint16_t conn_handle, cons
 
 
 
-// ENHANCED: Extract ALL writable characteristics for ELM327 testing
 void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle, 
                                                         uint16_t* write_handles, int* write_count,
                                                         uint16_t* notify_handles, int* notify_count,
                                                         uint16_t* read_handles, int* read_count) {
     
     #if BLE_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔍 EXTRACTING ALL WRITABLE CHARACTERISTICS FOR ELM327");
+    ESP_LOGI(TAG, "🔍 EXTRACTING ALL CHARACTERISTICS FOR ELM327 TESTING");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
     #endif
     
@@ -475,7 +474,7 @@ void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle,
     }
     
     if (!device) {
-        #if BLE_VERBOSE_LOGS == 2
+        #if BLE_VERBOSE_LOGS > 0
         ESP_LOGE(TAG, "❌ Device not found in discovered list");
         #endif
         return;
@@ -485,64 +484,50 @@ void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle,
     addr_to_string(&device->addr, addr_str, sizeof(addr_str));
     #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "  Device: '%s' (%s)", device->name, addr_str);
-    
-    ESP_LOGI(TAG, "📋 EXTRACTING ALL AVAILABLE CHARACTERISTICS:");
+    ESP_LOGI(TAG, "  Total characteristics discovered: %d", device->all_char_count);
+    ESP_LOGI(TAG, "📋 EXTRACTING FROM all_characteristics ARRAY (ignoring working handles):");
     #endif
     
-    // Extract ALL write handles (both primary and fallback)
-    if (device->working_write_handle > 0) {
-        write_handles[(*write_count)++] = device->working_write_handle;
+    // FIXED: Extract directly from all_characteristics array
+    for (int i = 0; i < device->all_char_count; i++) {
+        char_info_t *ch = &device->all_characteristics[i];
+        
         #if BLE_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  ✍️ Primary write: handle %d", device->working_write_handle);
+        ESP_LOGI(TAG, "  [%d] Handle %d: %s (0x%02x) - %s%s%s", 
+                 i, ch->handle, ch->uuid_str, ch->properties,
+                 ch->can_write ? "W" : "-",
+                 ch->can_notify ? "N" : "-", 
+                 ch->can_read ? "R" : "-");
         #endif
-    }
-    
-    // Extract ALL notify handles
-    if (device->working_notify_handle > 0) {
-        notify_handles[(*notify_count)++] = device->working_notify_handle;
-        #if BLE_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  📢 Primary notify: handle %d", device->working_notify_handle);
-        #endif
-    }
-    
-    // NEW: Check if any notify handles also have write capability
-    #if BLE_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔍 CHECKING FOR WRITE+NOTIFY CHARACTERISTICS:");
-    #endif
-    
-    // Check primary notify handle for write capability
-    if (device->working_notify_handle > 0) {
-        if (characteristic_has_write_property_improved(device, device->working_notify_handle)) {
-            // Add as write handle if not already added
-            bool already_added = false;
-            for (int i = 0; i < *write_count; i++) {
-                if (write_handles[i] == device->working_notify_handle) {
-                    already_added = true;
-                    break;
-                }
-            }
-            if (!already_added && *write_count < MAX_DISCOVERED_CHARACTERISTICS) {
-                write_handles[(*write_count)++] = device->working_notify_handle;
-                #if BLE_VERBOSE_LOGS == 2
-                ESP_LOGI(TAG, "  ✍️ Added notify handle %d as WRITABLE (write+notify)", 
-                         device->working_notify_handle);
-                #endif
-            }
+        
+        // Add to write handles if writable
+        if (ch->can_write && *write_count < MAX_DISCOVERED_CHARACTERISTICS) {
+            write_handles[(*write_count)++] = ch->handle;
+            #if BLE_VERBOSE_LOGS == 2
+            ESP_LOGI(TAG, "    ✍️ Added to write list[%d]", *write_count - 1);
+            #endif
+        }
+        
+        // Add to notify handles if notify-capable
+        if (ch->can_notify && *notify_count < MAX_DISCOVERED_CHARACTERISTICS) {
+            notify_handles[(*notify_count)++] = ch->handle;
+            #if BLE_VERBOSE_LOGS == 2
+            ESP_LOGI(TAG, "    📢 Added to notify list[%d]", *notify_count - 1);
+            #endif
+        }
+        
+        // Add to read handles if readable
+        if (ch->can_read && *read_count < MAX_DISCOVERED_CHARACTERISTICS) {
+            read_handles[(*read_count)++] = ch->handle;
+            #if BLE_VERBOSE_LOGS == 2
+            ESP_LOGI(TAG, "    📖 Added to read list[%d]", *read_count - 1);
+            #endif
         }
     }
     
-    
-    // Extract ALL read handles
-    if (device->working_read_handle > 0) {
-        read_handles[(*read_count)++] = device->working_read_handle;
-        #if BLE_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  📖 Primary read: handle %d", device->working_read_handle);
-        #endif
-    }
     #if BLE_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📊 COMPREHENSIVE EXTRACTION SUMMARY:");
+    ESP_LOGI(TAG, "📊 EXTRACTION COMPLETE:");
     ESP_LOGI(TAG, "  Write handles found: %d", *write_count);
-    
     for (int i = 0; i < *write_count; i++) {
         ESP_LOGI(TAG, "    Write[%d]: handle %d", i, write_handles[i]);
     }
@@ -556,6 +541,8 @@ void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle,
     for (int i = 0; i < *read_count; i++) {
         ESP_LOGI(TAG, "    Read[%d]: handle %d", i, read_handles[i]);
     }
+    
+    ESP_LOGI(TAG, "🧪 ELM327 testing will now try ATI/ATZ on each writable characteristic");
     #endif
 }
 
@@ -750,50 +737,23 @@ static void on_direct_connection_complete(uint16_t conn_handle, const device_con
     }
 }
 
-// ENHANCED: Check if a characteristic handle has write properties using stored data
 static bool characteristic_has_write_property_improved(discovered_device_t *device, uint16_t handle) {
-    // Check stored characteristic properties first
+    if (!device) return false;
+    
+    // Check stored characteristic properties only - no hardcoded patterns
     for (int i = 0; i < device->all_char_count; i++) {
         if (device->all_characteristics[i].handle == handle) {
-            uint8_t props = device->all_characteristics[i].properties;
-            bool has_write = (props & BLE_GATT_CHR_PROP_WRITE) || 
-                           (props & BLE_GATT_CHR_PROP_WRITE_NO_RSP);
+            bool has_write = device->all_characteristics[i].can_write;
             #if BLE_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "    Handle %d: Properties 0x%02x - Write capability: %s", 
-                     handle, props, has_write ? "YES" : "NO");
+            ESP_LOGI(TAG, "    Handle %d: Properties from discovery - Write capability: %s", 
+                     handle, has_write ? "YES" : "NO");
             #endif
             return has_write;
         }
     }
-    #if BLE_VERBOSE_LOGS == 2
-    // Fallback to pattern matching for known ELM327 patterns
-    ESP_LOGI(TAG, "    Handle %d: Properties not stored - using pattern matching", handle);
-    #endif
-    // Check against known ELM327 patterns
-    if (handle == 10) {
-        #if BLE_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "    Handle %d: Likely write+notify (common ELM327 pattern)", handle);
-        #endif
-        return true;
-    }
-    
-    if (handle == 13) {
-        #if BLE_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "    Handle %d: Likely write-only (common ELM327 pattern)", handle);
-        #endif
-        return true;
-    }
-    
-    // For unknown handles, assume they might be writable if they're not obviously read-only
-    if (handle != device->working_read_handle) {
-        #if BLE_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "    Handle %d: Unknown - assuming potentially writable", handle);
-        #endif
-        return true;
-    }
     
     #if BLE_VERBOSE_LOGS == 2
-    ESP_LOGW(TAG, "    Handle %d: Assuming not writable", handle);
+    ESP_LOGW(TAG, "    Handle %d: Not found in discovered characteristics - assuming not writable", handle);
     #endif
     return false;
 }

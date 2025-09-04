@@ -962,149 +962,64 @@ static void try_next_write_characteristic_crlf(void) {
 }
 
 static bool extract_characteristics_from_device_info(void *device_info) {
-    #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔍 EXTRACTING ALL CHARACTERISTICS FOR SMART DETECTION");
-    #endif
     if (!device_info) {
-        #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGE(TAG, "❌ Device info is NULL");
-        #endif
+        ESP_LOGE(TAG, "❌ NULL device info provided to extract_characteristics_from_device_info");
         return false;
     }
     
-    // Initialize characteristics array
-    active_device->all_char_count = 0;
+    discovered_device_t *device = (discovered_device_t *)device_info;
     
-    // Extract characteristics via BLE module using existing function
-    uint16_t write_handles[MAX_CHARACTERISTICS];
-    uint16_t notify_handles[MAX_CHARACTERISTICS];
-    uint16_t read_handles[MAX_CHARACTERISTICS];
-    int write_count = 0, notify_count = 0, read_count = 0;
-    
-    // Use the existing BLE extraction function
-    ble_extract_all_writable_characteristics_for_elm327(active_device->conn_handle, 
-                                                       write_handles, &write_count,
-                                                       notify_handles, &notify_count,
-                                                       read_handles, &read_count);
-    #if ELM327_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "📊 BLE EXTRACTION RESULTS:");
-    ESP_LOGI(TAG, "  Write handles: %d", write_count);
-    ESP_LOGI(TAG, "  Notify handles: %d", notify_count);
-    ESP_LOGI(TAG, "  Read handles: %d", read_count);
-    
-    // Log found handles
-    for (int i = 0; i < write_count; i++) {
-        ESP_LOGI(TAG, "    Write[%d]: handle %d", i, write_handles[i]);
-    }
-    for (int i = 0; i < notify_count; i++) {
-        ESP_LOGI(TAG, "    Notify[%d]: handle %d", i, notify_handles[i]);
-    }
-    for (int i = 0; i < read_count; i++) {
-        ESP_LOGI(TAG, "    Read[%d]: handle %d", i, read_handles[i]);
-    }
-    #endif
-    // First pass: Add all write capabilities
-    for (int i = 0; i < write_count && active_device->all_char_count < MAX_CHARACTERISTICS; i++) {
-        char_info_t *ch = &active_device->all_characteristics[active_device->all_char_count++];
-        ch->handle = write_handles[i];
-        ch->properties = 0x08; // Write without response assumed
-        ch->can_write = true;
-        ch->can_notify = false;
-        ch->can_read = false;
-        //snprintf(ch->uuid_str, sizeof(ch->uuid_str), "WRITE_%d", write_handles[i]);
-        #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  Added write characteristic: handle %d", ch->handle);
-        #endif
-    }
-    
-    // Second pass: Add notify capabilities to existing or create new entries
-    for (int i = 0; i < notify_count; i++) {
-        bool found_existing = false;
-        
-        // Check if this notify handle matches an existing write handle
-        for (int j = 0; j < active_device->all_char_count; j++) {
-            if (active_device->all_characteristics[j].handle == notify_handles[i]) {
-                // Update existing characteristic to include notify
-                active_device->all_characteristics[j].can_notify = true;
-                active_device->all_characteristics[j].properties |= 0x10; // Add notify
-                /*snprintf(active_device->all_characteristics[j].uuid_str, 
-                        sizeof(active_device->all_characteristics[j].uuid_str), 
-                        "WRITE_NOTIFY_%d", notify_handles[i]);
-                */
-                #if ELM327_VERBOSE_LOGS == 2                        
-                ESP_LOGI(TAG, "  Updated handle %d: added notify capability", notify_handles[i]);
-                #endif
-                found_existing = true;
-                break;
-            }
-        }
-        
-        // If not found and we have space, add as notify-only
-        if (!found_existing && active_device->all_char_count < MAX_CHARACTERISTICS) {
-            char_info_t *ch = &active_device->all_characteristics[active_device->all_char_count++];
-            ch->handle = notify_handles[i];
-            ch->properties = 0x10; // Notify only
-            ch->can_write = false;
-            ch->can_notify = true;
-            ch->can_read = false;
-            //snprintf(ch->uuid_str, sizeof(ch->uuid_str), "NOTIFY_%d", notify_handles[i]);
-            #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  Added notify-only characteristic: handle %d", ch->handle);
-            #endif
-        }
-    }
-    
-    // Third pass: Add read capabilities
-    for (int i = 0; i < read_count; i++) {
-        bool found_existing = false;
-        
-        // Check if this read handle matches an existing characteristic
-        for (int j = 0; j < active_device->all_char_count; j++) {
-            if (active_device->all_characteristics[j].handle == read_handles[i]) {
-                // Update existing characteristic to include read
-                active_device->all_characteristics[j].can_read = true;
-                active_device->all_characteristics[j].properties |= 0x02; // Add read
-                #if ELM327_VERBOSE_LOGS == 2
-                ESP_LOGI(TAG, "  Updated handle %d: added read capability", read_handles[i]);
-                #endif
-                found_existing = true;
-                break;
-            }
-        }
-        
-        // If not found and we have space, add as read-only
-        if (!found_existing && active_device->all_char_count < MAX_CHARACTERISTICS) {
-            char_info_t *ch = &active_device->all_characteristics[active_device->all_char_count++];
-            ch->handle = read_handles[i];
-            ch->properties = 0x02; // Read only
-            ch->can_write = false;
-            ch->can_notify = false;
-            ch->can_read = true;
-            //snprintf(ch->uuid_str, sizeof(ch->uuid_str), "READ_%d", read_handles[i]);
-            #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  Added read-only characteristic: handle %d", ch->handle);
-            #endif
-        }
-    }
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "✅ Extracted %d unique characteristics for testing", active_device->all_char_count);
+    ESP_LOGI(TAG, "📋 EXTRACT CHARACTERISTICS FROM DEVICE INFO");
+    ESP_LOGI(TAG, "  Device: %s", device->name);
+    ESP_LOGI(TAG, "  BLE already discovered %d characteristics", device->all_char_count);
     #endif
-
-    // Log final characteristic list
-    #if ELM327_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "📋 FINAL CHARACTERISTIC LIST FOR TESTING:");
+    
+    // CRITICAL FIX: DON'T rebuild the characteristics array!
+    // The BLE discovery already populated it correctly with UUIDs, properties, and capability flags
+    // Just copy the array from the BLE device to the active device
+    
+    if (device->all_char_count == 0) {
+        ESP_LOGE(TAG, "❌ No characteristics discovered by BLE - cannot proceed");
+        return false;
+    }
+    
+    // Copy the properly discovered characteristics directly
+    active_device->all_char_count = device->all_char_count;
+    memcpy(active_device->all_characteristics, device->all_characteristics, 
+           sizeof(char_info_t) * device->all_char_count);
+    
+    #if ELM327_VERBOSE_LOGS == 2
+    ESP_LOGI(TAG, "✅ COPIED %d CHARACTERISTICS FROM BLE DISCOVERY:", active_device->all_char_count);
+    
+    // Log what we actually have
+    int write_count = 0, notify_count = 0, read_count = 0;
     for (int i = 0; i < active_device->all_char_count; i++) {
         char_info_t *ch = &active_device->all_characteristics[i];
-        ESP_LOGI(TAG, "  %d: %s (handle %d) - %s%s%s", 
-                 i + 1, ch->uuid_str, ch->handle,
-                 ch->can_write ? "W" : "",
-                 ch->can_notify ? "N" : "",
-                 ch->can_read ? "R" : "");
+        ESP_LOGI(TAG, "  [%d] Handle %d: %s (0x%02x) - %s%s%s", 
+                 i, ch->handle, ch->uuid_str, ch->properties,
+                 ch->can_write ? "W" : "-",
+                 ch->can_notify ? "N" : "-", 
+                 ch->can_read ? "R" : "-");
+        
+        if (ch->can_write) write_count++;
+        if (ch->can_notify) notify_count++;
+        if (ch->can_read) read_count++;
     }
+    
+    ESP_LOGI(TAG, "📊 CAPABILITY SUMMARY:");
+    ESP_LOGI(TAG, "  Writable: %d, Notify-capable: %d, Readable: %d", 
+             write_count, notify_count, read_count);
+    
+    if (write_count == 0) {
+        ESP_LOGE(TAG, "❌ No writable characteristics found - cannot test ELM327");
+        return false;
+    }
+    
+    ESP_LOGI(TAG, "✅ Ready for ELM327 smart detection testing");
     #endif
-    return active_device->all_char_count > 0;
-    // Start smart detection process
-    start_smart_detection();
+    
+    return true;
 }
 
 void elm327_disconnect(void) {
