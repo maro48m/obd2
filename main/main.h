@@ -147,7 +147,6 @@ void display_task(void *arg);
 // =============================================================================
 
 esp_err_t app_wifi_init(void);
-bool is_wifi_config_mode_active(void);
 
 // =============================================================================
 // STATUS UPDATE FUNCTIONS

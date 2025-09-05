@@ -619,15 +619,16 @@ static void handle_long_press_config_operation(void) {
         stop_wifi_ap();
         return;
     }
-    else
-    {
-        // Step 1: Stop BLE operations (but keep stack running)
-        ESP_LOGI(TAG, "⏸️ Stopping BLE operations for WiFi...");
-        stop_ble_operations_for_wifi();
-        // Step 2: Start WiFi AP (should have more memory available now)
-        ESP_LOGI(TAG, "📶 Starting WiFi AP...");
-        start_wifi_ap_with_random_credentials();
-    }
+    
+    // Step 1: Stop BLE operations (but keep stack running)
+    ESP_LOGI(TAG, "⏸️ Stopping BLE operations for WiFi...");
+    stop_ble_operations_for_wifi();
+    
+    // Step 2: Start WiFi AP (should have more memory available now)
+    ESP_LOGI(TAG, "📶 Starting WiFi AP...");
+    start_wifi_ap_with_random_credentials();
+    
+    // Step 3: Show QR code screen if successful
     
     if (wifi_ap_active) {
         show_wlan_qr_screen();
@@ -1376,38 +1377,31 @@ void memory_track_detailed(const char* checkpoint_name) {
     }
 }
 
+
 static void stop_ble_operations_for_wifi(void) {
-    ESP_LOGI(TAG, "⏸️ STOPPING BLE OPERATIONS FOR WIFI CONFIG MODE");
-    
-    // SET THE WIFI CONFIG MODE FLAG - This prevents BLE auto-start!
-    wifi_mode_active = true;
-    ESP_LOGI(TAG, "🚫 WiFi config mode activated - BLE operations disabled");
+    ESP_LOGI(TAG, "⏸️ STOPPING BLE OPERATIONS (KEEPING STACK ALIVE)");
     
     size_t heap_before = esp_get_free_heap_size();
+    ESP_LOGI(TAG, "   Memory before stopping BLE ops: %zu KB", heap_before / 1024);
     
-    // Save current device if connected (for reconnection later)
-    const discovered_device_t* active_device = elm327_get_active_device();
-    if (active_device && active_device->conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-
-        char addr_str[18];
-        addr_to_string(&active_device->addr, addr_str, sizeof(addr_str));
-        ESP_LOGI(TAG, "💾 Saving current device configuration for later reconnection");
-        ESP_LOGI(TAG, "   Device: %s (%s)", active_device->name, addr_str);
-        
-        // Store in temporary structure for reconnection
-        has_saved_device = true;
-        strncpy(saved_device_config.device_name, active_device->name, sizeof(saved_device_config.device_name) - 1);
-        strncpy(saved_device_config.device_address, addr_str, sizeof(saved_device_config.device_address) - 1);
-    }
-    
-    // Stop any ongoing BLE scanning
+    // Stop scanning
     ESP_LOGI(TAG, "   Stopping BLE scanning...");
-    int rc = ble_gap_disc_cancel();
-    if (rc != 0 && rc != BLE_HS_EALREADY) {
-        ESP_LOGW(TAG, "   Scan cancel result: %d (may already be stopped)", rc);
-    }
+    ble_gap_disc_cancel();
+    vTaskDelay(pdMS_TO_TICKS(200));
     
-    // Disconnect from any active device (but keep stack running)
+    // Disconnect from active device if connected
+    const discovered_device_t* active_device = elm327_get_active_device();
+    if (active_device && active_device->is_elm327) {
+        ESP_LOGI(TAG, "💾 Saving active device config before WiFi...");
+        saved_device_config = create_config_from_device(active_device);
+        has_saved_device = true;
+        
+        ESP_LOGI(TAG, "   Saved: %s (%s)", saved_device_config.device_name, saved_device_config.device_address);
+    } else {
+        ESP_LOGI(TAG, "📡 No active ELM327 device to save");
+        has_saved_device = false;
+    }
+
     if (active_device && active_device->conn_handle != 0) {
         ESP_LOGI(TAG, "   Disconnecting from device (handle %d)", active_device->conn_handle);
         
@@ -1427,23 +1421,18 @@ static void stop_ble_operations_for_wifi(void) {
     elm327_set_active_device(NULL);    
     
     size_t heap_after = esp_get_free_heap_size();
-    ESP_LOGI(TAG, "✅ BLE operations stopped safely for WiFi config mode");
+    ESP_LOGI(TAG, "✅ BLE operations stopped safely");
     ESP_LOGI(TAG, "   Memory freed: %zu KB", (heap_after - heap_before) / 1024);
-    ESP_LOGI(TAG, "   BLE stack remains alive but operations disabled");
+    ESP_LOGI(TAG, "   BLE stack remains alive for easy restart");
 }
 
 static void restart_ble_operations_after_wifi(void) {
-    ESP_LOGI(TAG, "▶️ RESTARTING BLE OPERATIONS AFTER WIFI CONFIG");
-    
-    // CLEAR THE WIFI CONFIG MODE FLAG - This allows BLE to work again!
-    wifi_mode_active = false;
-    ESP_LOGI(TAG, "✅ WiFi config mode deactivated - BLE operations enabled");
+    ESP_LOGI(TAG, "▶️ RESTARTING BLE OPERATIONS AFTER WIFI");
     
     // Small delay to ensure WiFi is fully stopped
     vTaskDelay(pdMS_TO_TICKS(500));
     
     ESP_LOGI(TAG, "   BLE stack is still alive, just restarting operations");
-    
     // If we saved a device config, try to reconnect directly
     if (has_saved_device) {
         ESP_LOGI(TAG, "🔗 Attempting direct reconnection to saved device...");
@@ -1456,7 +1445,7 @@ static void restart_ble_operations_after_wifi(void) {
         } else {
             ESP_LOGW(TAG, "⚠️ Direct reconnection failed, starting scan");
             ESP_LOGI(TAG, "📡 Starting BLE device scanning...");
-            start_ble_scanning();
+            start_ble_scanning(); // Use existing function!
         }
         
         // Clear saved config
@@ -1465,12 +1454,8 @@ static void restart_ble_operations_after_wifi(void) {
         
     } else {
         ESP_LOGI(TAG, "📡 No saved device, starting BLE scanning...");
-        start_ble_scanning();
+        start_ble_scanning(); // Use existing function!
     }
     
     ESP_LOGI(TAG, "✅ BLE operations restarted successfully");
-}
-
-bool is_wifi_config_mode_active(void) {
-    return wifi_mode_active;
 }

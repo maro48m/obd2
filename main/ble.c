@@ -64,7 +64,6 @@ void process_next_service_discovery(uint16_t conn_handle);
 static bool characteristic_has_write_property_improved(discovered_device_t *device, uint16_t handle);
 static void handle_direct_connection_failure(void);
 static void on_direct_connection_complete(uint16_t conn_handle, const device_config_t* config);
-
 static void start_targeted_gatt_discovery(uint16_t conn_handle, const device_config_t* config);
 static int targeted_gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                                      const struct ble_gatt_svc *service, void *arg);
@@ -163,7 +162,6 @@ bool ble_connect_to_saved_device(void) {
 }
 
 bool start_direct_connection(const device_config_t* config) {
-    using_saved_device = true;
     #if BLE_VERBOSE_LOGS  == 2
     ESP_LOGI(TAG, "🔗 STARTING DIRECT CONNECTION TO SAVED DEVICE");
     ESP_LOGI(TAG, "   Attempt: %d", direct_connection_attempts + 1);
@@ -345,6 +343,7 @@ static int targeted_gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt
             device->all_characteristics[idx].properties = chr->properties;
             strncpy(device->all_characteristics[idx].uuid_str, uuid_str, 
                    sizeof(device->all_characteristics[idx].uuid_str) - 1);
+            device->all_characteristics[idx].is_primary = (is_write_char || is_response_char);
         }
         
     } else if (error->status == BLE_HS_EDONE) {
@@ -449,13 +448,14 @@ static void process_targeted_characteristic_discovery(uint16_t conn_handle, cons
 
 
 
+// ENHANCED: Extract ALL writable characteristics for ELM327 testing
 void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle, 
                                                         uint16_t* write_handles, int* write_count,
                                                         uint16_t* notify_handles, int* notify_count,
                                                         uint16_t* read_handles, int* read_count) {
     
     #if BLE_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔍 EXTRACTING ALL CHARACTERISTICS FOR ELM327 TESTING");
+    ESP_LOGI(TAG, "🔍 EXTRACTING ALL WRITABLE CHARACTERISTICS FOR ELM327");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
     #endif
     
@@ -476,7 +476,7 @@ void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle,
     }
     
     if (!device) {
-        #if BLE_VERBOSE_LOGS > 0
+        #if BLE_VERBOSE_LOGS == 2
         ESP_LOGE(TAG, "❌ Device not found in discovered list");
         #endif
         return;
@@ -486,50 +486,64 @@ void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle,
     addr_to_string(&device->addr, addr_str, sizeof(addr_str));
     #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "  Device: '%s' (%s)", device->name, addr_str);
-    ESP_LOGI(TAG, "  Total characteristics discovered: %d", device->all_char_count);
-    ESP_LOGI(TAG, "📋 EXTRACTING FROM all_characteristics ARRAY (ignoring working handles):");
+    
+    ESP_LOGI(TAG, "📋 EXTRACTING ALL AVAILABLE CHARACTERISTICS:");
     #endif
     
-    // FIXED: Extract directly from all_characteristics array
-    for (int i = 0; i < device->all_char_count; i++) {
-        char_info_t *ch = &device->all_characteristics[i];
-        
+    // Extract ALL write handles (both primary and fallback)
+    if (device->working_write_handle > 0) {
+        write_handles[(*write_count)++] = device->working_write_handle;
         #if BLE_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  [%d] Handle %d: %s (0x%02x) - %s%s%s", 
-                 i, ch->handle, ch->uuid_str, ch->properties,
-                 ch->can_write ? "W" : "-",
-                 ch->can_notify ? "N" : "-", 
-                 ch->can_read ? "R" : "-");
+        ESP_LOGI(TAG, "  ✍️ Primary write: handle %d", device->working_write_handle);
         #endif
-        
-        // Add to write handles if writable
-        if (ch->can_write && *write_count < MAX_DISCOVERED_CHARACTERISTICS) {
-            write_handles[(*write_count)++] = ch->handle;
-            #if BLE_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "    ✍️ Added to write list[%d]", *write_count - 1);
-            #endif
-        }
-        
-        // Add to notify handles if notify-capable
-        if (ch->can_notify && *notify_count < MAX_DISCOVERED_CHARACTERISTICS) {
-            notify_handles[(*notify_count)++] = ch->handle;
-            #if BLE_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "    📢 Added to notify list[%d]", *notify_count - 1);
-            #endif
-        }
-        
-        // Add to read handles if readable
-        if (ch->can_read && *read_count < MAX_DISCOVERED_CHARACTERISTICS) {
-            read_handles[(*read_count)++] = ch->handle;
-            #if BLE_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "    📖 Added to read list[%d]", *read_count - 1);
-            #endif
+    }
+    
+    // Extract ALL notify handles
+    if (device->working_notify_handle > 0) {
+        notify_handles[(*notify_count)++] = device->working_notify_handle;
+        #if BLE_VERBOSE_LOGS == 2
+        ESP_LOGI(TAG, "  📢 Primary notify: handle %d", device->working_notify_handle);
+        #endif
+    }
+    
+    // NEW: Check if any notify handles also have write capability
+    #if BLE_VERBOSE_LOGS == 2
+    ESP_LOGI(TAG, "🔍 CHECKING FOR WRITE+NOTIFY CHARACTERISTICS:");
+    #endif
+    
+    // Check primary notify handle for write capability
+    if (device->working_notify_handle > 0) {
+        if (characteristic_has_write_property_improved(device, device->working_notify_handle)) {
+            // Add as write handle if not already added
+            bool already_added = false;
+            for (int i = 0; i < *write_count; i++) {
+                if (write_handles[i] == device->working_notify_handle) {
+                    already_added = true;
+                    break;
+                }
+            }
+            if (!already_added && *write_count < MAX_DISCOVERED_CHARACTERISTICS) {
+                write_handles[(*write_count)++] = device->working_notify_handle;
+                #if BLE_VERBOSE_LOGS == 2
+                ESP_LOGI(TAG, "  ✍️ Added notify handle %d as WRITABLE (write+notify)", 
+                         device->working_notify_handle);
+                #endif
+            }
         }
     }
     
+    
+    // Extract ALL read handles
+    if (device->working_read_handle > 0) {
+        read_handles[(*read_count)++] = device->working_read_handle;
+        #if BLE_VERBOSE_LOGS == 2
+        ESP_LOGI(TAG, "  📖 Primary read: handle %d", device->working_read_handle);
+        #endif
+    }
     #if BLE_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📊 EXTRACTION COMPLETE:");
+    ESP_LOGI(TAG, "📊 COMPREHENSIVE EXTRACTION SUMMARY:");
     ESP_LOGI(TAG, "  Write handles found: %d", *write_count);
+    
     for (int i = 0; i < *write_count; i++) {
         ESP_LOGI(TAG, "    Write[%d]: handle %d", i, write_handles[i]);
     }
@@ -543,8 +557,6 @@ void ble_extract_all_writable_characteristics_for_elm327(uint16_t conn_handle,
     for (int i = 0; i < *read_count; i++) {
         ESP_LOGI(TAG, "    Read[%d]: handle %d", i, read_handles[i]);
     }
-    
-    ESP_LOGI(TAG, "🧪 ELM327 testing will now try ATI/ATZ on each writable characteristic");
     #endif
 }
 
@@ -587,6 +599,7 @@ static int targeted_gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt
                 svc->end_handle = service->end_handle;
                 svc->uuid = service->uuid;
                 strncpy(svc->uuid_str, uuid_str, sizeof(svc->uuid_str) - 1);
+                svc->is_elm327_service = true; // We know this is our target service
                 svc->discovered = false;
                 #if BLE_VERBOSE_LOGS == 2
                 ESP_LOGI(TAG, "   Added target service to queue[%d]", service_queue_count);
@@ -739,91 +752,178 @@ static void on_direct_connection_complete(uint16_t conn_handle, const device_con
     }
 }
 
+// ENHANCED: Check if a characteristic handle has write properties using stored data
 static bool characteristic_has_write_property_improved(discovered_device_t *device, uint16_t handle) {
-    if (!device) return false;
-    
-    // Check stored characteristic properties only - no hardcoded patterns
+    // Check stored characteristic properties first
     for (int i = 0; i < device->all_char_count; i++) {
         if (device->all_characteristics[i].handle == handle) {
-            bool has_write = device->all_characteristics[i].can_write;
+            uint8_t props = device->all_characteristics[i].properties;
+            bool has_write = (props & BLE_GATT_CHR_PROP_WRITE) || 
+                           (props & BLE_GATT_CHR_PROP_WRITE_NO_RSP);
             #if BLE_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "    Handle %d: Properties from discovery - Write capability: %s", 
-                     handle, has_write ? "YES" : "NO");
+            ESP_LOGI(TAG, "    Handle %d: Properties 0x%02x - Write capability: %s", 
+                     handle, props, has_write ? "YES" : "NO");
             #endif
             return has_write;
         }
     }
+    #if BLE_VERBOSE_LOGS == 2
+    // Fallback to pattern matching for known ELM327 patterns
+    ESP_LOGI(TAG, "    Handle %d: Properties not stored - using pattern matching", handle);
+    #endif
+    // Check against known ELM327 patterns
+    if (handle == 10) {
+        #if BLE_VERBOSE_LOGS == 2
+        ESP_LOGI(TAG, "    Handle %d: Likely write+notify (common ELM327 pattern)", handle);
+        #endif
+        return true;
+    }
+    
+    if (handle == 13) {
+        #if BLE_VERBOSE_LOGS == 2
+        ESP_LOGI(TAG, "    Handle %d: Likely write-only (common ELM327 pattern)", handle);
+        #endif
+        return true;
+    }
+    
+    // For unknown handles, assume they might be writable if they're not obviously read-only
+    if (handle != device->working_read_handle) {
+        #if BLE_VERBOSE_LOGS == 2
+        ESP_LOGI(TAG, "    Handle %d: Unknown - assuming potentially writable", handle);
+        #endif
+        return true;
+    }
     
     #if BLE_VERBOSE_LOGS == 2
-    ESP_LOGW(TAG, "    Handle %d: Not found in discovered characteristics - assuming not writable", handle);
+    ESP_LOGW(TAG, "    Handle %d: Assuming not writable", handle);
     #endif
     return false;
 }
 
+// ENHANCED: Characteristic discovery callback that stores ALL characteristics with properties
 int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                      const struct ble_gatt_chr *chr, void *arg) {
     discovered_device_t *device = NULL;
-    
+    #if BLE_VERBOSE_LOGS == 2
+    ESP_LOGI(TAG, "[DISC] CHARACTERISTIC DISCOVERY CALLBACK");
+    ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
+    ESP_LOGI(TAG, "  Error status: %d", error->status);
+    #endif
     // Find the device in our list
     for (int i = 0; i < discovered_count; i++) {
         if (discovered_devices[i].conn_handle == conn_handle) {
             device = &discovered_devices[i];
+            #if BLE_VERBOSE_LOGS == 2
+            ESP_LOGI(TAG, "  Found device %d in list", i);
+            #endif
             break;
         }
     }
     
     if (!device) {
-        ESP_LOGE(TAG, "[ERR] Device not found in discovered list");
+        #if BLE_VERBOSE_LOGS > 0
+        ESP_LOGE(TAG, "[ERR] Device not found in discovered list for conn_handle %d", conn_handle);
+        #endif
         return 0;
     }
     
     if (error->status == 0) {
         char uuid_str[64];
         ble_uuid_to_str(&chr->uuid.u, uuid_str);
-        
         #if BLE_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "[CHR] CHARACTERISTIC FOUND:");
-        ESP_LOGI(TAG, "  UUID: %s", uuid_str);
-        ESP_LOGI(TAG, "  Handle: %d", chr->val_handle);
-        ESP_LOGI(TAG, "  Properties: 0x%02x", chr->properties);
+        ESP_LOGI(TAG, "[OK] CHARACTERISTIC FOUND:");
+        ESP_LOGI(TAG, "  [UUID] UUID: %s", uuid_str);
+        ESP_LOGI(TAG, "  [HANDLE] Handle: %d", chr->val_handle);
+        ESP_LOGI(TAG, "  [PROP] Properties: 0x%02x", chr->properties);
+        
         
         // Log human-readable properties
-        if (chr->properties & BLE_GATT_CHR_PROP_READ) ESP_LOGI(TAG, "    READ");
-        if (chr->properties & BLE_GATT_CHR_PROP_WRITE_NO_RSP) ESP_LOGI(TAG, "    WRITE_NO_RSP");
-        if (chr->properties & BLE_GATT_CHR_PROP_WRITE) ESP_LOGI(TAG, "    WRITE");
-        if (chr->properties & BLE_GATT_CHR_PROP_NOTIFY) ESP_LOGI(TAG, "    NOTIFY");
-        if (chr->properties & BLE_GATT_CHR_PROP_INDICATE) ESP_LOGI(TAG, "    INDICATE");
+        if (chr->properties & BLE_GATT_CHR_PROP_READ) ESP_LOGI(TAG, "    [read] READ");
+        if (chr->properties & BLE_GATT_CHR_PROP_WRITE_NO_RSP) ESP_LOGI(TAG, "    [write] WRITE_NO_RSP");
+        if (chr->properties & BLE_GATT_CHR_PROP_WRITE) ESP_LOGI(TAG, "    [write] WRITE");
+        if (chr->properties & BLE_GATT_CHR_PROP_NOTIFY) ESP_LOGI(TAG, "    [notify] NOTIFY");
+        if (chr->properties & BLE_GATT_CHR_PROP_INDICATE) ESP_LOGI(TAG, "    [indicate] INDICATE");
+        
         #endif
         
-        // Store ALL characteristics with proper capability flags
+        // NEW: Store ALL characteristics with their properties
         if (device->all_char_count < MAX_DISCOVERED_CHARACTERISTICS) {
             int idx = device->all_char_count++;
-            char_info_t *ch = &device->all_characteristics[idx];
-            
-            ch->handle = chr->val_handle;
-            ch->properties = chr->properties;
-            strncpy(ch->uuid_str, uuid_str, sizeof(ch->uuid_str) - 1);
-            
-            // CRITICAL: Set capability flags based on actual BLE properties
-            ch->can_write = (chr->properties & BLE_GATT_CHR_PROP_WRITE) || 
-                           (chr->properties & BLE_GATT_CHR_PROP_WRITE_NO_RSP);
-            ch->can_notify = (chr->properties & BLE_GATT_CHR_PROP_NOTIFY);
-            ch->can_read = (chr->properties & BLE_GATT_CHR_PROP_READ);
-            
+            device->all_characteristics[idx].handle = chr->val_handle;
+            device->all_characteristics[idx].properties = chr->properties;
+            strncpy(device->all_characteristics[idx].uuid_str, uuid_str, 
+                   sizeof(device->all_characteristics[idx].uuid_str) - 1);
+            device->all_characteristics[idx].is_primary = false; // Will be set later for ELM327 UUIDs
             #if BLE_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  [STORED] Char[%d]: handle %d, capabilities %s%s%s, UUID %s", 
-                     idx, ch->handle,
-                     ch->can_write ? "W" : "-",
-                     ch->can_notify ? "N" : "-", 
-                     ch->can_read ? "R" : "-",
-                     ch->uuid_str);
+            ESP_LOGI(TAG, "  [STORED] Handle %d: Properties 0x%02x, UUID %s", 
+                     chr->val_handle, chr->properties, uuid_str);
             #endif
+        }
+        
+        // Determine service context for priority assignment
+        service_queue_t *current_service = NULL;
+        if (current_service_discovery < service_queue_count) {
+            current_service = &service_queue[current_service_discovery];
+        }
+        
+        char service_context[128] = "UNKNOWN SERVICE";
+        if (current_service) {
+            snprintf(service_context, sizeof(service_context), "%s (handle %d in range %d-%d)", 
+                     current_service->uuid_str, chr->val_handle, 
+                     current_service->start_handle, current_service->end_handle);
+        }
+        #if BLE_VERBOSE_LOGS == 2
+        ESP_LOGI(TAG, "  [CONTEXT] Service context: %s", service_context);
+        #endif
+        
+        // Priority assignment logic
+        bool is_elm327_service = (current_service && current_service->is_elm327_service);
+        
+        if (is_elm327_service) {
+            #if BLE_VERBOSE_LOGS == 2
+            ESP_LOGI(TAG, "  [PRIORITY] HIGH PRIORITY - FROM ELM327 SERVICE");
+            #endif
+            
+            // Mark as primary ELM327 characteristic
+            if (device->all_char_count > 0) {
+                device->all_characteristics[device->all_char_count - 1].is_primary = true;
+            }
+            
+            // ELM327 characteristics get PRIMARY assignment
+            if ((chr->properties & BLE_GATT_CHR_PROP_WRITE_NO_RSP) || 
+                (chr->properties & BLE_GATT_CHR_PROP_WRITE)) {
+
+                if (device->working_write_handle == 0) {
+                    device->working_write_handle = chr->val_handle;
+                    #if BLE_VERBOSE_LOGS == 2
+                    ESP_LOGI(TAG, "  [ELM327] SET WORKING WRITE: handle=%d", chr->val_handle);
+                    #endif
+                }
+            }
+            
+            if (chr->properties & BLE_GATT_CHR_PROP_NOTIFY) {
+                if (device->working_notify_handle == 0) {
+                    device->working_notify_handle = chr->val_handle;
+                    #if BLE_VERBOSE_LOGS == 2
+                    ESP_LOGI(TAG, "  [ELM327] SET WORKING NOTIFY: handle=%d", chr->val_handle);
+                    #endif
+                }
+            }
+            
+            if (chr->properties & BLE_GATT_CHR_PROP_READ) {
+                if (device->working_read_handle == 0) {
+                    device->working_read_handle = chr->val_handle;
+                    #if BLE_VERBOSE_LOGS == 2
+                    ESP_LOGI(TAG, "  [ELM327] SET WORKING READ: handle=%d", chr->val_handle);
+                    #endif
+                }
+            }
         }
         
     } else if (error->status == BLE_HS_EDONE) {
         #if BLE_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "[CHR] Characteristic discovery complete for service %d", 
-                 current_service_discovery);
+        ESP_LOGI(TAG, "[OK] CHARACTERISTIC DISCOVERY COMPLETE");
+        ESP_LOGI(TAG, "  Service %d discovery finished", current_service_discovery);
         #endif
         
         // Mark current service as discovered
@@ -833,16 +933,26 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
         
         // Move to next service
         current_service_discovery++;
+        #if BLE_VERBOSE_LOGS == 2
+        ESP_LOGI(TAG, "  Marked service %d as discovered", current_service_discovery - 1);
+        ESP_LOGI(TAG, "  Moving to next service: %d", current_service_discovery);
+        #endif
+        
+        // Continue with next service discovery
         process_next_service_discovery(conn_handle);
         
     } else {
+        #if BLE_VERBOSE_LOGS > 0
         ESP_LOGE(TAG, "[ERR] Characteristic discovery error: %d", error->status);
+        #endif
         
         // Mark as discovered (failed) and continue
         if (current_service_discovery < service_queue_count) {
             service_queue[current_service_discovery].discovered = true;
         }
         current_service_discovery++;
+        
+        // Continue with next service
         process_next_service_discovery(conn_handle);
     }
     
@@ -860,70 +970,48 @@ void process_next_service_discovery(uint16_t conn_handle) {
     // Check if we've processed all services
     if (current_service_discovery >= service_queue_count) {
         #if BLE_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "[COMPLETE] ALL CHARACTERISTIC DISCOVERIES COMPLETE");
+        ESP_LOGI(TAG, "[OK] ALL CHARACTERISTIC DISCOVERIES COMPLETE");
         ESP_LOGI(TAG, "  Total services processed: %d", service_queue_count);
         #endif
         
-        // Find the device and check capabilities
+        // Now select the BEST handles using priority system
         for (int i = 0; i < discovered_count; i++) {
             if (discovered_devices[i].conn_handle == conn_handle) {
                 discovered_device_t *device = &discovered_devices[i];
-                
                 #if BLE_VERBOSE_LOGS == 2
-                ESP_LOGI(TAG, "[ANALYSIS] ANALYZING DISCOVERED CHARACTERISTICS");
+                ESP_LOGI(TAG, "[SELECT] HANDLE SELECTION FOR DEVICE %d:", i);
                 ESP_LOGI(TAG, "  Device name: '%s'", device->name);
+                #endif
                 
                 char addr_str[18];
                 addr_to_string(&device->addr, addr_str, sizeof(addr_str));
-                ESP_LOGI(TAG, "  Device address: %s", addr_str);
-                ESP_LOGI(TAG, "  Total characteristics found: %d", device->all_char_count);
-                #endif
-                
-                // FIXED: Count writable characteristics in all_characteristics array
-                int writable_count = 0;
-                int notify_count = 0;
-                int read_count = 0;
-                
-                for (int j = 0; j < device->all_char_count; j++) {
-                    char_info_t *ch = &device->all_characteristics[j];
-                    if (ch->can_write) writable_count++;
-                    if (ch->can_notify) notify_count++;
-                    if (ch->can_read) read_count++;
-                    
-                    #if BLE_VERBOSE_LOGS == 2
-                    ESP_LOGI(TAG, "    [%d] Handle %d: %s (%s%s%s)", 
-                             j, ch->handle, ch->uuid_str,
-                             ch->can_write ? "W" : "-",
-                             ch->can_notify ? "N" : "-", 
-                             ch->can_read ? "R" : "-");
-                    #endif
-                }
-                
                 #if BLE_VERBOSE_LOGS == 2
-                ESP_LOGI(TAG, "📊 CAPABILITY SUMMARY:");
-                ESP_LOGI(TAG, "  Writable characteristics: %d", writable_count);
-                ESP_LOGI(TAG, "  Notify-capable characteristics: %d", notify_count);  
-                ESP_LOGI(TAG, "  Read-capable characteristics: %d", read_count);
+                ESP_LOGI(TAG, "  Device address: %s", addr_str);
                 #endif
                 
-                // FIXED: Check for writable characteristics instead of pre-assigned handles
-                if (writable_count > 0) {
-                    // Mark device as having potential ELM327 service
-                    device->has_elm327_service = true;
-                    
+                // SMART HANDLE SELECTION: Primary first, fallback second
+                uint16_t final_write = device->working_write_handle;
+                #if BLE_VERBOSE_LOGS == 2
+                uint16_t final_notify = device->working_notify_handle;
+                uint16_t final_read = device->working_read_handle;
+                ESP_LOGI(TAG, "  [SELECTION] FINAL HANDLE ASSIGNMENT:");
+                ESP_LOGI(TAG, "  [WRITE] Write: %d %s", final_write,
+                         (final_write == device->working_write_handle) ? "(WORKING)" : "(NONE)");
+                ESP_LOGI(TAG, "  [NOTIFY] Notify: %d %s", final_notify,
+                         (final_notify == device->working_notify_handle) ? "(WORKING)" : "(NONE)");
+                ESP_LOGI(TAG, "  [READ] Read: %d %s", final_read,
+                         (final_read == device->working_read_handle) ? "(WORKING)" : "(NONE)");
+                #endif
+                if (final_write > 0) {
                     #if BLE_VERBOSE_LOGS == 2
-                    ESP_LOGI(TAG, "✅ DEVICE HAS WRITABLE CHARACTERISTICS - STARTING ELM327 TEST");
-                    ESP_LOGI(TAG, "🧪 ELM327 module will test each of the %d writable characteristics", writable_count);
-                    ESP_LOGI(TAG, "🎯 Testing will use ATI/ATZ commands to identify real ELM327 device");
+                    ESP_LOGI(TAG, "[OK] Device has write capability - starting ELM327 test");
+                    ESP_LOGI(TAG, "[TEST] STARTING ELM327 DEVICE TEST");
                     #endif
-                    
-                    // Call ELM327 testing - this will trigger smart detection
                     elm327_test_device(conn_handle, device);
                 } else {
                     #if BLE_VERBOSE_LOGS == 2
-                    ESP_LOGW(TAG, "❌ NO WRITABLE CHARACTERISTICS FOUND");
-                    ESP_LOGW(TAG, "  Device cannot be used for ELM327 communication");
-                    ESP_LOGW(TAG, "  Terminating connection and trying next device");
+                    ESP_LOGW(TAG, "[ERR] Device has no write characteristic - skipping");
+                    ESP_LOGW(TAG, "  This device cannot be used for ELM327 communication");
                     #endif
                     ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
                 }
@@ -933,14 +1021,14 @@ void process_next_service_discovery(uint16_t conn_handle) {
         return;
     }
     
-    // Continue with next service discovery (unchanged)
+    // Start discovery for current service
     service_queue_t *service = &service_queue[current_service_discovery];
     #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔎 STARTING CHARACTERISTIC DISCOVERY");
     ESP_LOGI(TAG, "  Service %d/%d: %s", current_service_discovery + 1, service_queue_count, service->uuid_str);
     ESP_LOGI(TAG, "  Handle range: %d-%d", service->start_handle, service->end_handle);
+    ESP_LOGI(TAG, "  Is ELM327 service: %s", service->is_elm327_service ? "YES" : "NO");
     #endif
-    
     int rc = ble_gattc_disc_all_chrs(conn_handle, 
                                     service->start_handle, 
                                     service->end_handle, 
@@ -956,6 +1044,7 @@ void process_next_service_discovery(uint16_t conn_handle) {
         service->discovered = true;
         current_service_discovery++;
         
+        // Schedule next discovery with a small delay
         vTaskDelay(pdMS_TO_TICKS(100));
         process_next_service_discovery(conn_handle);
     } else {
@@ -1068,11 +1157,14 @@ int gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
             svc->end_handle = service->end_handle;
             svc->uuid = service->uuid;
             strncpy(svc->uuid_str, uuid_str, sizeof(svc->uuid_str) - 1);
+            svc->is_elm327_service = (strstr(uuid_str, "fff0") != NULL || 
+                                     strstr(uuid_str, "FFF0") != NULL);
             svc->discovered = false;
             
             #if BLE_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  [QUEUE] Added to service queue[%d]: %s", 
-                     service_queue_count, uuid_str);
+            ESP_LOGI(TAG, "  [QUEUE] Added to service queue[%d]: %s %s", 
+                     service_queue_count, uuid_str, 
+                     svc->is_elm327_service ? "(ELM327)" : "(Generic)");
             #endif
             service_queue_count++;
         }
@@ -1736,8 +1828,6 @@ void nimble_host_task(void *param) {
 
 // Start BLE scanning for ELM327 devices
 void start_ble_scanning(void) {
-    if (is_wifi_config_mode_active())
-        return;
     #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🔍 STARTING BLE SCANNING FOR ELM327 DEVICES");
     #endif
