@@ -1874,8 +1874,8 @@ void select_best_elm327_device(void) {
     }
     if (best_index != -1) {
         #if BLE_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "✅ Found validated ELM327 device: %d", i);
-        ESP_LOGI(TAG, "  Name: '%s'", discovered_devices[i].name);
+        ESP_LOGI(TAG, "✅ Found validated ELM327 device: %d", best_index);
+        ESP_LOGI(TAG, "  Name: '%s'", discovered_devices[best_index].name);
         #endif
         
         char addr_str[18];
