@@ -115,6 +115,7 @@ void start_ble_scanning(void);
 void ble_set_elm327_validated(uint16_t conn_handle, bool is_validated);
 esp_err_t ble_stop_read_operations(uint16_t conn_handle, uint16_t char_handle);
 void addr_to_string(const ble_addr_t *addr, char *addr_str, size_t len);
+void ble_cleanup_discovery_phase_after_selection(int selected_index);
 
 #ifdef __cplusplus
 }

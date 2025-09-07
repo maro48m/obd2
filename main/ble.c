@@ -25,8 +25,6 @@
 
 #define TAG "BLE"
 #define MAX_DISCOVERED_DEVICES 10
-#define SCAN_DURATION_MS 10000
-#define CONNECTION_TIMEOUT_MS 5000
 #define MAX_CONNECTION_RETRIES 2
 #define SERVICE_DISCOVERY_TIMEOUT_MS 10000  // 10 seconds
 
@@ -1859,6 +1857,8 @@ void test_next_device(void) {
 }
 
 void select_best_elm327_device(void) {
+    int best_rssi = -100;
+    int best_index = -1;
     #if BLE_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "🎯 SELECT BEST ELM327 DEVICE");
     #endif
@@ -1866,28 +1866,175 @@ void select_best_elm327_device(void) {
     // Find the first validated ELM327 device
     for (int i = 0; i < discovered_count; i++) {
         if (discovered_devices[i].is_elm327) {
-            #if BLE_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "✅ Found validated ELM327 device: %d", i);
-            ESP_LOGI(TAG, "  Name: '%s'", discovered_devices[i].name);
-            #endif
-            
-            char addr_str[18];
-            addr_to_string(&discovered_devices[i].addr, addr_str, sizeof(addr_str));
-            #if BLE_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  Address: %s", addr_str);
-            #endif
-            
-            current_state = BLE_STATE_CONNECTED;            
-            // Initialize the ELM327 device
-            elm327_connect_final(&discovered_devices[i]);
-            
-            return;
+            if (best_index == -1 || discovered_devices[i].rssi > best_rssi) {
+                best_rssi = discovered_devices[i].rssi;
+                best_index = i;
+            }
         }
+    }
+    if (best_index != -1) {
+        #if BLE_VERBOSE_LOGS == 2
+        ESP_LOGI(TAG, "✅ Found validated ELM327 device: %d", i);
+        ESP_LOGI(TAG, "  Name: '%s'", discovered_devices[i].name);
+        #endif
+        
+        char addr_str[18];
+        addr_to_string(&discovered_devices[best_index].addr, addr_str, sizeof(addr_str));
+        #if BLE_VERBOSE_LOGS == 2
+        ESP_LOGI(TAG, "  Address: %s", addr_str);
+        #endif
+        
+        current_state = BLE_STATE_CONNECTED;            
+        // Initialize the ELM327 device
+        elm327_connect_final(&discovered_devices[best_index]);
+        
+        uint16_t selected_conn_handle = discovered_devices[best_index].conn_handle;
+        ble_cleanup_discovery_phase_after_selection(best_index);
+        
+        return;
     }
     #if BLE_VERBOSE_LOGS == 2
     ESP_LOGW(TAG, "❌ No validated ELM327 devices found");
     #endif
     restart_scan_sequence();
+}
+
+void ble_cleanup_discovery_phase_after_selection(int selected_index) {
+    #if BLE_VERBOSE_LOGS == 2
+    ESP_LOGI(TAG, "🧹 CLEANING UP DISCOVERY PHASE AFTER DEVICE SELECTION");
+    ESP_LOGI(TAG, "  Selected device index: %d", selected_index);
+    #endif
+    
+    if (selected_index < 0 || selected_index >= discovered_count) {
+        #if BLE_VERBOSE_LOGS == 2
+        ESP_LOGE(TAG, "❌ Invalid selected device index: %d (count: %d)", selected_index, discovered_count);
+        #endif
+        return;
+    }
+    
+    size_t memory_before = esp_get_free_heap_size();
+    
+    // Get selected device (no search needed!)
+    discovered_device_t *selected_device = &discovered_devices[selected_index];
+    uint16_t selected_conn_handle = selected_device->conn_handle;
+    
+    #if BLE_VERBOSE_LOGS == 2
+    ESP_LOGI(TAG, "  📱 Selected device: '%s' (handle %d)", selected_device->name, selected_conn_handle);
+    #endif
+    
+    // Step 1: Clean up ALL other devices
+    int devices_cleaned = 0;
+    int subscriptions_cleaned = 0;
+    
+    #if BLE_VERBOSE_LOGS == 2
+    ESP_LOGI(TAG, "  🗑️ Cleaning up %d other discovered devices", discovered_count - 1);
+    #endif
+    
+    for (int i = 0; i < discovered_count; i++) {
+        if (i == selected_index) {
+            #if BLE_VERBOSE_LOGS == 2
+            ESP_LOGD(TAG, "    ⏭️ Skipping selected device %d", i);
+            #endif
+            continue; // Skip the selected device
+        }
+        
+        discovered_device_t *device = &discovered_devices[i];
+        #if BLE_VERBOSE_LOGS == 2
+        ESP_LOGI(TAG, "    🧹 Cleaning device %d: '%s' (handle %d)", 
+                 i, device->name, device->conn_handle);
+        #endif
+        
+        // Clean up BLE subscriptions for this device
+        if (device->all_char_count > 0) {
+            #if BLE_VERBOSE_LOGS == 2
+            ESP_LOGD(TAG, "      📵 Cleaning %d characteristic subscriptions", device->all_char_count);
+            #endif
+            
+            for (int j = 0; j < device->all_char_count; j++) {
+                char_info_t *ch = &device->all_characteristics[j];
+                
+                if (ch->can_notify && ch->handle > 0) {
+                    ble_disable_notifications(device->conn_handle, ch->handle);
+                    subscriptions_cleaned++;
+                }
+                
+                if (ch->can_read && ch->handle > 0) {
+                    ble_stop_read_operations(device->conn_handle, ch->handle);
+                    subscriptions_cleaned++;
+                }
+            }
+        }
+        
+        // Disconnect the device if still connected
+        if (device->conn_handle != BLE_HS_CONN_HANDLE_NONE && 
+            device->conn_handle != selected_conn_handle) {
+            #if BLE_VERBOSE_LOGS == 2
+            ESP_LOGD(TAG, "      ⚡ Disconnecting device");
+            #endif
+            ble_gap_terminate(device->conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        }
+        
+        // Clean up ELM327 buffers for this device
+        elm327_cleanup_device_buffers_for_handle(device->conn_handle);
+        
+        devices_cleaned++;
+    }
+    
+    // Step 2: Wait for cleanup operations to complete
+    #if BLE_VERBOSE_LOGS == 2
+    ESP_LOGI(TAG, "  ⏳ Waiting for cleanup operations to complete...");
+    #endif
+    vTaskDelay(pdMS_TO_TICKS(200));
+    
+    // Step 3: Compact discovered_devices array to only contain selected device
+    #if BLE_VERBOSE_LOGS == 2
+    ESP_LOGI(TAG, "  📦 Compacting discovered devices array");
+    #endif
+    
+    if (selected_index != 0) {
+        // Move selected device to index 0
+        discovered_devices[0] = *selected_device;
+        #if BLE_VERBOSE_LOGS == 2
+        ESP_LOGD(TAG, "    Moved selected device from index %d to index 0", selected_index);
+        #endif
+    }
+    
+    // Clear all other entries
+    for (int i = 1; i < discovered_count; i++) {
+        memset(&discovered_devices[i], 0, sizeof(discovered_device_t));
+    }
+    
+    // Update counts
+    int old_discovered_count = discovered_count;
+    discovered_count = 1; // Only the selected device remains
+    current_test_device = 0; // Reset to first (and only) device
+    
+    // Step 4: Clean up service discovery data
+    #if BLE_VERBOSE_LOGS == 2
+    ESP_LOGI(TAG, "  🔧 Cleaning up service discovery data");
+    #endif
+    service_queue_count = 0;
+    current_service_discovery = 0;
+    all_services_found = false;
+    
+    // Clear service queue
+    memset(service_queue, 0, sizeof(service_queue));
+    
+    // Step 5: Final memory cleanup
+    vTaskDelay(pdMS_TO_TICKS(50)); // Allow garbage collection
+    
+    size_t memory_after = esp_get_free_heap_size();
+    size_t memory_freed = memory_after - memory_before;
+    
+    #if BLE_VERBOSE_LOGS == 2
+    ESP_LOGI(TAG, "✅ DISCOVERY PHASE CLEANUP COMPLETE");
+    ESP_LOGI(TAG, "  Devices cleaned: %d", devices_cleaned);
+    ESP_LOGI(TAG, "  Subscriptions cleaned: %d", subscriptions_cleaned);
+    ESP_LOGI(TAG, "  Discovered devices: %d → %d", old_discovered_count, discovered_count);
+    ESP_LOGI(TAG, "  Memory freed: %zu bytes (%zu KB)", memory_freed, memory_freed / 1024);
+    ESP_LOGI(TAG, "  Free heap: %zu KB", memory_after / 1024);
+    ESP_LOGI(TAG, "  Selected device: '%s' ready for operation", discovered_devices[0].name);
+    #endif
 }
 
 void restart_scan_sequence(void) {

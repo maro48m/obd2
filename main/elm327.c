@@ -14,14 +14,14 @@
 #include "types.h"
 
 #define TAG "ELM327"
-#define RESPONSE_TIMEOUT_MS 3000
 #define COMMAND_QUEUE_SIZE 10
-#define MAX_RESPONSE_SIZE 512
-#define SMART_DETECTION_TIMEOUT_MS 8000
+#define MAX_RESPONSE_SIZE 256
 #define ELM327_INIT_DELAY_MS 2000
 #define MAX_CHARACTERISTICS 10
-#define MAX_UNIVERSAL_BUFFERS 15
-#define UNIVERSAL_BUFFER_SIZE 128
+#define MAX_UNIVERSAL_BUFFERS 8
+#define UNIVERSAL_BUFFER_SIZE 64
+
+
 
 // Static state variables
 static elm327_state_t current_state = ELM327_STATE_DISCONNECTED;
@@ -1776,4 +1776,47 @@ esp_err_t elm327_set_temp_device(const discovered_device_t* device) {
 
 const discovered_device_t* elm327_get_temp_device(void) {
     return temp_device;
+}
+
+
+void elm327_cleanup_device_buffers_for_handle(uint16_t conn_handle) {
+    #if ELM327_VERBOSE_LOGS == 2
+    ESP_LOGI("ELM327", "🧹 Cleaning ELM327 buffers for handle %d", conn_handle);
+    #endif
+    
+    int buffers_cleared = 0;
+    
+    // Clear universal buffers NOT associated with the selected connection
+    for (int i = 0; i < universal_buffer_count; i++) {
+        universal_buffer_t *buf = &universal_buffers[i];
+        
+        if (buf->handle > 0 && buf->handle != conn_handle) {
+            #if ELM327_VERBOSE_LOGS == 2
+            ESP_LOGD("ELM327", "  Clearing buffer %d (handle %d)", i, buf->handle);
+            #endif
+            memset(buf, 0, sizeof(universal_buffer_t));
+            buffers_cleared++;
+        }
+    }
+    
+    // Compact the buffers array - keep only buffers for selected device
+    int write_index = 0;
+    for (int read_index = 0; read_index < universal_buffer_count; read_index++) {
+        universal_buffer_t *buf = &universal_buffers[read_index];
+        
+        // Keep buffers for the selected device or empty buffers
+        if (buf->handle == conn_handle || buf->handle == 0) {
+            if (write_index != read_index) {
+                universal_buffers[write_index] = universal_buffers[read_index];
+            }
+            write_index++;
+        }
+    }
+    
+    universal_buffer_count = write_index;
+    
+    #if ELM327_VERBOSE_LOGS == 2
+    ESP_LOGI("ELM327", "✅ Cleared %d discovery buffers, %d operational buffers remaining", 
+             buffers_cleared, universal_buffer_count);
+    #endif
 }

@@ -171,7 +171,7 @@ esp_err_t elm327_set_temp_device(const discovered_device_t* device);
 const discovered_device_t* elm327_get_active_device(void);
 const discovered_device_t* elm327_get_temp_device(void);
 device_config_t create_config_from_device(const discovered_device_t* device);
-
+void elm327_cleanup_device_buffers_for_handle(uint16_t conn_handle);
 #ifdef __cplusplus
 }
 #endif

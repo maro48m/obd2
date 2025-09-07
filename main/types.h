@@ -18,16 +18,38 @@ extern "C" {
 #define OBD2_VERBOSE_LOGS 0
 #define ELM327_VERBOSE_LOGS 2
 #define BLE_VERBOSE_LOGS 2
-#define LVGL_VERBOSE_LOGS 1
+#define LVGL_VERBOSE_LOGS 0
 #define MAIN_VERBOSE_LOGS 0
 
 #define MAX_DEVICE_NAME_LEN 64
 #define MAX_DEVICE_ADDR_LEN 18  // "XX:XX:XX:XX:XX:XX"
 #define MAX_UUID_LEN 37         // "XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"
 #define MAX_DISCOVERED_CHARACTERISTICS 20
+#ifdef CONFIG_IDF_TARGET_ESP32S3
 #define MAX_CHARACTERISTICS 10
 #define MAX_SERVICES 20
 #define MAX_RESPONSE_SIZE 512
+#else
+#define MAX_CHARACTERISTICS 5
+#define MAX_SERVICES 3
+#define MAX_RESPONSE_SIZE 128
+#endif
+
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+    #define RESPONSE_TIMEOUT_MS 1000         // 1 second per characteristic  
+    #define SMART_DETECTION_TIMEOUT_MS 3000  // 3 seconds overall (safety net)
+    #define BLE_SCAN_TIMEOUT_SEC 15          // Faster BLE scanning
+    #define CONNECTION_TIMEOUT_MS 5000       // Faster connection timeout
+    #define SCAN_DURATION_MS 5000
+#else
+    // Keep longer timeouts for ESP32-S3 (has more memory)
+    #define RESPONSE_TIMEOUT_MS 1000         // 2 seconds per characteristic
+    #define SMART_DETECTION_TIMEOUT_MS 3000  // 6 seconds overall  
+    #define BLE_SCAN_TIMEOUT_SEC 30          // More thorough scanning
+    #define CONNECTION_TIMEOUT_MS 5000      // Longer connection timeout
+    #define SCAN_DURATION_MS 5000
+#endif
+
 #define MAX_PID_NAME_LEN 32
 #define MAX_PID_CODE_LEN 8
 #define MAX_PID_UNIT_LEN 16

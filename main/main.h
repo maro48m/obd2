@@ -32,6 +32,9 @@ extern "C" {
 // =============================================================================
 // DISPLAY PIN DEFINITIONS
 // =============================================================================
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+    #define USE_GC9A01
+#endif
 
 #ifdef USE_GC9A01
     // GC9A01 Display Configuration

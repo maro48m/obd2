@@ -45,7 +45,14 @@ static device_config_t saved_device_config = {0};
 static bool has_saved_device = false;
 
 #define LVGL_TICK_RATE_MS 20
-#define MIN_HEAP_THRESHOLD 100000 // 100KB
+
+#ifdef CONFIG_IDF_TARGET_ESP32C3
+#define MIN_HEAP_THRESHOLD 10000 // 10KB
+#define DISPLAY_TASK_STACK_SIZE 8192     // Add this new constant (increased stack)
+#else
+    #define MIN_HEAP_THRESHOLD 500000 // 500KB
+    #define DISPLAY_TASK_STACK_SIZE 12288     // Add this new constant (increased stack)
+#endif
 #define LONG_PRESS_THRESHOLD_MS 3000 // 3 seconds for long press
 
 #define CRITICAL_HEAP_THRESHOLD (16 * 1024) // 16KB critical
@@ -53,7 +60,7 @@ static bool has_saved_device = false;
 
 #define UI_QUEUE_SIZE 10
 
-#define DISPLAY_TASK_STACK_SIZE 12288     // Add this new constant (increased stack)
+
 #define DISPLAY_TASK_PRIORITY 4 
 
 static size_t initial_heap = 0;
@@ -400,7 +407,7 @@ lv_display_t *init_display()
     esp_lcd_panel_handle_t panel_handle = NULL;
     esp_lcd_panel_dev_config_t panel_config = {
         .reset_gpio_num = PIN_NUM_LCD_RST,
-        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR,
+        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
         .bits_per_pixel = 16,
     };
 
@@ -505,9 +512,10 @@ lv_display_t *init_display()
         draw_buffer_sz =  LCD_H_RES * total_lines * sizeof(lv_color_t);
         ESP_LOGI(TAG, "🎨 Trying to allocate %zu bytes per buffer", draw_buffer_sz);
 
-        
+        #ifdef CONFIG_IDF_TARGET_ESP32S3
         buf1 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_SPIRAM);
         buf2 = heap_caps_malloc(draw_buffer_sz, MALLOC_CAP_SPIRAM);
+        #endif
         if (!buf1 || !buf2) {
             ESP_LOGW(TAG, "⚠️ PSRAM allocation failed, trying internal memory");
             if (buf1) { heap_caps_free(buf1); buf1 = NULL; }
@@ -1361,8 +1369,8 @@ void memory_track_checkpoint(const char* checkpoint_name) {
     if (used_since_start > 50000) {  // More than 50KB used
         ESP_LOGW(TAG, "   ⚠️ HIGH memory usage at this checkpoint!");
     }
-    
-    if (current_heap < 50000) {  // Less than 50KB remaining
+
+    if (current_heap < 5000) {  // Less than 5KB remaining
         ESP_LOGE(TAG, "   🚨 CRITICAL memory remaining!");
     }
 }
@@ -1389,7 +1397,7 @@ void memory_track_detailed(const char* checkpoint_name) {
     ESP_LOGI(TAG, "   DRAM free:         %zu KB", dram_free / 1024);
     ESP_LOGI(TAG, "   DMA free:          %zu KB", dma_free / 1024);
     
-    if (current_heap < 30000) {
+    if (current_heap < 10000) {
         ESP_LOGE(TAG, "   🚨 MEMORY CRITICAL - System may crash!");
     }
 }
