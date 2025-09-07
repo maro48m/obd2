@@ -326,111 +326,48 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
     #endif
     
     if (is_elm327) {
-        #if ELM327_VERBOSE_LOGS  > 0
         ESP_LOGI(TAG, "🎉 SMART DETECTION SUCCESS VIA %s!", source_type);
-        #endif
         
         // Stop detection timer
         if (smart_detection_timer && xTimerIsTimerActive(smart_detection_timer)) {
             xTimerStop(smart_detection_timer, 0);
         }
         
-        // CRITICAL FIX: Set working write handle to the characteristic that was being tested
-        // The write handle is the one we're currently testing (sent the ATI command)
-        if (active_device->current_write_test < active_device->all_char_count) {
-            active_device->working_write_handle = active_device->all_characteristics[active_device->current_write_test].handle;
-            #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  📤 Working write handle: %d (from current test)", active_device->working_write_handle);
-            #endif
-        } else {
-            #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGE(TAG, "  ❌ Cannot determine write handle - invalid test index");
-            #endif
-        }
+        // Determine working handles
+        uint16_t write_handle = active_device->all_characteristics[active_device->current_write_test].handle;
+        uint16_t notify_handle = (strcmp(source_type, "NOTIFICATION") == 0) ? source_handle : 0;
+        uint16_t read_handle = (strcmp(source_type, "READ") == 0) ? source_handle : 0;
+        int command_format = active_device->retry_with_crlf ? 1 : 0;
         
-        // Set response handles based on source type
-        if (strcmp(source_type, "NOTIFICATION") == 0) {
-            active_device->working_notify_handle = source_handle;
-            active_device->working_read_handle = 0;  // Use notifications, not reads
-            #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  📢 Working notify handle: %d", active_device->working_notify_handle);
-            ESP_LOGI(TAG, "  📖 Working read handle: 0 (using notifications)");
-            #endif
-        } else {
-            active_device->working_read_handle = source_handle;
-            active_device->working_notify_handle = 0;  // Use reads, not notifications
-            #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  📢 Working notify handle: 0 (using reads)");
-            ESP_LOGI(TAG, "  📖 Working read handle: %d", active_device->working_read_handle);
-            #endif
-        }
-        
-        // Set command format based on what worked
-        active_device->last_command_format = active_device->retry_with_crlf ? 1 : 0;
-        active_device->detection_complete = true;
-        #if ELM327_VERBOSE_LOGS  > 0
-        ESP_LOGI(TAG, "📋 FINAL SMART DETECTION RESULTS:");
-        ESP_LOGI(TAG, "  📤 Write handle: %d", active_device->working_write_handle);
-        ESP_LOGI(TAG, "  📢 Notify handle: %d", active_device->working_notify_handle);
-        ESP_LOGI(TAG, "  📖 Read handle: %d", active_device->working_read_handle);
-        ESP_LOGI(TAG, "  📝 Command format: %s", (active_device->last_command_format == 1) ? "\\r\\n" : "\\r");
-        #endif
-        
-        // CRITICAL: Switch from detection to operational mode
-        #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "🔄 SWITCHING TO OPERATIONAL MODE");
-        #endif
-        cleanup_universal_buffers();  // Clean detection-phase buffers
-        
-        // Clean up unused subscriptions
-        #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "🧹 PERFORMING SUBSCRIPTION CLEANUP");
-        #endif
-        //ble_cleanup_all_characteristic_subscriptions(active_device->conn_handle);
-        
-        vTaskDelay(pdMS_TO_TICKS(100));
-        
-        // Subscribe ONLY to the final working characteristic
-        #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "🎯 SUBSCRIBING TO FINAL WORKING CHARACTERISTIC");
-        #endif
-        
-        ble_subscribe_to_final_characteristic(active_device->conn_handle, 
-                                            active_device->working_notify_handle,
-                                            active_device->working_read_handle);
-        
-        // Update global device handles for ELM327 use
-        elm327_update_device_handles(active_device->conn_handle, 
-                                   active_device->working_write_handle,
-                                   active_device->working_notify_handle,
-                                   active_device->working_read_handle,
-                                   active_device->last_command_format);                                   
-
-        // Mark as validated and proceed to initialization
-        device_validated = true;
+        // Mark this device as validated ELM327 (internal)
         active_device->is_elm327 = true;
-        current_state = ELM327_STATE_READY;
-        #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "🎉 SMART DETECTION COMPLETE - SWITCHED TO OPERATIONAL MODE");
-        #endif
+        active_device->working_write_handle = write_handle;
+        active_device->working_notify_handle = notify_handle;
+        active_device->working_read_handle = read_handle;
+        active_device->last_command_format = command_format;
         
-        //ble_set_elm327_validated(active_device->conn_handle, true);
-        /*
-        device_config_t new_config = create_config_from_device(active_device);
+        ESP_LOGI(TAG, "📋 DETECTION RESULTS:");
+        ESP_LOGI(TAG, "  📤 Write handle: %d", write_handle);
+        ESP_LOGI(TAG, "  📢 Notify handle: %d", notify_handle);
+        ESP_LOGI(TAG, "  📖 Read handle: %d", read_handle);
+        ESP_LOGI(TAG, "  📝 Command format: %s", command_format ? "\\r\\n" : "\\r");
+        
+        ble_mark_current_device_as_elm327(active_device->conn_handle, 
+                                     write_handle, notify_handle, read_handle, command_format);
+        
+        // Disconnect and continue testing next device
+        ESP_LOGI(TAG, "⚡ Disconnecting to continue testing other devices");
         ble_gap_terminate(active_device->conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-        cleanup_universal_buffers();
-        elm327_disconnect();
-        vTaskDelay(pdMS_TO_TICKS(2000));
-        start_direct_connection(&new_config);
-        */
+        
+        // DON'T call these during detection:
+        // elm327_update_device_handles() ← Operational setup (later)
+        // ble_set_elm327_validated() ← Triggers selection (later)
         
     } else {
-        ESP_LOGI(TAG, "  ❌ Response not recognized as valid ELM327");
-        ESP_LOGI(TAG, "  Continuing with next test characteristic...");
-        
         // Continue testing next characteristic
         try_next_write_characteristic();
     }
+    
 }
 
 // Helper function for initialization responses  
@@ -1819,4 +1756,33 @@ void elm327_cleanup_device_buffers_for_handle(uint16_t conn_handle) {
     ESP_LOGI("ELM327", "✅ Cleared %d discovery buffers, %d operational buffers remaining", 
              buffers_cleared, universal_buffer_count);
     #endif
+}
+
+
+
+void elm327_setup_operational_device(uint16_t conn_handle,
+                                   uint16_t write_handle,
+                                   uint16_t notify_handle, 
+                                   uint16_t read_handle,
+                                   int command_format,
+                                   const discovered_device_t* device) {
+    ESP_LOGI(TAG, "🔧 SETTING UP ELM327 DEVICE FOR OPERATIONAL USE");
+    ESP_LOGI(TAG, "  Device: '%s'", device->name);
+    ESP_LOGI(TAG, "  📤 Write: %d, 📢 Notify: %d, 📖 Read: %d", 
+             write_handle, notify_handle, read_handle);
+    
+    // Set up operational handles (ELM327 module manages its own state)
+    elm327_update_device_handles(conn_handle, write_handle, notify_handle, read_handle, command_format);
+    
+    // Set ELM327 internal state variables (only ELM327 module touches these)
+    device_validated = true;
+    current_state = ELM327_STATE_READY;
+    
+    // Set up final BLE subscriptions  
+    ble_subscribe_to_final_characteristic(conn_handle, notify_handle, read_handle);
+    
+    // Proceed to final connection initialization
+    elm327_connect_final((void*)device);
+    
+    ESP_LOGI(TAG, "🎉 ELM327 device ready for operational use");
 }

@@ -116,7 +116,12 @@ void ble_set_elm327_validated(uint16_t conn_handle, bool is_validated);
 esp_err_t ble_stop_read_operations(uint16_t conn_handle, uint16_t char_handle);
 void addr_to_string(const ble_addr_t *addr, char *addr_str, size_t len);
 void ble_cleanup_discovery_phase_after_selection(int selected_index);
-
+void select_best_elm327_device();
+void ble_mark_current_device_as_elm327(uint16_t conn_handle, 
+                                      uint16_t write_handle,
+                                      uint16_t notify_handle, 
+                                      uint16_t read_handle,
+                                      int command_format);
 #ifdef __cplusplus
 }
 #endif

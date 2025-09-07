@@ -1815,11 +1815,20 @@ void test_next_device(void) {
     ESP_LOGI(TAG, "  Current device: %d/%d", current_test_device + 1, discovered_count);
     #endif
     if (current_test_device >= discovered_count) {
-        #if BLE_VERBOSE_LOGS == 2
-        ESP_LOGW(TAG, "❌ All devices tested, no working ELM327 found");
-        ESP_LOGI(TAG, "🔄 Restarting scan sequence...");
-        #endif
-        restart_scan_sequence();
+        int elm327_count = 0;
+        for (int i = 0; i < discovered_count; i++) {
+            if (discovered_devices[i].is_elm327) {
+                elm327_count++;
+            }
+        }
+        
+        if (elm327_count > 0) {
+            ESP_LOGI(TAG, "🎯 All devices tested - found %d ELM327 device(s)", elm327_count);
+            select_best_elm327_device();  // ← HERE!
+        } else {
+            ESP_LOGW(TAG, "❌ No ELM327 devices found, restarting scan");
+            restart_scan_sequence();
+        }
         return;
     }
     
@@ -1857,13 +1866,10 @@ void test_next_device(void) {
 }
 
 void select_best_elm327_device(void) {
+    // Step 1: Find best ELM327 device by RSSI
     int best_rssi = -100;
     int best_index = -1;
-    #if BLE_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🎯 SELECT BEST ELM327 DEVICE");
-    #endif
     
-    // Find the first validated ELM327 device
     for (int i = 0; i < discovered_count; i++) {
         if (discovered_devices[i].is_elm327) {
             if (best_index == -1 || discovered_devices[i].rssi > best_rssi) {
@@ -1872,31 +1878,28 @@ void select_best_elm327_device(void) {
             }
         }
     }
+    
     if (best_index != -1) {
-        #if BLE_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "✅ Found validated ELM327 device: %d", best_index);
-        ESP_LOGI(TAG, "  Name: '%s'", discovered_devices[best_index].name);
-        #endif
+        ESP_LOGI(TAG, "✅ Selected best ELM327 device: '%s' (RSSI: %d dBm)", 
+                 discovered_devices[best_index].name, best_rssi);
         
-        char addr_str[18];
-        addr_to_string(&discovered_devices[best_index].addr, addr_str, sizeof(addr_str));
-        #if BLE_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  Address: %s", addr_str);
-        #endif
-        
-        current_state = BLE_STATE_CONNECTED;            
-        // Initialize the ELM327 device
-        elm327_connect_final(&discovered_devices[best_index]);
-        
-        uint16_t selected_conn_handle = discovered_devices[best_index].conn_handle;
+        // Step 2: Clean up discovery phase memory  
+        ESP_LOGI(TAG, "🧹 Cleaning up discovery phase after device selection");
         ble_cleanup_discovery_phase_after_selection(best_index);
         
-        return;
+        // Step 3: Pass selected device info to ELM327 (after cleanup, device is now at index 0)
+        discovered_device_t *selected = &discovered_devices[0];
+        elm327_setup_operational_device(selected->conn_handle,
+                                      selected->working_write_handle,
+                                      selected->working_notify_handle, 
+                                      selected->working_read_handle,
+                                      selected->last_command_format,
+                                      selected);
+        
+    } else {
+        ESP_LOGW(TAG, "❌ No validated ELM327 devices found");
+        restart_scan_sequence();
     }
-    #if BLE_VERBOSE_LOGS == 2
-    ESP_LOGW(TAG, "❌ No validated ELM327 devices found");
-    #endif
-    restart_scan_sequence();
 }
 
 void ble_cleanup_discovery_phase_after_selection(int selected_index) {
@@ -2455,4 +2458,35 @@ esp_err_t ble_stop_read_operations(uint16_t conn_handle, uint16_t char_handle) {
     ble_gattc_read(conn_handle, char_handle, NULL, NULL);
     
     return ESP_OK;
+}
+
+
+
+void ble_mark_current_device_as_elm327(uint16_t conn_handle, 
+                                      uint16_t write_handle,
+                                      uint16_t notify_handle, 
+                                      uint16_t read_handle,
+                                      int command_format) {
+    ESP_LOGI(TAG, "🏷️ MARKING DEVICE AS ELM327");
+    ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
+    
+    // Find the specific device (BLE module has access to its own data)
+    for (int i = 0; i < discovered_count; i++) {
+        if (discovered_devices[i].conn_handle == conn_handle) {
+            discovered_devices[i].is_elm327 = true;
+            discovered_devices[i].working_write_handle = write_handle;
+            discovered_devices[i].working_notify_handle = notify_handle;
+            discovered_devices[i].working_read_handle = read_handle;
+            discovered_devices[i].last_command_format = command_format;
+            
+            ESP_LOGI(TAG, "✅ Device '%s' marked as validated ELM327", discovered_devices[i].name);
+            ESP_LOGI(TAG, "  📤 Write: %d, 📢 Notify: %d, 📖 Read: %d", 
+                     write_handle, notify_handle, read_handle);
+            break;
+        }
+    }
+    
+    // Disconnect and continue testing
+    ESP_LOGI(TAG, "⚡ Disconnecting to continue testing other devices");
+    ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
 }
