@@ -86,7 +86,7 @@ static void wifi_cancel_button_event_cb(lv_event_t * e);
 static void create_web_qr_screen(void);
 static void web_cancel_button_event_cb(lv_event_t * e);
 
-void init_screen() {
+void init_screen(bool wifi_mode) {
     ESP_LOGI(LVGL_TAG, "Initializing LVGL UI system");
     
     if (screens_initialized) {
@@ -96,14 +96,19 @@ void init_screen() {
     
     // Create ALL screens once during initialization
     ESP_LOGI(LVGL_TAG, "Creating all screens...");
+    if(wifi_mode){
+        create_wifi_qr_screen();
+        create_web_qr_screen();
+    }
+    else{
+        create_connection_screen();
+        create_no_device_screen();
+        create_pid_gauge_screen();
+        create_pid_numeric_screen();
+        create_pid_bar_screen();
+    }
     
-    create_connection_screen();
-    create_no_device_screen();
-    create_pid_gauge_screen();
-    create_pid_numeric_screen();
-    create_pid_bar_screen();
-    create_wifi_qr_screen();
-    create_web_qr_screen();
+    
     
     screens_initialized = true;
     

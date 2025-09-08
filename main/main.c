@@ -626,9 +626,9 @@ static void init_configuration_system(void) {
 static void handle_long_press_config_operation(void) {
 
     esp_err_t ret = set_boot_mode(BOOT_MODE_WIFI_CONFIG);
+    wifi_mode_active = true;
     if (ret == ESP_OK) {
         ESP_LOGI(TAG, "🔄 Rebooting to WiFi config mode...");
-        vTaskDelay(pdMS_TO_TICKS(1000)); // Give time for display
         esp_restart();
     } else {
         ESP_LOGE(TAG, "❌ Failed to set WiFi config mode");
@@ -867,7 +867,7 @@ void display_task(void *arg) {
                         // Already handled in UPDATE_CONNECTION_STATUS
                         break;
                     case UI_CMD_SHOW_WIFI_AP_SCREEN:
-                        wifi_mode_active = true;
+                        //wifi_mode_active = true;
                         
                         show_wifi_qr_screen(wifi_ap_ssid, wifi_ap_password, cmd.data.connection_info.details, stop_wifi_ap);
                         break;
@@ -959,12 +959,12 @@ void app_main(void) {
     memory_track_checkpoint("After lvgl timer");
     // Initialize UI
     ESP_LOGI(TAG, "🎨 Initializing user interface");
-    init_screen();
+    init_screen(boot_mode == BOOT_MODE_WIFI_CONFIG);
     ESP_LOGI(TAG, "✅ User interface ready");
     memory_track_checkpoint("After LVGL screens");
     // Install screen off timer
     
-    ESP_LOGI(TAG, "💤 Installing screen off timer");
+    /*ESP_LOGI(TAG, "💤 Installing screen off timer");
     esp_timer_create_args_t screen_timer_args = {
         .callback = screen_off_timer,
         .name = "screen_off",
@@ -973,10 +973,18 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_timer_create(&screen_timer_args, &screen_timer));
     ESP_ERROR_CHECK(esp_timer_start_periodic(screen_timer, 1000000)); // 1 second
     ESP_LOGI(TAG, "✅ Screen off timer running (%d second timeout)", SCREEN_OFF_TIMEOUT);
-    memory_track_checkpoint("After screen off timers");
+    memory_track_checkpoint("After screen off timers");*/
     // Initialize ELM327 module
     if (boot_mode == BOOT_MODE_WIFI_CONFIG) {
         start_wifi_ap_with_random_credentials();
+        
+        BaseType_t task_result = xTaskCreate(display_task, "display_task", DISPLAY_TASK_STACK_SIZE, NULL, DISPLAY_TASK_PRIORITY, NULL); // Higher priority
+        if (task_result != pdPASS) {
+            ESP_LOGE(TAG, "❌ Failed to create display task");
+            while (true) vTaskDelay(portMAX_DELAY);
+        } else {
+            ESP_LOGI(TAG, "✅ Display task created successfully");
+        }
         show_wlan_qr_screen();
     }
     else {

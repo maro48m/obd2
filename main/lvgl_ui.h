@@ -24,7 +24,7 @@ extern pid_display_type_t current_pid_display_type;
 // CORE UI FUNCTIONS
 // =============================================================================
 
-void init_screen();
+void init_screen(bool wifi_mode);
 void lvgl_ui_update_pid(const char *pid_name, const char *value);
 
 // =============================================================================
