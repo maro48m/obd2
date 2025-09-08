@@ -357,7 +357,7 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
         
         // Disconnect and continue testing next device
         ESP_LOGI(TAG, "⚡ Disconnecting to continue testing other devices");
-        ble_gap_terminate(active_device->conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        //ble_gap_terminate(active_device->conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         
         // DON'T call these during detection:
         // elm327_update_device_handles() ← Operational setup (later)
@@ -1771,6 +1771,7 @@ void elm327_setup_operational_device(uint16_t conn_handle,
     ESP_LOGI(TAG, "  📤 Write: %d, 📢 Notify: %d, 📖 Read: %d", 
              write_handle, notify_handle, read_handle);
     
+    elm327_set_active_device(device);
     // Set up operational handles (ELM327 module manages its own state)
     elm327_update_device_handles(conn_handle, write_handle, notify_handle, read_handle, command_format);
     

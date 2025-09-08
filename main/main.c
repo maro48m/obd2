@@ -35,6 +35,9 @@
 #endif
 
 #include "ui_types.h"
+#if CONFIG_IDF_TARGET_ESP32C3
+#include "esp_bt.h"
+#endif
 
 
 static const char *TAG = "MAIN";
@@ -83,6 +86,9 @@ static bool memory_critical_mode = false;
 static QueueHandle_t ui_command_queue = NULL;
 static SemaphoreHandle_t ui_mutex = NULL;
 
+static const char* BOOT_MODE_NAMESPACE = "boot_mode";
+static const char* BOOT_MODE_KEY = "mode";
+
 // Current PID display values
 static char current_pid_name[16] = {0};
 static char current_pid_value[16] = {0};
@@ -108,8 +114,6 @@ static void stop_wifi_ap(void);
 static void generate_random_string(char* buffer, size_t length, bool alphanumeric_only);
 static void show_wlan_qr_screen(void);
 static void wifi_ap_event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data);
-static void resume_ble_operations_after_wifi(void);
-static void pause_ble_operations_for_wifi(void);
 static void show_web_qr_screen_with_server(void);
 
 // UI command sending functions
@@ -620,28 +624,14 @@ static void init_configuration_system(void) {
 }
 
 static void handle_long_press_config_operation(void) {
-    ESP_LOGI(TAG, "📶 HANDLING LONG PRESS - SAFER BLE→WiFi TOGGLE");
-    
-    if (wifi_ap_active) {
-        ESP_LOGI(TAG, "⚠️ WiFi AP already active, stopping and restoring BLE");
-        stop_wifi_ap();
-        return;
-    }
-    else
-    {
-        // Step 1: Stop BLE operations (but keep stack running)
-        ESP_LOGI(TAG, "⏸️ Stopping BLE operations for WiFi...");
-        pause_ble_operations_for_wifi();
-        // Step 2: Start WiFi AP (should have more memory available now)
-        ESP_LOGI(TAG, "📶 Starting WiFi AP...");
-        start_wifi_ap_with_random_credentials();
-    }
-    
-    if (wifi_ap_active) {
-        show_wlan_qr_screen();
+
+    esp_err_t ret = set_boot_mode(BOOT_MODE_WIFI_CONFIG);
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "🔄 Rebooting to WiFi config mode...");
+        vTaskDelay(pdMS_TO_TICKS(1000)); // Give time for display
+        esp_restart();
     } else {
-        ESP_LOGE(TAG, "❌ WiFi AP failed to start, restoring BLE");
-        resume_ble_operations_after_wifi();
+        ESP_LOGE(TAG, "❌ Failed to set WiFi config mode");
     }
 }
 
@@ -931,6 +921,8 @@ void app_main(void) {
     ESP_ERROR_CHECK(ret);
     ESP_LOGI(TAG, "✅ NVS Flash initialized");
 
+    boot_mode_t boot_mode = get_and_clear_boot_mode();
+
     // Create UI synchronization objects
     ESP_LOGI(TAG, "🔧 Creating UI synchronization objects");
     ui_command_queue = xQueueCreate(UI_QUEUE_SIZE, sizeof(ui_command_t));
@@ -983,38 +975,44 @@ void app_main(void) {
     ESP_LOGI(TAG, "✅ Screen off timer running (%d second timeout)", SCREEN_OFF_TIMEOUT);
     memory_track_checkpoint("After screen off timers");
     // Initialize ELM327 module
-    ESP_LOGI(TAG, "🔧 Initializing ELM327 module");
-    ESP_ERROR_CHECK(elm327_init());
-    ESP_LOGI(TAG, "✅ ELM327 module ready");
-    memory_track_checkpoint("After elm init");
-    // Initialize OBD2 with response callback
-    ESP_LOGI(TAG, "🚗 Initializing OBD2 module");
-    ESP_ERROR_CHECK(obd2_init(obd2_response_cb));
-    ESP_LOGI(TAG, "✅ OBD2 module ready");
-    memory_track_checkpoint("After obd2 init");
-
-    // Initialize BLE (this will start scanning automatically)
-    ESP_LOGI(TAG, "📡 Initializing BLE module");
-    ESP_ERROR_CHECK(ble_init());
-    ESP_LOGI(TAG, "✅ BLE module ready and scanning started");
-    memory_track_checkpoint("After ble init");
-    // Create display task FIRST (it handles all LVGL operations)
-    ESP_LOGI(TAG, "🔧 Creating display task");
-    BaseType_t task_result = xTaskCreate(display_task, "display_task", DISPLAY_TASK_STACK_SIZE, NULL, DISPLAY_TASK_PRIORITY, NULL); // Higher priority
-    if (task_result != pdPASS) {
-        ESP_LOGE(TAG, "❌ Failed to create display task");
-        while (true) vTaskDelay(portMAX_DELAY);
-    } else {
-        ESP_LOGI(TAG, "✅ Display task created successfully");
+    if (boot_mode == BOOT_MODE_WIFI_CONFIG) {
+        start_wifi_ap_with_random_credentials();
+        show_wlan_qr_screen();
     }
-    memory_track_checkpoint("After display task");
-    // Create OBD2 task
-    ESP_LOGI(TAG, "🔧 Creating OBD2 task");
-    task_result = xTaskCreate(obd2_task, "obd2_task", 8192, NULL, 2, NULL); // Lower priority
-    if (task_result != pdPASS) {
-        ESP_LOGE(TAG, "❌ Failed to create OBD2 task %d",task_result);
-    } else {
-        ESP_LOGI(TAG, "✅ OBD2 task created successfully");
+    else {
+        ESP_LOGI(TAG, "🔧 Initializing ELM327 module");
+        ESP_ERROR_CHECK(elm327_init());
+        ESP_LOGI(TAG, "✅ ELM327 module ready");
+        memory_track_checkpoint("After elm init");
+        // Initialize OBD2 with response callback
+        ESP_LOGI(TAG, "🚗 Initializing OBD2 module");
+        ESP_ERROR_CHECK(obd2_init(obd2_response_cb));
+        ESP_LOGI(TAG, "✅ OBD2 module ready");
+        memory_track_checkpoint("After obd2 init");
+
+        // Initialize BLE (this will start scanning automatically)
+        ESP_LOGI(TAG, "📡 Initializing BLE module");
+        ESP_ERROR_CHECK(ble_init());
+        ESP_LOGI(TAG, "✅ BLE module ready and scanning started");
+        memory_track_checkpoint("After ble init");
+        // Create display task FIRST (it handles all LVGL operations)
+        ESP_LOGI(TAG, "🔧 Creating display task");
+        BaseType_t task_result = xTaskCreate(display_task, "display_task", DISPLAY_TASK_STACK_SIZE, NULL, DISPLAY_TASK_PRIORITY, NULL); // Higher priority
+        if (task_result != pdPASS) {
+            ESP_LOGE(TAG, "❌ Failed to create display task");
+            while (true) vTaskDelay(portMAX_DELAY);
+        } else {
+            ESP_LOGI(TAG, "✅ Display task created successfully");
+        }
+        memory_track_checkpoint("After display task");
+        // Create OBD2 task
+        ESP_LOGI(TAG, "🔧 Creating OBD2 task");
+        task_result = xTaskCreate(obd2_task, "obd2_task", 8192, NULL, 2, NULL); // Lower priority
+        if (task_result != pdPASS) {
+            ESP_LOGE(TAG, "❌ Failed to create OBD2 task %d",task_result);
+        } else {
+            ESP_LOGI(TAG, "✅ OBD2 task created successfully");
+        }
     }
     memory_track_checkpoint("After obd2 task");
     uint32_t init_complete_time = esp_timer_get_time() / 1000;
@@ -1068,8 +1066,10 @@ void app_main(void) {
             ESP_LOGI(TAG, "   Uptime: %lu.%03lu seconds", uptime / 1000, uptime % 1000);
             ESP_LOGI(TAG, "   Main loop iterations: %lu", loop_count);
             ESP_LOGI(TAG, "   Connection status: %d", current_connection_status);
-            ESP_LOGI(TAG, "   ELM327 connected: %s", elm327_is_connected() ? "YES" : "NO");
-            ESP_LOGI(TAG, "   BLE connected: %s", ble_is_connected() ? "YES" : "NO");
+            if (boot_mode == BOOT_MODE_NORMAL) {
+                ESP_LOGI(TAG, "   ELM327 connected: %s", elm327_is_connected() ? "YES" : "NO");
+                ESP_LOGI(TAG, "   BLE connected: %s", ble_is_connected() ? "YES" : "NO");
+            }
             ESP_LOGI(TAG, "   Configuration: %s", config_is_device_valid() ? "Device configured" : "Discovery mode");
             ESP_LOGI(TAG, "   Config file size: %zu bytes", config_get_file_size());
             ESP_LOGI(TAG, "   Free heap: %lu bytes", esp_get_free_heap_size());
@@ -1204,46 +1204,6 @@ static void start_wifi_ap_with_random_credentials(void) {
     ESP_LOGI(TAG, "✅ WiFi AP started successfully");
 }
 
-static void stop_wifi_ap(void) {
-    if (!wifi_ap_active) return;
-    
-    ESP_LOGI(TAG, "🛑 STOPPING WiFi AND RESTARTING BLE OPERATIONS");
-    
-    // Stop HTTP server first
-    web_server_stop();
-    
-    // Stop WiFi
-    esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_ap_event_handler);
-    esp_wifi_stop();
-    
-    vTaskDelay(pdMS_TO_TICKS(2000)); // 2 second breathing room
-    wifi_ap_active = false;
-    wifi_mode_active = false;
-    
-    // Restart BLE operations (safe since stack is still alive)
-    resume_ble_operations_after_wifi();
-    const discovered_device_t* active_device = elm327_get_active_device();
-    if (active_device && active_device->conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-        // Connection is still alive - go directly to PID display
-        ESP_LOGI(TAG, "📱 Connection maintained, showing PID display");
-        
-        // Use your existing UI command system to switch to PID screen
-        ui_command_t cmd = {0};
-        cmd.cmd_type = UI_CMD_SHOW_PID_SCREEN;
-        cmd.data.pid_screen.mode = current_pid_display_type; // Use current display type
-        send_ui_command(&cmd);
-        
-        // Also update connection status to ensure display is proper
-        update_connection_status(active_device->name, STATUS_CONNECTED);
-        
-    } else {
-        // No connection - show scanning screen  
-        ESP_LOGI(TAG, "📱 No connection, showing scanning screen");
-        send_ui_connection_update(STATUS_SCANNING, NULL, "Scanning for devices...");
-    }
-    ESP_LOGI(TAG, "✅ Back to normal operation");
-}
-
 static void generate_random_string(char* buffer, size_t length, bool alphanumeric_only) {
     const char charset[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     const size_t charset_size = strlen(charset);
@@ -1348,6 +1308,20 @@ static void wifi_ap_event_handler(void* arg, esp_event_base_t event_base, int32_
 }
 
 
+static void stop_wifi_ap(void) {
+    if (!wifi_ap_active) return;
+    
+    esp_err_t ret = set_boot_mode(BOOT_MODE_NORMAL);
+    if (ret == ESP_OK) {
+      
+        ESP_LOGI(TAG, "🔄 Rebooting to normal mode...");
+        vTaskDelay(pdMS_TO_TICKS(1000)); // Give time for display
+        esp_restart();
+    } else {
+        ESP_LOGE(TAG, "❌ Failed to set normal mode");
+    }
+}
+
 void memory_track_start(void) {
     initial_heap = esp_get_free_heap_size();
     ESP_LOGI(TAG, "🔍 MEMORY TRACKING STARTED");
@@ -1402,63 +1376,76 @@ void memory_track_detailed(const char* checkpoint_name) {
     }
 }
 
-static void pause_ble_operations_for_wifi(void) {
-    ESP_LOGI(TAG, "⏸️ PAUSING BLE OPERATIONS FOR WIFI CONFIG MODE");
-    
-    // SET THE WIFI CONFIG MODE FLAG - This prevents new BLE operations
-    wifi_mode_active = true;
-    ESP_LOGI(TAG, "🚫 WiFi config mode activated - BLE operations paused");
-    
-    // Stop any ongoing BLE scanning (but keep connections alive)
-    ESP_LOGI(TAG, "   Stopping BLE scanning...");
-    int rc = ble_gap_disc_cancel();
-    if (rc != 0 && rc != BLE_HS_EALREADY) {
-        ESP_LOGW(TAG, "   Scan cancel result: %d (may already be stopped)", rc);
-    }
-    
-    // Get current active device info for status display
-    const discovered_device_t* active_device = elm327_get_active_device();
-    if (active_device && active_device->conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-        char addr_str[18];
-        addr_to_string(&active_device->addr, addr_str, sizeof(addr_str));
-        ESP_LOGI(TAG, "   Keeping connection alive to: %s (%s)", active_device->name, addr_str);
-        ESP_LOGI(TAG, "   PID requests will pause automatically via wifi_mode_active flag");
-    } else {
-        ESP_LOGI(TAG, "   No active BLE connection to maintain");
-    }
-    
-    ESP_LOGI(TAG, "✅ BLE operations paused successfully for WiFi config mode");
-    ESP_LOGI(TAG, "   Connection maintained, stack remains active");
-}
-
-static void resume_ble_operations_after_wifi(void) {
-    ESP_LOGI(TAG, "▶️ RESUMING BLE OPERATIONS AFTER WIFI CONFIG");
-    
-    // CLEAR THE WIFI CONFIG MODE FLAG - This allows BLE to work again
-    wifi_mode_active = false;
-    ESP_LOGI(TAG, "✅ WiFi config mode deactivated - BLE operations resumed");
-    
-    // Check if we still have an active connection
-    const discovered_device_t* active_device = elm327_get_active_device();
-    if (active_device && active_device->conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-        char addr_str[18];
-        addr_to_string(&active_device->addr, addr_str, sizeof(addr_str));
-        ESP_LOGI(TAG, "✅ Connection still active: %s (%s)", active_device->name, addr_str);
-        ESP_LOGI(TAG, "   PID requests will resume automatically");
-        ESP_LOGI(TAG, "   No reconnection needed - instant restoration");
-        
-        // Optionally send a quick test command to verify connection is still good
-        // The OBD2 task will handle this automatically when it resumes
-        
-    } else {
-        ESP_LOGW(TAG, "⚠️ Connection lost during WiFi mode, starting scan");
-        ESP_LOGI(TAG, "📡 Starting BLE device scanning...");
-        start_ble_scanning();
-    }
-    
-    ESP_LOGI(TAG, "✅ BLE operations resumed successfully");
-}
 
 bool is_wifi_config_mode_active(void) {
     return wifi_mode_active;
+}
+
+
+esp_err_t set_boot_mode(boot_mode_t mode) {
+    nvs_handle_t nvs_handle;
+    esp_err_t ret;
+    
+    ESP_LOGI(TAG, "📝 Setting boot mode: %s", 
+             mode == BOOT_MODE_WIFI_CONFIG ? "WiFi Config" : "Normal BLE");
+    
+    ret = nvs_open(BOOT_MODE_NAMESPACE, NVS_READWRITE, &nvs_handle);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "❌ Failed to open NVS for boot mode: %s", esp_err_to_name(ret));
+        return ret;
+    }
+    
+    ret = nvs_set_u8(nvs_handle, BOOT_MODE_KEY, (uint8_t)mode);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "❌ Failed to set boot mode: %s", esp_err_to_name(ret));
+        nvs_close(nvs_handle);
+        return ret;
+    }
+    
+    ret = nvs_commit(nvs_handle);
+    nvs_close(nvs_handle);
+    
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "✅ Boot mode saved successfully");
+    }
+    
+    return ret;
+}
+
+boot_mode_t get_and_clear_boot_mode(void) {
+    nvs_handle_t nvs_handle;
+    esp_err_t ret;
+    uint8_t mode_value = BOOT_MODE_NORMAL;
+    
+    ret = nvs_open(BOOT_MODE_NAMESPACE, NVS_READWRITE, &nvs_handle);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "⚠️ Failed to open NVS for boot mode: %s", esp_err_to_name(ret));
+        return BOOT_MODE_NORMAL;
+    }
+    
+    // Read the boot mode
+    size_t required_size = sizeof(mode_value);
+    ret = nvs_get_u8(nvs_handle, BOOT_MODE_KEY, &mode_value);
+    if (ret == ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGI(TAG, "🔵 No boot mode set, using normal mode");
+        mode_value = BOOT_MODE_NORMAL;
+    } else if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "⚠️ Failed to read boot mode: %s", esp_err_to_name(ret));
+        mode_value = BOOT_MODE_NORMAL;
+    }
+    
+    // Clear the boot mode (one-time use)
+    if (mode_value == BOOT_MODE_WIFI_CONFIG) {
+        ESP_LOGI(TAG, "📱 WiFi config mode detected, clearing flag");
+        nvs_erase_key(nvs_handle, BOOT_MODE_KEY);
+        nvs_commit(nvs_handle);
+    }
+    
+    nvs_close(nvs_handle);
+    
+    boot_mode_t boot_mode = (boot_mode_t)mode_value;
+    ESP_LOGI(TAG, "🚀 Boot mode: %s", 
+             boot_mode == BOOT_MODE_WIFI_CONFIG ? "WiFi Config" : "Normal BLE");
+    
+    return boot_mode;
 }

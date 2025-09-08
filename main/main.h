@@ -155,6 +155,8 @@ bool is_wifi_config_mode_active(void);
 // =============================================================================
 // STATUS UPDATE FUNCTIONS
 // =============================================================================
+esp_err_t set_boot_mode(boot_mode_t mode);
+boot_mode_t get_and_clear_boot_mode(void);
 
 // Update connection status (uses connection_status_t from types.h)
 void update_connection_status(const char *name,connection_status_t status);
