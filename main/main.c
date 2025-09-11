@@ -985,6 +985,7 @@ void app_main(void) {
         } else {
             ESP_LOGI(TAG, "✅ Display task created successfully");
         }
+        vTaskDelay(pdMS_TO_TICKS(2000));  // 2 second delay
         show_wlan_qr_screen();
     }
     else {
@@ -1003,6 +1004,7 @@ void app_main(void) {
         ESP_ERROR_CHECK(ble_init());
         ESP_LOGI(TAG, "✅ BLE module ready and scanning started");
         memory_track_checkpoint("After ble init");
+        vTaskDelay(pdMS_TO_TICKS(2000));
         // Create display task FIRST (it handles all LVGL operations)
         ESP_LOGI(TAG, "🔧 Creating display task");
         BaseType_t task_result = xTaskCreate(display_task, "display_task", DISPLAY_TASK_STACK_SIZE, NULL, DISPLAY_TASK_PRIORITY, NULL); // Higher priority
@@ -1160,7 +1162,6 @@ static void start_wifi_ap_with_random_credentials(void) {
     
     // Create AP netif (existing init created STA netif)
     if (!wifi_ap_initialized) {
-      esp_netif_create_default_wifi_sta();
       esp_netif_create_default_wifi_ap();
       wifi_ap_initialized = true;
     }
@@ -1183,27 +1184,13 @@ static void start_wifi_ap_with_random_credentials(void) {
         },
     };
 
-    wifi_config_t wifi_sta_config = {
-        .sta = {
-            .ssid = "zrodlo",
-            .password = "LothLorien.#13",
-            .bssid_set = false,
-            .channel = 0,
-            .listen_interval = 0,
-            .threshold.authmode = WIFI_AUTH_WPA2_PSK,
-            .pmf_cfg = {
-                .required = false,
-            },
-        },
-    };
     
     // Copy SSID and password
     strcpy((char*)wifi_ap_config.ap.ssid, wifi_ap_ssid);
     strcpy((char*)wifi_ap_config.ap.password, wifi_ap_password);
     
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi_ap_config));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_sta_config));
     ESP_ERROR_CHECK(esp_wifi_start());
     ESP_ERROR_CHECK(esp_wifi_connect());
     memory_track_detailed("after wifi START");

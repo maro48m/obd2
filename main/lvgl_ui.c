@@ -99,6 +99,8 @@ void init_screen(bool wifi_mode) {
     if(wifi_mode){
         create_wifi_qr_screen();
         create_web_qr_screen();
+        current_screen_type = SCREEN_WIFI_QR;
+        lv_screen_load(wifi_qr_screen);
     }
     else{
         create_connection_screen();
@@ -106,19 +108,14 @@ void init_screen(bool wifi_mode) {
         create_pid_gauge_screen();
         create_pid_numeric_screen();
         create_pid_bar_screen();
+        current_screen_type = SCREEN_CONNECTION_INFO;
+        lv_screen_load(connection_screen);
+        show_connection_info_screen(STATUS_SCANNING, NULL, "Starting up...");
     }
     
     
     
     screens_initialized = true;
-    
-    // Start with connection screen
-    current_screen_type = SCREEN_CONNECTION_INFO;
-    lv_screen_load(connection_screen);
-
-    // Set initial status
-    show_connection_info_screen(STATUS_SCANNING, NULL, "Starting up...");
-    
     ESP_LOGI(LVGL_TAG, "UI initialized - all screens created and ready");
 }
 
