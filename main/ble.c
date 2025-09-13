@@ -1414,49 +1414,63 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
         }
 
         case BLE_GAP_EVENT_DISCONNECT: {
+            #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "🔌 DISCONNECTION EVENT");
             ESP_LOGI(TAG, "  Reason: %d", event->disconnect.reason);
             ESP_LOGI(TAG, "  Connection handle: %d", event->disconnect.conn.conn_handle);
-            ESP_LOGI(TAG, "  Current test device: %d/%d", current_test_device, discovered_count);
-            
-            // Clean up subscriptions for this specific device
+            ESP_LOGI(TAG, "  Was using saved device: %s", using_saved_device ? "YES" : "NO");
+            ESP_LOGI(TAG, "🧹 CLEANING UP SUBSCRIPTIONS ON DISCONNECT");
+            #endif
             ble_cleanup_all_characteristic_subscriptions(event->disconnect.conn.conn_handle);
             
-            // Reset connection state
+            // FIXED: Set connection handle first to prevent race conditions
             current_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             current_state = BLE_STATE_IDLE;
+
             
-            // Stop timers
+            // FIXED: Stop service discovery timer safely
             if (service_discovery_timer && xTimerIsTimerActive(service_discovery_timer)) {
                 xTimerStop(service_discovery_timer, pdMS_TO_TICKS(100));
             }
             
-            // Clean up ELM327 state
+            // FIXED: Call elm327_disconnect() first, then reset BLE state
             elm327_disconnect();
-            if (is_wifi_config_mode_active()){
-                return 0;
-            }
-            // 🔧 CRITICAL FIX: Only clear discovery state if we're NOT in multi-device testing
+            
+            // FIXED: Reset BLE discovery state safely
+            service_queue_count = 0;
+            current_service_discovery = 0;
+            all_services_found = false;
+            discovered_count = 0; // ADDED: Reset discovered device count
+            
+            // FIXED: Update status after cleanup
+            update_connection_status("", STATUS_ERROR);
+            
             if (using_saved_device) {
-                // For saved device mode, we can clear discovery state
-                service_queue_count = 0;
-                current_service_discovery = 0;
-                all_services_found = false;
-                discovered_count = 0;
+                #if BLE_VERBOSE_LOGS == 2
+                ESP_LOGW(TAG, "⚠️ SAVED DEVICE DISCONNECTED - STARTING RECONNECTION");
+                ESP_LOGW(TAG, "   Reason code: %d", event->disconnect.reason);
+                #endif
                 
-                // Handle saved device reconnection...
-                handle_direct_connection_failure();
-                
+                // FIXED: Use task delay instead of immediate retry
+                // Schedule reconnection from a task, not interrupt context
+                static bool reconnection_scheduled = false;
+                if (!reconnection_scheduled) {
+                    reconnection_scheduled = true;
+                    // Create a one-shot timer for reconnection instead of immediate retry
+                    TimerHandle_t reconnect_timer = xTimerCreate("reconnect", 
+                                                            pdMS_TO_TICKS(2000), 
+                                                            pdFALSE, 
+                                                            &reconnection_scheduled, 
+                                                            reconnect_timer_callback);
+                    if (reconnect_timer) {
+                        xTimerStart(reconnect_timer, 0);
+                    }
+                }
             } else {
-                // 🎯 For discovery mode: DON'T clear discovered devices during testing
-                service_queue_count = 0;
-                current_service_discovery = 0;
-                all_services_found = false;
-                // DON'T reset discovered_count = 0; ← Keep validated devices!
-                
-                // Continue testing next device or select best if done
-                ESP_LOGI(TAG, "🔄 Continuing multi-device testing sequence");
+                // FIXED: Schedule next device test instead of immediate call
                 current_test_device++;
+                // Use a small delay before testing next device
+                vTaskDelay(pdMS_TO_TICKS(100));
                 test_next_device();
             }
             
@@ -1526,7 +1540,6 @@ esp_err_t ble_deinit(void) {
         xTimerDelete(service_discovery_timer, 0);
         service_discovery_timer = NULL;
     }
-    ESP_LOGI(TAG, "   Deinitializing FreeRTOS components...");
     
     // 2. Stop the NimBLE port (this stops the host task)
     ESP_LOGI(TAG, "   Stopping NimBLE port...");
@@ -1545,8 +1558,6 @@ esp_err_t ble_deinit(void) {
     if (rc != 0) {
         ESP_LOGW(TAG, "   nimble_port_deinit returned: %d", rc);
     }
-    // 6. Deinitialize FreeRTOS components
-    nimble_port_freertos_deinit();
     
     // 5. Deinitialize HCI layer
     ESP_LOGI(TAG, "   Deinitializing HCI layer...");
@@ -1555,7 +1566,9 @@ esp_err_t ble_deinit(void) {
         ESP_LOGW(TAG, "   esp_nimble_hci_deinit returned: %s", esp_err_to_name(ret));
     }
     
-    
+    // 6. Deinitialize FreeRTOS components
+    ESP_LOGI(TAG, "   Deinitializing FreeRTOS components...");
+    nimble_port_freertos_deinit();
     
     // 7. Reset all state variables
     current_state = BLE_STATE_IDLE;
@@ -2305,13 +2318,6 @@ void ble_cleanup_all_characteristic_subscriptions(uint16_t conn_handle) {
         #endif
         return;
     }
-
-    for (int i = 0; i < discovered_count; i++) {
-        if (discovered_devices[i].conn_handle != conn_handle) {
-            ble_gap_terminate(discovered_devices[i].conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-        }
-    }
-
     
     int cleanup_count = 0;
     
@@ -2463,7 +2469,7 @@ void ble_mark_current_device_as_elm327(uint16_t conn_handle,
                                       int command_format) {
     ESP_LOGI(TAG, "🏷️ MARKING DEVICE AS ELM327");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
-    bool device_found = false;
+    
     // Find the specific device (BLE module has access to its own data)
     for (int i = 0; i < discovered_count; i++) {
         if (discovered_devices[i].conn_handle == conn_handle) {
@@ -2482,7 +2488,5 @@ void ble_mark_current_device_as_elm327(uint16_t conn_handle,
     
     // Disconnect and continue testing
     ESP_LOGI(TAG, "⚡ Disconnecting to continue testing other devices");
-    //ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-    current_test_device++;
-    test_next_device();
+    ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
 }

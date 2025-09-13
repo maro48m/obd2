@@ -65,11 +65,6 @@ extern "C" {
 // COMMON ENUMERATIONS
 // =============================================================================
 
-typedef enum {
-    BOOT_MODE_NORMAL = 0,      // Normal BLE OBD2 operation
-    BOOT_MODE_WIFI_CONFIG = 1  // WiFi configuration mode
-} boot_mode_t;
-
 // Connection and device states
 typedef enum {
     STATUS_SCANNING,
