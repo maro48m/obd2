@@ -128,6 +128,11 @@ typedef struct {
     
     bool has_elm327_service;
     uint8_t service_count;
+
+    char service_uuid[64];           // NEW: Store service UUID
+    char write_char_uuid[64];        // NEW: Store write characteristic UUID  
+    char notify_char_uuid[64];       // NEW: Store notify/response characteristic UUID
+    char read_char_uuid[64];         // NEW: Store read characteristic UUID
     
     // Working communication pair (discovered through testing)
     uint16_t working_write_handle;

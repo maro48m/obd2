@@ -806,6 +806,16 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                            (chr->properties & BLE_GATT_CHR_PROP_WRITE_NO_RSP);
             ch->can_notify = (chr->properties & BLE_GATT_CHR_PROP_NOTIFY);
             ch->can_read = (chr->properties & BLE_GATT_CHR_PROP_READ);
+
+            if (ch->can_write) {
+                strncpy(device->write_char_uuid, uuid_str, sizeof(device->write_char_uuid) - 1);
+            }
+            if (ch->can_notify) {
+                strncpy(device->notify_char_uuid, uuid_str, sizeof(device->notify_char_uuid) - 1);
+            }
+            if (ch->can_read) {
+                strncpy(device->read_char_uuid, uuid_str, sizeof(device->read_char_uuid) - 1);
+            }
             
             #if BLE_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "  [STORED] Char[%d]: handle %d, capabilities %s%s%s, UUID %s", 
@@ -1057,7 +1067,8 @@ int gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
         ESP_LOGI(TAG, "[SVC] Service found: %s (handles %d-%d)", 
                  uuid_str, service->start_handle, service->end_handle);
         #endif
-        
+
+       
         // Add to service queue for sequential characteristic discovery
         if (service_queue_count < MAX_SERVICES) {
             service_queue_t *svc = &service_queue[service_queue_count];
