@@ -1082,6 +1082,17 @@ int gatt_disc_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
             ESP_LOGI(TAG, "  [QUEUE] Added to service queue[%d]: %s", 
                      service_queue_count, uuid_str);
             #endif
+            if (strstr(uuid_str, "fff0") != NULL) {
+                for (int i = 0; i < discovered_count; i++) {
+                    if (discovered_devices[i].conn_handle == conn_handle) {
+                        strncpy(discovered_devices[i].service_uuid, uuid_str, 
+                            sizeof(discovered_devices[i].service_uuid) - 1);
+                        ESP_LOGI(TAG, "  📝 Stored service UUID in device: %s", uuid_str);
+                        break;
+                    }
+                }
+            }
+
             service_queue_count++;
         }
         
@@ -1425,11 +1436,13 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
         }
 
         case BLE_GAP_EVENT_DISCONNECT: {
-            #if BLE_VERBOSE_LOGS == 2
+            
+            #if BLE_VERBOSE_LOGS >=0
             ESP_LOGI(TAG, "🔌 DISCONNECTION EVENT");
             ESP_LOGI(TAG, "  Reason: %d", event->disconnect.reason);
             ESP_LOGI(TAG, "  Connection handle: %d", event->disconnect.conn.conn_handle);
             ESP_LOGI(TAG, "  Was using saved device: %s", using_saved_device ? "YES" : "NO");
+            ESP_LOGI(TAG, "  discovered_count BEFORE cleanup: %d", discovered_count);  // ✅ ADD THIS
             ESP_LOGI(TAG, "🧹 CLEANING UP SUBSCRIPTIONS ON DISCONNECT");
             #endif
             ble_cleanup_all_characteristic_subscriptions(event->disconnect.conn.conn_handle);
@@ -1451,7 +1464,18 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
             service_queue_count = 0;
             current_service_discovery = 0;
             all_services_found = false;
-            discovered_count = 0; // ADDED: Reset discovered device count
+            
+            bool still_testing = (discovered_count > 0 && 
+                         current_test_device < discovered_count);
+    
+            if (!using_saved_device && still_testing) {
+                ESP_LOGI(TAG, "  ✅ IN testing phase - preserving discovered_count");
+                ESP_LOGI(TAG, "     Current device: %d/%d", current_test_device + 1, discovered_count);
+                // Don't clear discovered_count!
+            } else {
+                ESP_LOGI(TAG, "  ❌ NOT in testing phase - clearing discovered_count");
+                discovered_count = 0;
+            }
             
             // FIXED: Update status after cleanup
             update_connection_status("", STATUS_ERROR);
@@ -1825,17 +1849,30 @@ void test_next_device(void) {
     ESP_LOGI(TAG, "🔄 TEST NEXT DEVICE");
     ESP_LOGI(TAG, "  Current device: %d/%d", current_test_device + 1, discovered_count);
     #endif
+    ESP_LOGI(TAG, "  📋 Devices in array:");  // ✅ ADD THIS BLOCK
+    for (int i = 0; i < discovered_count; i++) {
+        ESP_LOGI(TAG, "    [%d] '%s' - is_elm327=%s", 
+                 i, discovered_devices[i].name,
+                 discovered_devices[i].is_elm327 ? "YES" : "NO");
+    }
+    
     if (current_test_device >= discovered_count) {
         int elm327_count = 0;
+        ESP_LOGI(TAG, "  🎯 All devices tested - checking for ELM327 devices");  // ✅ ADD THIS
+        
         for (int i = 0; i < discovered_count; i++) {
+            ESP_LOGI(TAG, "    Checking device %d: is_elm327=%s",   // ✅ ADD THIS
+                     i, discovered_devices[i].is_elm327 ? "YES" : "NO");
             if (discovered_devices[i].is_elm327) {
                 elm327_count++;
             }
         }
         
+        ESP_LOGI(TAG, "  Found %d ELM327 devices", elm327_count);  // ✅ ADD THIS
+        
         if (elm327_count > 0) {
             ESP_LOGI(TAG, "🎯 All devices tested - found %d ELM327 device(s)", elm327_count);
-            select_best_elm327_device();  // ← HERE!
+            select_best_elm327_device();
         } else {
             ESP_LOGW(TAG, "❌ No ELM327 devices found, restarting scan");
             restart_scan_sequence();
@@ -1853,6 +1890,7 @@ void test_next_device(void) {
     ESP_LOGI(TAG, "  Address: %s", addr_str);
     ESP_LOGI(TAG, "  RSSI: %d dBm", device->rssi);
     #endif
+    
 
     
     current_state = BLE_STATE_CONNECTING;
@@ -1876,13 +1914,89 @@ void test_next_device(void) {
     }
 }
 
+static device_config_t create_device_config_from_discovered(const discovered_device_t *device) {
+    device_config_t config;
+    memset(&config, 0, sizeof(device_config_t));
+    
+    // Copy basic info
+    strncpy(config.device_name, device->name, sizeof(config.device_name) - 1);
+    
+    // Convert address to string format
+    char addr_str[18];
+    addr_to_string(&device->addr, addr_str, sizeof(addr_str));
+    strncpy(config.device_address, addr_str, sizeof(config.device_address) - 1);
+    
+    // Extract UUIDs from the characteristics we already discovered
+    bool service_uuid_found = false;
+    bool write_char_found = false;
+    bool response_char_found = false;
+    
+    if (strlen(device->service_uuid) > 0) {
+        strncpy(config.service_uuid, device->service_uuid, sizeof(config.service_uuid) - 1);
+        service_uuid_found = true;
+        ESP_LOGI(TAG, "  📝 Using stored service UUID from device: %s", device->service_uuid);
+    } else {
+        ESP_LOGW(TAG, "  ⚠️ No service UUID stored in device!");
+    }
+    
+    for (int i = 0; i < device->all_char_count; i++) {
+        char_info_t *ch = &device->all_characteristics[i];
+        
+        // Find write characteristic
+        if (ch->handle == device->working_write_handle) {
+            strncpy(config.write_char_uuid, ch->uuid_str, sizeof(config.write_char_uuid) - 1);
+            write_char_found = true;
+        }
+        
+        // Find response characteristic (notify or read)
+        if (device->working_notify_handle > 0 && ch->handle == device->working_notify_handle) {
+            strncpy(config.response_char_uuid, ch->uuid_str, sizeof(config.response_char_uuid) - 1);
+            config.response_method = CONFIG_RESPONSE_METHOD_NOTIFY;
+            response_char_found = true;
+        } else if (device->working_read_handle > 0 && ch->handle == device->working_read_handle) {
+            strncpy(config.response_char_uuid, ch->uuid_str, sizeof(config.response_char_uuid) - 1);
+            config.response_method = CONFIG_RESPONSE_METHOD_READ;
+            response_char_found = true;
+        }
+    }
+    
+    config.valid = (service_uuid_found && write_char_found && response_char_found);
+    
+    ESP_LOGI(TAG, "📋 Created device config from discovered device:");
+    ESP_LOGI(TAG, "   Device: %s (%s)", config.device_name, config.device_address);
+    ESP_LOGI(TAG, "   Service: %s", config.service_uuid);
+    ESP_LOGI(TAG, "   Write: %s", config.write_char_uuid);
+    ESP_LOGI(TAG, "   Response: %s (%s)", config.response_char_uuid,
+             config.response_method == CONFIG_RESPONSE_METHOD_NOTIFY ? "NOTIFY" : "READ");
+    ESP_LOGI(TAG, "   Valid: %s", config.valid ? "YES" : "NO");
+    
+    return config;
+}
+
+/*
+ * REPLACE THE ENTIRE select_best_elm327_device() FUNCTION WITH THIS:
+ */
+
 void select_best_elm327_device(void) {
+    ESP_LOGI(TAG, "🔍 SELECTING BEST ELM327 DEVICE");
+    ESP_LOGI(TAG, "  Total discovered devices: %d", discovered_count);
+    
+    ESP_LOGI(TAG, "  📋 All devices in array:");
+    for (int i = 0; i < discovered_count; i++) {
+        ESP_LOGI(TAG, "    [%d] name='%s', is_elm327=%s, rssi=%d", 
+                 i, discovered_devices[i].name,
+                 discovered_devices[i].is_elm327 ? "YES" : "NO",
+                 discovered_devices[i].rssi);
+    }
+    
     // Step 1: Find best ELM327 device by RSSI
     int best_rssi = -100;
     int best_index = -1;
     
     for (int i = 0; i < discovered_count; i++) {
         if (discovered_devices[i].is_elm327) {
+            ESP_LOGI(TAG, "  Found ELM327 device at index %d: '%s' (RSSI: %d dBm)", 
+                     i, discovered_devices[i].name, discovered_devices[i].rssi);
             if (best_index == -1 || discovered_devices[i].rssi > best_rssi) {
                 best_rssi = discovered_devices[i].rssi;
                 best_index = i;
@@ -1894,21 +2008,50 @@ void select_best_elm327_device(void) {
         ESP_LOGI(TAG, "✅ Selected best ELM327 device: '%s' (RSSI: %d dBm)", 
                  discovered_devices[best_index].name, best_rssi);
         
+        // ✅ FIX: Create device config from selected device
+        device_config_t selected_config = create_device_config_from_discovered(
+            &discovered_devices[best_index]);
+        
+        if (!selected_config.valid) {
+            ESP_LOGE(TAG, "❌ Failed to create valid config from selected device");
+            ESP_LOGE(TAG, "   This might be due to missing UUIDs in characteristics");
+            restart_scan_sequence();
+            return;
+        }
+        
+        // ✅ FIX: Save config to global saved_device_config
+        memcpy(&saved_device_config, &selected_config, sizeof(device_config_t));
+        ESP_LOGI(TAG, "✅ Device config saved to saved_device_config");
+        
         // Step 2: Clean up discovery phase memory  
         ESP_LOGI(TAG, "🧹 Cleaning up discovery phase after device selection");
         ble_cleanup_discovery_phase_after_selection(best_index);
         
-        // Step 3: Pass selected device info to ELM327 (after cleanup, device is now at index 0)
-        discovered_device_t *selected = &discovered_devices[0];
-        elm327_setup_operational_device(selected->conn_handle,
-                                      selected->working_write_handle,
-                                      selected->working_notify_handle, 
-                                      selected->working_read_handle,
-                                      selected->last_command_format,
-                                      selected);
+        // Step 3: ✅ FIX: Use existing start_direct_connection()
+        ESP_LOGI(TAG, "🎯 Reconnecting to selected device using direct connection...");
+        ESP_LOGI(TAG, "   This will use targeted GATT discovery for fast reconnection");
+        
+        if (!start_direct_connection(&saved_device_config)) {
+            ESP_LOGE(TAG, "❌ Failed to start direct connection to selected device");
+            restart_scan_sequence();
+        } else {
+            ESP_LOGI(TAG, "✅ Direct connection initiated successfully");
+            ESP_LOGI(TAG, "   Waiting for connection and targeted discovery...");
+        }
+        // That's it! The existing gap_event_handler will handle the rest:
+        //   1. Connection event → on_direct_connection_complete()
+        //   2. Adds device to discovered_devices[0]
+        //   3. Calls start_targeted_gatt_discovery()
+        //   4. Eventually calls elm327_connect_final()
         
     } else {
-        ESP_LOGW(TAG, "❌ No validated ELM327 devices found");
+        ESP_LOGW(TAG, "❌ No validated ELM327 devices found in array");
+        ESP_LOGW(TAG, "   Total devices: %d", discovered_count);
+        for (int i = 0; i < discovered_count; i++) {
+            ESP_LOGW(TAG, "   Device %d: '%s' - is_elm327=%s", 
+                     i, discovered_devices[i].name,
+                     discovered_devices[i].is_elm327 ? "YES" : "NO");
+        }
         restart_scan_sequence();
     }
 }
@@ -2480,9 +2623,14 @@ void ble_mark_current_device_as_elm327(uint16_t conn_handle,
                                       int command_format) {
     ESP_LOGI(TAG, "🏷️ MARKING DEVICE AS ELM327");
     ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
+    ESP_LOGI(TAG, "  discovered_count BEFORE marking: %d", discovered_count);  // ✅ ADD THIS
     
-    // Find the specific device (BLE module has access to its own data)
+    // Find the specific device
+    bool device_found = false;  // ✅ ADD THIS
     for (int i = 0; i < discovered_count; i++) {
+        ESP_LOGI(TAG, "  Checking device %d: handle=%d, name='%s'", i, 
+                 discovered_devices[i].conn_handle, discovered_devices[i].name);  // ✅ ADD THIS
+        
         if (discovered_devices[i].conn_handle == conn_handle) {
             discovered_devices[i].is_elm327 = true;
             discovered_devices[i].working_write_handle = write_handle;
@@ -2490,12 +2638,22 @@ void ble_mark_current_device_as_elm327(uint16_t conn_handle,
             discovered_devices[i].working_read_handle = read_handle;
             discovered_devices[i].last_command_format = command_format;
             
-            ESP_LOGI(TAG, "✅ Device '%s' marked as validated ELM327", discovered_devices[i].name);
+            ESP_LOGI(TAG, "✅ Device '%s' at index %d marked as validated ELM327", 
+                     discovered_devices[i].name, i);  // ✅ MODIFIED
             ESP_LOGI(TAG, "  📤 Write: %d, 📢 Notify: %d, 📖 Read: %d", 
                      write_handle, notify_handle, read_handle);
+            device_found = true;  // ✅ ADD THIS
             break;
         }
     }
+    
+    if (!device_found) {  // ✅ ADD THIS WHOLE BLOCK
+        ESP_LOGE(TAG, "❌ DEVICE NOT FOUND IN ARRAY!");
+        ESP_LOGE(TAG, "  Looking for handle: %d", conn_handle);
+        ESP_LOGE(TAG, "  Array has %d devices", discovered_count);
+    }
+    
+    ESP_LOGI(TAG, "  discovered_count AFTER marking: %d", discovered_count);  // ✅ ADD THIS
     
     // Disconnect and continue testing
     ESP_LOGI(TAG, "⚡ Disconnecting to continue testing other devices");
