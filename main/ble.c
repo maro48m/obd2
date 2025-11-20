@@ -337,12 +337,32 @@ static int targeted_gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt
         
         // Store in all_characteristics array for compatibility
         if (device->all_char_count < MAX_DISCOVERED_CHARACTERISTICS) {
-            int idx = device->all_char_count++;
+             int idx = device->all_char_count++;
             device->all_characteristics[idx].handle = chr->val_handle;
             device->all_characteristics[idx].properties = chr->properties;
-            strncpy(device->all_characteristics[idx].uuid_str, uuid_str, 
-                   sizeof(device->all_characteristics[idx].uuid_str) - 1);
-        }
+            char_info_t *ch = &device->all_characteristics[idx];
+            
+            ch->handle = chr->val_handle;
+            ch->properties = chr->properties;
+             strncpy(device->all_characteristics[idx].uuid_str, uuid_str, 
+                    sizeof(device->all_characteristics[idx].uuid_str) - 1);
+            
+            // CRITICAL FIX: Set capability flags based on actual BLE properties
+            // Without this, ELM327 testing will fail because it can't find writable characteristics
+            ch->can_write = (chr->properties & BLE_GATT_CHR_PROP_WRITE) || 
+                           (chr->properties & BLE_GATT_CHR_PROP_WRITE_NO_RSP);
+            ch->can_notify = (chr->properties & BLE_GATT_CHR_PROP_NOTIFY);
+            ch->can_read = (chr->properties & BLE_GATT_CHR_PROP_READ);
+            
+            #if BLE_VERBOSE_LOGS == 2
+            ESP_LOGI(TAG, "  [STORED] Char[%d]: handle %d, capabilities %s%s%s, UUID %s", 
+                     idx, ch->handle,
+                     ch->can_write ? "W" : "-",
+                     ch->can_notify ? "N" : "-", 
+                     ch->can_read ? "R" : "-",
+                     ch->uuid_str);
+            #endif
+         } 
         
     } else if (error->status == BLE_HS_EDONE) {
         #if BLE_VERBOSE_LOGS == 2
@@ -825,6 +845,12 @@ int gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
                      ch->can_read ? "R" : "-",
                      ch->uuid_str);
             #endif
+
+            if (device->all_char_count == 0 && current_service_discovery < service_queue_count) {
+                strncpy(device->service_uuid, service_queue[current_service_discovery].uuid_str,
+                       sizeof(device->service_uuid) - 1);
+                device->service_uuid[sizeof(device->service_uuid) - 1] = '\0';
+            }
         }
         
     } else if (error->status == BLE_HS_EDONE) {
@@ -2636,8 +2662,27 @@ void ble_mark_current_device_as_elm327(uint16_t conn_handle,
     ESP_LOGI(TAG, "  discovered_count AFTER marking: %d", discovered_count);  // ✅ ADD THIS
     
     // Disconnect and continue testing
-    ESP_LOGI(TAG, "⚡ Disconnecting to continue testing other devices");
-    ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+    if (using_saved_device) {
+        // Saved device validated - stay connected and proceed to initialization
+        ESP_LOGI(TAG, "✅ SAVED DEVICE VALIDATED - STAYING CONNECTED");
+        current_state = BLE_STATE_CONNECTED;
+        
+        // Find and use the marked device
+        for (int i = 0; i < discovered_count; i++) {
+            if (discovered_devices[i].conn_handle == conn_handle) {
+                elm327_connect_final(&discovered_devices[i]);
+                return;
+            }
+        }
+        // Fallback
+        if (discovered_count > 0) {
+            elm327_connect_final(&discovered_devices[0]);
+        }
+    } else {
+        // Discovery mode - disconnect to test more devices
+        ESP_LOGI(TAG, "⚡ Disconnecting to continue testing other devices");
+        ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+    }
 }
 
 static void handle_selection_reconnection_disconnect(void) {

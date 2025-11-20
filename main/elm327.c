@@ -356,8 +356,8 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
                                      write_handle, notify_handle, read_handle, command_format);
         
         // Disconnect and continue testing next device
-        ESP_LOGI(TAG, "⚡ Disconnecting to continue testing other devices");
-        ble_gap_terminate(active_device->conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        //ESP_LOGI(TAG, "⚡ Disconnecting to continue testing other devices");
+        //ble_gap_terminate(active_device->conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         
         // DON'T call these during detection:
         // elm327_update_device_handles() ← Operational setup (later)
@@ -1086,6 +1086,7 @@ static void send_next_init_command(void) {
         ESP_LOGI(TAG, "✅ ELM327 initialization complete");
         #endif
         current_state = ELM327_STATE_READY;
+        device_validated = true;
         waiting_for_response = false;
         
         // Stop response timer if running
@@ -1607,15 +1608,18 @@ device_config_t create_config_from_device(const discovered_device_t* device) {
     #if ELM327_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "  📱 Device: %s (%s)", config.device_name, config.device_address);
     #endif
-    // Find service UUID using the working write handle
-    bool service_found = find_service_uuid_for_handle(device->working_write_handle, 
-                                                     config.service_uuid, 
-                                                     sizeof(config.service_uuid));
+    // Find service UUID
+    bool service_found = false;
+    if (device->service_uuid[0] != '\0') {
+        strncpy(config.service_uuid, device->service_uuid, sizeof(config.service_uuid) - 1);
+        config.service_uuid[sizeof(config.service_uuid) - 1] = '\0';
+        service_found = true;
+    }
     #if ELM327_VERBOSE_LOGS == 2
     if (service_found) {
         ESP_LOGI(TAG, "  🔧 Service: %s", config.service_uuid);
     } else {
-        ESP_LOGW(TAG, "  ⚠️ Service UUID not found for write handle %d", device->working_write_handle);
+        ESP_LOGW(TAG, "  ⚠️ Service UUID not available in discovered device");
     }
     #endif
     
