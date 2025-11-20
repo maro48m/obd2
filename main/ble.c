@@ -1973,21 +1973,8 @@ static device_config_t create_device_config_from_discovered(const discovered_dev
     return config;
 }
 
-/*
- * REPLACE THE ENTIRE select_best_elm327_device() FUNCTION WITH THIS:
- */
-
 void select_best_elm327_device(void) {
-    ESP_LOGI(TAG, "🔍 SELECTING BEST ELM327 DEVICE");
-    ESP_LOGI(TAG, "  Total discovered devices: %d", discovered_count);
-    
-    ESP_LOGI(TAG, "  📋 All devices in array:");
-    for (int i = 0; i < discovered_count; i++) {
-        ESP_LOGI(TAG, "    [%d] name='%s', is_elm327=%s, rssi=%d", 
-                 i, discovered_devices[i].name,
-                 discovered_devices[i].is_elm327 ? "YES" : "NO",
-                 discovered_devices[i].rssi);
-    }
+    ESP_LOGI(TAG, "🎯 SELECT_BEST_ELM327_DEVICE");
     
     // Step 1: Find best ELM327 device by RSSI
     int best_rssi = -100;
@@ -1995,8 +1982,6 @@ void select_best_elm327_device(void) {
     
     for (int i = 0; i < discovered_count; i++) {
         if (discovered_devices[i].is_elm327) {
-            ESP_LOGI(TAG, "  Found ELM327 device at index %d: '%s' (RSSI: %d dBm)", 
-                     i, discovered_devices[i].name, discovered_devices[i].rssi);
             if (best_index == -1 || discovered_devices[i].rssi > best_rssi) {
                 best_rssi = discovered_devices[i].rssi;
                 best_index = i;
@@ -2004,54 +1989,57 @@ void select_best_elm327_device(void) {
         }
     }
     
-    if (best_index != -1) {
-        ESP_LOGI(TAG, "✅ Selected best ELM327 device: '%s' (RSSI: %d dBm)", 
-                 discovered_devices[best_index].name, best_rssi);
-        
-        // ✅ FIX: Create device config from selected device
-        device_config_t selected_config = create_device_config_from_discovered(
-            &discovered_devices[best_index]);
-        
-        if (!selected_config.valid) {
-            ESP_LOGE(TAG, "❌ Failed to create valid config from selected device");
-            ESP_LOGE(TAG, "   This might be due to missing UUIDs in characteristics");
-            restart_scan_sequence();
-            return;
-        }
-        
-        // ✅ FIX: Save config to global saved_device_config
-        memcpy(&saved_device_config, &selected_config, sizeof(device_config_t));
-        ESP_LOGI(TAG, "✅ Device config saved to saved_device_config");
-        
-        // Step 2: Clean up discovery phase memory  
-        ESP_LOGI(TAG, "🧹 Cleaning up discovery phase after device selection");
-        ble_cleanup_discovery_phase_after_selection(best_index);
-        
-        // Step 3: ✅ FIX: Use existing start_direct_connection()
-        ESP_LOGI(TAG, "🎯 Reconnecting to selected device using direct connection...");
-        ESP_LOGI(TAG, "   This will use targeted GATT discovery for fast reconnection");
-        
-        if (!start_direct_connection(&saved_device_config)) {
-            ESP_LOGE(TAG, "❌ Failed to start direct connection to selected device");
-            restart_scan_sequence();
-        } else {
-            ESP_LOGI(TAG, "✅ Direct connection initiated successfully");
-            ESP_LOGI(TAG, "   Waiting for connection and targeted discovery...");
-        }
-        // That's it! The existing gap_event_handler will handle the rest:
-        //   1. Connection event → on_direct_connection_complete()
-        //   2. Adds device to discovered_devices[0]
-        //   3. Calls start_targeted_gatt_discovery()
-        //   4. Eventually calls elm327_connect_final()
-        
-    } else {
-        ESP_LOGW(TAG, "❌ No validated ELM327 devices found in array");
-        ESP_LOGW(TAG, "   Total devices: %d", discovered_count);
-        for (int i = 0; i < discovered_count; i++) {
-            ESP_LOGW(TAG, "   Device %d: '%s' - is_elm327=%s", 
-                     i, discovered_devices[i].name,
-                     discovered_devices[i].is_elm327 ? "YES" : "NO");
-        }
+    if (best_index == -1) {
+        ESP_LOGW(TAG, "❌ No validated ELM327 devices found");
+        restart_scan_sequence();
+        return;
+    }
+    
+    ESP_LOGI(TAG, "✅ Selected best ELM327 device: '%s' (RSSI: %d dBm)", 
+             discovered_devices[best_index].name, best_rssi);
+    
+    // Step 2: Create configuration from selected device (BEFORE cleanup!)
+    ESP_LOGI(TAG, "💾 Creating device configuration from test results");
+    device_config_t selected_config = create_config_from_device(&discovered_devices[best_index]);
+    
+    if (!selected_config.valid) {
+        ESP_LOGE(TAG, "❌ Failed to create valid configuration from device");
+        restart_scan_sequence();
+        return;
+    }
+    
+    ESP_LOGI(TAG, "📋 Selected device configuration:");
+    ESP_LOGI(TAG, "   Name: %s", selected_config.device_name);
+    ESP_LOGI(TAG, "   Address: %s", selected_config.device_address);
+    ESP_LOGI(TAG, "   Service: %s", selected_config.service_uuid);
+    ESP_LOGI(TAG, "   Write: %s", selected_config.write_char_uuid);
+    ESP_LOGI(TAG, "   Response: %s", selected_config.response_char_uuid);
+    ESP_LOGI(TAG, "   Method: %s", config_response_method_to_string(selected_config.response_method));
+    
+    // Step 3: Clean up all test connections
+    ESP_LOGI(TAG, "🧹 Cleaning up all test connections");
+    ble_cleanup_discovery_phase_after_selection(best_index);
+    
+    // Step 4: Copy configuration to saved_device_config for reconnection
+    ESP_LOGI(TAG, "📥 Saving configuration for reconnection");
+    memcpy(&saved_device_config, &selected_config, sizeof(device_config_t));
+    
+    // Step 5: Clear discovered devices array (will be repopulated during reconnection)
+    ESP_LOGI(TAG, "🗑️ Clearing discovered devices array");
+    discovered_count = 0;
+    current_test_device = 0;
+    
+    // Step 6: Set flag to use saved device mode for reconnection
+    ESP_LOGI(TAG, "🔄 Switching to saved device reconnection mode");
+    using_saved_device = true;
+    direct_connection_attempts = 0;
+    
+    // Step 7: Initiate fresh connection with saved config
+    ESP_LOGI(TAG, "🔌 Starting fresh connection to selected device");
+    if (!start_direct_connection(&saved_device_config)) {
+        ESP_LOGE(TAG, "❌ Failed to start connection to selected device");
+        // Reset and try again
+        using_saved_device = false;
         restart_scan_sequence();
     }
 }
@@ -2122,9 +2110,8 @@ void ble_cleanup_discovery_phase_after_selection(int selected_index) {
             }
         }
         
-        // Disconnect the device if still connected
-        if (device->conn_handle != BLE_HS_CONN_HANDLE_NONE && 
-            device->conn_handle != selected_conn_handle) {
+        // Disconnect the device if connected (including selected device!)
+        if (device->conn_handle != BLE_HS_CONN_HANDLE_NONE) {
             #if BLE_VERBOSE_LOGS == 2
             ESP_LOGD(TAG, "      ⚡ Disconnecting device");
             #endif
@@ -2143,28 +2130,21 @@ void ble_cleanup_discovery_phase_after_selection(int selected_index) {
     #endif
     vTaskDelay(pdMS_TO_TICKS(200));
     
-    // Step 3: Compact discovered_devices array to only contain selected device
+    // Step 3: Clear ALL devices from array (will be repopulated on reconnection)
     #if BLE_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  📦 Compacting discovered devices array");
+    ESP_LOGI(TAG, "  📦 Clearing discovered devices array (reconnection will repopulate)");
     #endif
     
-    if (selected_index != 0) {
-        // Move selected device to index 0
-        discovered_devices[0] = *selected_device;
-        #if BLE_VERBOSE_LOGS == 2
-        ESP_LOGD(TAG, "    Moved selected device from index %d to index 0", selected_index);
-        #endif
-    }
+    int old_discovered_count = discovered_count;
     
-    // Clear all other entries
-    for (int i = 1; i < discovered_count; i++) {
+    // Clear ALL entries (including selected)
+    for (int i = 0; i < discovered_count; i++) {
         memset(&discovered_devices[i], 0, sizeof(discovered_device_t));
     }
     
-    // Update counts
-    int old_discovered_count = discovered_count;
-    discovered_count = 1; // Only the selected device remains
-    current_test_device = 0; // Reset to first (and only) device
+    // Update counts - array is now empty
+    discovered_count = 0;
+    current_test_device = 0;
     
     // Step 4: Clean up service discovery data
     #if BLE_VERBOSE_LOGS == 2
@@ -2658,4 +2638,18 @@ void ble_mark_current_device_as_elm327(uint16_t conn_handle,
     // Disconnect and continue testing
     ESP_LOGI(TAG, "⚡ Disconnecting to continue testing other devices");
     ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+}
+
+static void handle_selection_reconnection_disconnect(void) {
+    #if BLE_VERBOSE_LOGS == 2
+    ESP_LOGI(TAG, "🔄 SELECTION RECONNECTION DISCONNECT");
+    ESP_LOGI(TAG, "   This is expected - cleaning up test connections");
+    #endif
+    
+    // Reset connection state
+    current_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    current_state = BLE_STATE_IDLE;
+    
+    // Don't restart scan - we're in the middle of reconnection
+    // The select_best_elm327_device() function will handle reconnection
 }

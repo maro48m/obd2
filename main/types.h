@@ -16,7 +16,7 @@ extern "C" {
 // =============================================================================
 
 #define OBD2_VERBOSE_LOGS 0
-#define ELM327_VERBOSE_LOGS 0
+#define ELM327_VERBOSE_LOGS 2
 #define BLE_VERBOSE_LOGS 2
 #define LVGL_VERBOSE_LOGS 0
 #define MAIN_VERBOSE_LOGS 0

@@ -1757,32 +1757,3 @@ void elm327_cleanup_device_buffers_for_handle(uint16_t conn_handle) {
              buffers_cleared, universal_buffer_count);
     #endif
 }
-
-
-
-void elm327_setup_operational_device(uint16_t conn_handle,
-                                   uint16_t write_handle,
-                                   uint16_t notify_handle, 
-                                   uint16_t read_handle,
-                                   int command_format,
-                                   const discovered_device_t* device) {
-    ESP_LOGI(TAG, "🔧 SETTING UP ELM327 DEVICE FOR OPERATIONAL USE");
-    ESP_LOGI(TAG, "  Device: '%s'", device->name);
-    ESP_LOGI(TAG, "  📤 Write: %d, 📢 Notify: %d, 📖 Read: %d", 
-             write_handle, notify_handle, read_handle);
-    
-    // Set up operational handles (ELM327 module manages its own state)
-    elm327_update_device_handles(conn_handle, write_handle, notify_handle, read_handle, command_format);
-    
-    // Set ELM327 internal state variables (only ELM327 module touches these)
-    device_validated = true;
-    current_state = ELM327_STATE_READY;
-    
-    // Set up final BLE subscriptions  
-    ble_subscribe_to_final_characteristic(conn_handle, notify_handle, read_handle);
-    
-    // Proceed to final connection initialization
-    elm327_connect_final((void*)device);
-    
-    ESP_LOGI(TAG, "🎉 ELM327 device ready for operational use");
-}

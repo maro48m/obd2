@@ -73,5 +73,6 @@
     "esp_lcd_st77916.h": "c",
     "esp_nimble_hci.h": "c"
   },
-  "idf.gitPathWin": "C:\\Users\\Marek\\.espressif\\tools\\idf-git\\2.39.2\\cmd\\git.exe"
+  "idf.gitPathWin": "C:\\Users\\Marek\\.espressif\\tools\\idf-git\\2.39.2\\cmd\\git.exe",
+  "idf.pythonInstallPath": "C:\\Users\\Marek\\.espressif\\tools\\idf-python\\3.11.2\\python.exe"
 }
