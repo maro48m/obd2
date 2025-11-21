@@ -683,6 +683,13 @@ void update_connection_status(const char *name,connection_status_t status) {
                        sizeof(error_cmd.data.no_device.message) - 1);
                 send_ui_command(&error_cmd);
                 break;
+                
+            case STATUS_RECONNECTING:
+                ESP_LOGI(TAG, "🔄 Status: RECONNECTING");
+                // Don't change screen - just log and keep current screen
+                // Optionally show a subtle indicator
+                send_ui_connection_update(STATUS_RECONNECTING, name, "Reconnecting...");
+                break;
         }
     }
 }

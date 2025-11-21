@@ -71,7 +71,8 @@ typedef enum {
     STATUS_CONNECTING, 
     STATUS_TESTING,
     STATUS_CONNECTED,
-    STATUS_ERROR
+    STATUS_ERROR,
+    STATUS_RECONNECTING
 } connection_status_t;
 
 // BLE connection states

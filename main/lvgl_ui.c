@@ -415,6 +415,10 @@ void show_connection_info_screen(connection_status_t status, const char* device_
         
         transition_to_screen(SCREEN_CONNECTION_INFO);
     }
+
+    if (status == STATUS_RECONNECTING) {
+        return;
+    }
     
     // These are very lightweight - just text updates
     if (connection_status_label) {
@@ -521,6 +525,7 @@ static const char* connection_status_to_string(connection_status_t status) {
         case STATUS_TESTING: return "Testowania...";
         case STATUS_CONNECTED: return "Polaczone";
         case STATUS_ERROR: return "Blad polaczenia";
+        case STATUS_RECONNECTING: return "Ponowne łączenie...";
         default: return "Nieznany status";
     }
 }

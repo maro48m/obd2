@@ -1503,8 +1503,11 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
                 discovered_count = 0;
             }
             
-            // FIXED: Update status after cleanup
-            update_connection_status("", STATUS_ERROR);
+            if (using_saved_device || current_state == BLE_STATE_TESTING_ELM327) {
+                update_connection_status("", STATUS_RECONNECTING);
+            } else {
+                update_connection_status("", STATUS_ERROR);
+            }
             
             if (using_saved_device) {
                 #if BLE_VERBOSE_LOGS == 2
