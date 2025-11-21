@@ -1097,7 +1097,7 @@ static void send_next_init_command(void) {
         ESP_LOGI(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
         ESP_LOGI(TAG, "🎉 ELM327 READY FOR OBD2 COMMANDS");
         #endif
-        update_connection_status(active_device->name, STATUS_CONNECTED);
+        //update_connection_status(active_device->name, STATUS_CONNECTED);
     }
 }
 

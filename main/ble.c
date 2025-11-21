@@ -1473,12 +1473,11 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
             #endif
             ble_cleanup_all_characteristic_subscriptions(event->disconnect.conn.conn_handle);
             
-            // FIXED: Set connection handle first to prevent race conditions
+            bool was_testing = (current_state == BLE_STATE_TESTING_ELM327);
             current_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             current_state = BLE_STATE_IDLE;
 
             
-            // FIXED: Stop service discovery timer safely
             if (service_discovery_timer && xTimerIsTimerActive(service_discovery_timer)) {
                 xTimerStop(service_discovery_timer, pdMS_TO_TICKS(100));
             }
@@ -1503,7 +1502,7 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
                 discovered_count = 0;
             }
             
-            if (using_saved_device || current_state == BLE_STATE_TESTING_ELM327) {
+            if (using_saved_device || still_testing) {
                 update_connection_status("", STATUS_RECONNECTING);
             } else {
                 update_connection_status("", STATUS_ERROR);

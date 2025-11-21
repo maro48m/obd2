@@ -654,11 +654,11 @@ void update_connection_status(const char *name,connection_status_t status) {
         // Handle different status updates via UI commands
         switch (status) {
             case STATUS_SCANNING:
-                send_ui_connection_update(STATUS_SCANNING, NULL, "Scanning for devices...");
+                send_ui_connection_update(STATUS_SCANNING, NULL, "Szukanie...");
                 break;
                 
             case STATUS_CONNECTING:
-                send_ui_connection_update(STATUS_CONNECTING, name, "Connecting...");
+                send_ui_connection_update(STATUS_CONNECTING, name, "Łączenie...");
                 break;
                 
             case STATUS_TESTING:
@@ -667,7 +667,7 @@ void update_connection_status(const char *name,connection_status_t status) {
                 
             case STATUS_CONNECTED:
                 ESP_LOGI(TAG, "✅ Status: CONNECTED");
-                send_ui_connection_update(STATUS_CONNECTED, name, "Connected! Switching to gauge...");
+                send_ui_connection_update(STATUS_CONNECTED, name, "Połączono!...");
                 // Send command to switch to gauge screen
                 ui_command_t cmd = {0};
                 cmd.cmd_type = UI_CMD_SHOW_PID_SCREEN;
@@ -746,6 +746,8 @@ void obd2_task(void *arg) {
             // Wait a bit more to ensure ELM327 is fully initialized
             ESP_LOGI(TAG, "⏳ Waiting 2 seconds for ELM327 initialization");
             vTaskDelay(pdMS_TO_TICKS(2000));
+
+            update_connection_status("", STATUS_CONNECTED);
         }
         
         #if MAIN_VERBOSE_LOGS == 2
