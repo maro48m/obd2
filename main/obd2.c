@@ -13,6 +13,13 @@
 
 static obd2_response_cb_t response_callback = NULL;
 
+#define DEFAULT_BROADCAST_HEADER "7DF"
+#define HEADER_RESPONSE_WAIT_MS 150  // Time to wait for AT SH OK response
+
+static char current_active_header[8] = DEFAULT_BROADCAST_HEADER;
+static bool header_change_pending = false;
+static uint32_t last_header_change_time = 0;
+
 // Default ELM327 settings (after ATZ reset)
 static elm327_config_t elm327_state = {
     .echo_enabled = true,       // Default: ATE1 (echo ON)
@@ -55,6 +62,10 @@ static void parse_auxiliary_io(const char *value, char *output, size_t output_si
 static void parse_oxygen_sensors_present_2bank(const char *value, char *output, size_t output_size);
 static void parse_emission_requirements(const char *value, char *output, size_t output_size);
 static void parse_max_values_record(const char *value, char *output, size_t output_size);
+
+static bool needs_header_change(const pid_info_t *pid_info);
+static esp_err_t send_header_change_command(const char *new_header);
+static const char* get_effective_header(const pid_info_t *pid_info);
 
 // Comprehensive OBD-II PID table using enhanced structure
 static pid_info_t pid_table[] = {
@@ -768,7 +779,31 @@ esp_err_t obd2_send_pid_by_index(size_t index) {
     ESP_LOGI(TAG, "    Unit: %s", pid_info->unit);
     #endif
     
-  
+    // =========================================================================
+    // HEADER MANAGEMENT - Check if header change is needed
+    // =========================================================================
+    if (needs_header_change(pid_info)) {
+        const char* required_header = get_effective_header(pid_info);
+        
+        #if OBD2_VERBOSE_LOGS > 0
+        ESP_LOGI(TAG, "   🔄 HEADER CHANGE REQUIRED");
+        ESP_LOGI(TAG, "      From: %s", current_active_header);
+        ESP_LOGI(TAG, "      To: %s", required_header);
+        #endif
+        
+        esp_err_t header_result = send_header_change_command(required_header);
+        if (header_result != ESP_OK) {
+            ESP_LOGE(TAG, "   ❌ Header change failed, aborting PID request");
+            return header_result;
+        }
+    } else {
+        #if OBD2_VERBOSE_LOGS == 2
+        ESP_LOGI(TAG, "   ✅ Header already correct (%s), no change needed", 
+                 current_active_header);
+        #endif
+    }
+
+
     const char *pid = pid_info->request_pid;
     esp_err_t result = obd2_send_pid(pid);
     
@@ -1665,5 +1700,108 @@ static void parse_max_values_record(const char *value, char *output, size_t outp
         }
     } else {
         snprintf(output, output_size, "Parse Error");
+    }
+}
+
+static const char* get_effective_header(const pid_info_t *pid_info) {
+    if (pid_info && pid_info->header && strlen(pid_info->header) > 0) {
+        return pid_info->header;
+    }
+    return DEFAULT_BROADCAST_HEADER;
+}
+
+
+static bool needs_header_change(const pid_info_t *pid_info) {
+    const char* required_header = get_effective_header(pid_info);
+    return strcmp(current_active_header, required_header) != 0;
+}
+
+static esp_err_t send_header_change_command(const char *new_header) {
+    if (!new_header || strlen(new_header) == 0 || strlen(new_header) > 7) {
+        ESP_LOGE(TAG, "❌ Invalid header: %s", new_header ? new_header : "NULL");
+        return ESP_ERR_INVALID_ARG;
+    }
+    
+    char header_cmd[16];
+    snprintf(header_cmd, sizeof(header_cmd), "ATSH%s\r", new_header);
+    
+    #if OBD2_VERBOSE_LOGS > 0
+    ESP_LOGI(TAG, "📡 HEADER CHANGE REQUEST");
+    ESP_LOGI(TAG, "   Current header: %s", current_active_header);
+    ESP_LOGI(TAG, "   New header: %s", new_header);
+    ESP_LOGI(TAG, "   Command: '%s'", header_cmd);
+    #endif
+    
+    esp_err_t ret = elm327_send_command(header_cmd, strlen(header_cmd));
+    
+    if (ret == ESP_OK) {
+        header_change_pending = true;
+        last_header_change_time = esp_timer_get_time() / 1000;
+        
+        #if OBD2_VERBOSE_LOGS > 0
+        ESP_LOGI(TAG, "   ✅ Header change command sent, waiting for response...");
+        #endif
+        
+        // Wait for ELM327 to process the command
+        // The ELM327 will respond with "OK" which will be processed asynchronously
+        // We add a small delay to ensure the command is processed before sending PID
+        vTaskDelay(pdMS_TO_TICKS(HEADER_RESPONSE_WAIT_MS));
+        
+        // Update our tracked header state
+        // Note: In a more robust implementation, we'd verify the OK response
+        strncpy(current_active_header, new_header, sizeof(current_active_header) - 1);
+        current_active_header[sizeof(current_active_header) - 1] = '\0';
+        header_change_pending = false;
+        
+        #if OBD2_VERBOSE_LOGS > 0
+        ESP_LOGI(TAG, "   ✅ Header updated to: %s", current_active_header);
+        #endif
+    } else {
+        ESP_LOGE(TAG, "   ❌ Failed to send header change: %s", esp_err_to_name(ret));
+    }
+    
+    return ret;
+}
+
+esp_err_t obd2_reset_header_to_default(void) {
+    if (strcmp(current_active_header, DEFAULT_BROADCAST_HEADER) == 0) {
+        #if OBD2_VERBOSE_LOGS == 2
+        ESP_LOGI(TAG, "📡 Header already at default (%s), no change needed", 
+                 DEFAULT_BROADCAST_HEADER);
+        #endif
+        return ESP_OK;
+    }
+    
+    return send_header_change_command(DEFAULT_BROADCAST_HEADER);
+}
+
+const char* obd2_get_current_header(void) {
+    return current_active_header;
+}
+
+bool obd2_is_header_change_pending(void) {
+    return header_change_pending;
+}
+
+void obd2_init_header_state(void) {
+    strncpy(current_active_header, DEFAULT_BROADCAST_HEADER, 
+            sizeof(current_active_header) - 1);
+    current_active_header[sizeof(current_active_header) - 1] = '\0';
+    header_change_pending = false;
+    last_header_change_time = 0;
+    
+    #if OBD2_VERBOSE_LOGS > 0
+    ESP_LOGI(TAG, "📡 Header state initialized to: %s", current_active_header);
+    #endif
+}
+
+void obd2_set_header_state(const char *header) {
+    if (header && strlen(header) > 0 && strlen(header) < sizeof(current_active_header)) {
+        strncpy(current_active_header, header, sizeof(current_active_header) - 1);
+        current_active_header[sizeof(current_active_header) - 1] = '\0';
+        
+        #if OBD2_VERBOSE_LOGS > 0
+        ESP_LOGI(TAG, "📡 Header state manually set to: %s", current_active_header);
+        #endif
     }
 }

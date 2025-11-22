@@ -91,6 +91,12 @@ bool obd2_is_pid_supported(size_t index);
 bool obd2_is_pid_custom(size_t index);
 size_t obd2_find_pid_by_request(const char* request_pid);
 size_t obd2_get_supported_pid_count(void);
+
+esp_err_t obd2_reset_header_to_default(void);
+const char* obd2_get_current_header(void);
+bool obd2_is_header_change_pending(void);
+void obd2_init_header_state(void);
+void obd2_set_header_state(const char *header);
 #ifdef __cplusplus
 }
 #endif

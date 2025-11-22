@@ -703,7 +703,25 @@ void obd2_task(void *arg) {
     uint32_t last_cleanup_time = 0;
     
     // Get PID count from OBD2 module
+
     size_t total_pids = obd2_get_pid_count();
+
+    static bool use_custom = false;  // Toggle flag
+    
+    // Find indices once
+    static size_t rpm_idx = SIZE_MAX;
+    static size_t trans_idx = SIZE_MAX;
+    
+    if (rpm_idx == SIZE_MAX) {
+        rpm_idx = obd2_find_pid_by_request("010C");      // Standard PID
+        trans_idx = obd2_find_pid_by_request("2180");    // Custom PID (7E1)
+    }
+    
+    // In your main loop, instead of:
+    // int pid_index = 15;
+    
+    // Use:
+    
     
     ESP_LOGI(TAG, "🚗 OBD2 TASK STARTED");
     ESP_LOGI(TAG, "   Available PIDs: %zu", total_pids);
@@ -763,6 +781,10 @@ void obd2_task(void *arg) {
         ESP_LOGI(TAG, "   Free heap: %lu bytes", esp_get_free_heap_size());
         ESP_LOGI(TAG, "   Memory critical mode: %s", memory_critical_mode ? "YES" : "NO");
         #endif
+
+        size_t pid_index = use_custom ? trans_idx : rpm_idx;
+        use_custom = !use_custom;
+
         // Send PID request
         esp_err_t ret = obd2_send_pid_by_index(pid_index);
         if (ret != ESP_OK) {
