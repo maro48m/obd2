@@ -1031,7 +1031,7 @@ void app_main(void) {
     memory_track_checkpoint("After ble init");
     // Create display task FIRST (it handles all LVGL operations)
     ESP_LOGI(TAG, "🔧 Creating display task");
-    BaseType_t task_result = xTaskCreate(display_task, "display_task", DISPLAY_TASK_STACK_SIZE, NULL, DISPLAY_TASK_PRIORITY, NULL); // Higher priority
+    BaseType_t task_result = xTaskCreatePinnedToCore(display_task, "display_task", DISPLAY_TASK_STACK_SIZE, NULL, DISPLAY_TASK_PRIORITY, NULL,1); // Higher priority
     if (task_result != pdPASS) {
         ESP_LOGE(TAG, "❌ Failed to create display task");
         while (true) vTaskDelay(portMAX_DELAY);
@@ -1041,7 +1041,7 @@ void app_main(void) {
     memory_track_checkpoint("After display task");
     // Create OBD2 task
     ESP_LOGI(TAG, "🔧 Creating OBD2 task");
-    task_result = xTaskCreate(obd2_task, "obd2_task", 8192, NULL, 2, NULL); // Lower priority
+    task_result = xTaskCreatePinnedToCore(obd2_task, "obd2_task", 8192, NULL, 5, NULL, 0); // Lower priority
     if (task_result != pdPASS) {
         ESP_LOGE(TAG, "❌ Failed to create OBD2 task %d",task_result);
     } else {
