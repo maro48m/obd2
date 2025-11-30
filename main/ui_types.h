@@ -36,6 +36,13 @@ typedef struct {
     uint32_t last_touch_time;
     bool long_press_triggered;
     bool config_operation_pending;
+
+    // Swipe detection fields
+    int16_t press_start_x;
+    int16_t press_start_y;
+    int16_t last_x;
+    int16_t last_y;
+    bool swipe_detected;
 } touch_state_t;
 
 // Debug state tracking for LCD display

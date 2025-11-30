@@ -94,24 +94,32 @@ esp_err_t config_load(void) {
 }
 
 esp_err_t config_save(void) {
-    ESP_LOGI(TAG, "💾 SAVING CONFIGURATION TO STORAGE");
+    ESP_LOGI(TAG, "💾 SAVING CONFIGURATION TO PERSISTENT STORAGE");
     
     if (!g_config_manager.initialized) {
         ESP_LOGE(TAG, "❌ Configuration not initialized");
         return ESP_ERR_INVALID_STATE;
     }
     
-    // Update timestamp
-    g_config_manager.device.last_updated = esp_timer_get_time() / 1000;
+    ESP_LOGI(TAG, "📊 Configuration to save:");
+    ESP_LOGI(TAG, "   Device: %s (%s)", g_config_manager.device.device_name, 
+             g_config_manager.device.device_address);
+    ESP_LOGI(TAG, "   Display PIDs: %d", g_config_manager.display_list_count);
+    ESP_LOGI(TAG, "   Custom PIDs: %d", g_config_manager.custom_pids_count);
+    ESP_LOGI(TAG, "   Active index: %d", g_config_manager.active_pid_index);
     
+    // Write complete configuration (device + PIDs)
     esp_err_t ret = write_config_to_file(&g_config_manager.device);
-    if (ret != ESP_OK) {
+    
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "✅ CONFIGURATION SAVED SUCCESSFULLY");
+        ESP_LOGI(TAG, "   File: %s", g_config_manager.config_file_path);
+        ESP_LOGI(TAG, "   Size: %zu bytes", config_get_file_size());
+    } else {
         ESP_LOGE(TAG, "❌ Failed to save configuration: %s", esp_err_to_name(ret));
-        return ret;
     }
     
-    ESP_LOGI(TAG, "✅ Configuration saved successfully");
-    return ESP_OK;
+    return ret;
 }
 
 void save_current_device_to_config(void) {
@@ -511,19 +519,87 @@ static esp_err_t read_config_from_file(device_config_t* config) {
 }
 
 static cJSON* device_config_to_json(const device_config_t* config) {
+    ESP_LOGI(TAG, "🔄 Converting configuration to JSON (with PID config)");
+    
     cJSON* json = cJSON_CreateObject();
     if (!json) {
+        ESP_LOGE(TAG, "❌ Failed to create JSON object");
         return NULL;
     }
     
+    // Device configuration
     cJSON_AddBoolToObject(json, "valid", config->valid);
     cJSON_AddStringToObject(json, "device_name", config->device_name);
     cJSON_AddStringToObject(json, "device_address", config->device_address);
     cJSON_AddStringToObject(json, "service_uuid", config->service_uuid);
     cJSON_AddStringToObject(json, "write_char_uuid", config->write_char_uuid);
     cJSON_AddStringToObject(json, "response_char_uuid", config->response_char_uuid);
-    cJSON_AddStringToObject(json, "response_method", config_response_method_to_string(config->response_method));
+    cJSON_AddStringToObject(json, "response_method", 
+                            config_response_method_to_string(config->response_method));
     cJSON_AddNumberToObject(json, "last_updated", config->last_updated);
+    
+    // ADD PID CONFIGURATION HERE
+    cJSON* pid_config = cJSON_CreateObject();
+    if (pid_config) {
+        // Add display list
+        cJSON* display_list_array = cJSON_CreateArray();
+        if (display_list_array) {
+            for (int i = 0; i < g_config_manager.display_list_count; i++) {
+                cJSON* display_item = cJSON_CreateObject();
+                if (display_item) {
+                    const pid_display_config_t* display = &g_config_manager.display_list[i];
+                    cJSON_AddNumberToObject(display_item, "pid_index", display->pid_table_index);
+                    
+                    const char* display_type_str = 
+                        display->display_type == PID_DISPLAY_GAUGE ? "gauge" :
+                        display->display_type == PID_DISPLAY_NUMERIC ? "numeric" : "bar";
+                    cJSON_AddStringToObject(display_item, "display_type", display_type_str);
+                    
+                    cJSON_AddNumberToObject(display_item, "update_interval", display->update_interval_ms);
+                    cJSON_AddItemToArray(display_list_array, display_item);
+                }
+            }
+            cJSON_AddItemToObject(pid_config, "display_list", display_list_array);
+        }
+        
+        // Add custom PIDs
+        cJSON* custom_pids_array = cJSON_CreateArray();
+        if (custom_pids_array) {
+            for (int i = 0; i < g_config_manager.custom_pids_count; i++) {
+                cJSON* custom_item = cJSON_CreateObject();
+                if (custom_item) {
+                    const pid_info_t* custom = &g_config_manager.custom_pids[i];
+                    cJSON_AddStringToObject(custom_item, "name", custom->name);
+                    cJSON_AddStringToObject(custom_item, "request_pid", custom->request_pid);
+                    cJSON_AddStringToObject(custom_item, "response_pid", custom->response_pid);
+                    cJSON_AddStringToObject(custom_item, "unit", custom->unit);
+                    cJSON_AddStringToObject(custom_item, "header", custom->header);
+                    cJSON_AddNumberToObject(custom_item, "data_bytes", custom->data_bytes);
+                    cJSON_AddNumberToObject(custom_item, "pre_offset", custom->pre_offset);
+                    cJSON_AddNumberToObject(custom_item, "scale", custom->scale);
+                    cJSON_AddNumberToObject(custom_item, "post_offset", custom->post_offset);
+                    cJSON_AddNumberToObject(custom_item, "decimal_places", custom->decimal_places);
+                    cJSON_AddNumberToObject(custom_item, "min_value", custom->min_value);
+                    cJSON_AddNumberToObject(custom_item, "max_value", custom->max_value);
+                    cJSON_AddNumberToObject(custom_item, "label_scale_factor", custom->label_scale_factor);
+                    cJSON_AddBoolToObject(custom_item, "is_supported", custom->is_supported);
+                    cJSON_AddItemToArray(custom_pids_array, custom_item);
+                }
+            }
+            cJSON_AddItemToObject(pid_config, "custom_pids", custom_pids_array);
+        }
+        
+        // Add active PID index
+        cJSON_AddNumberToObject(pid_config, "active_pid_index", g_config_manager.active_pid_index);
+        
+        // Add PID config to main JSON
+        cJSON_AddItemToObject(json, "pid_config", pid_config);
+        
+        ESP_LOGI(TAG, "✅ PID configuration added to JSON");
+        ESP_LOGI(TAG, "   Display list: %d PIDs", g_config_manager.display_list_count);
+        ESP_LOGI(TAG, "   Custom PIDs: %d", g_config_manager.custom_pids_count);
+        ESP_LOGI(TAG, "   Active index: %d", g_config_manager.active_pid_index);
+    }
     
     return json;
 }
@@ -1157,5 +1233,83 @@ esp_err_t config_update_custom_pid(cJSON *update_data) {
     ESP_LOGI(TAG, "✅ Updated custom PID: %s (%s)", pid->request_pid, pid->name);
     
     // Save configuration
+    return config_save();
+}
+
+uint8_t config_get_active_pid_index(void) {
+    if (!g_config_manager.initialized) {
+        ESP_LOGW(TAG, "⚠️ Configuration not initialized - returning index 0");
+        return 0;
+    }
+    
+    // Ensure index is within bounds
+    if (g_config_manager.active_pid_index >= g_config_manager.display_list_count) {
+        ESP_LOGW(TAG, "⚠️ Active PID index %d out of range (count: %d), resetting to 0",
+                 g_config_manager.active_pid_index, g_config_manager.display_list_count);
+        g_config_manager.active_pid_index = 0;
+    }
+    
+    return g_config_manager.active_pid_index;
+}
+
+esp_err_t config_set_active_pid_index(uint8_t index) {
+    if (!g_config_manager.initialized) {
+        ESP_LOGE(TAG, "❌ Configuration not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    if (g_config_manager.display_list_count == 0) {
+        ESP_LOGW(TAG, "⚠️ No PIDs in display list, cannot set active index");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    if (index >= g_config_manager.display_list_count) {
+        ESP_LOGE(TAG, "❌ Index %d out of range (count: %d)", index, g_config_manager.display_list_count);
+        return ESP_ERR_INVALID_ARG;
+    }
+    
+    ESP_LOGI(TAG, "🔄 Setting active PID index: %d -> %d", g_config_manager.active_pid_index, index);
+    g_config_manager.active_pid_index = index;
+    
+    // Save to persistent storage
+    return config_save();
+}
+
+esp_err_t config_cycle_active_pid(bool forward) {
+    if (!g_config_manager.initialized) {
+        ESP_LOGE(TAG, "❌ Configuration not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    if (g_config_manager.display_list_count == 0) {
+        ESP_LOGW(TAG, "⚠️ No PIDs in display list, cannot cycle");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    uint8_t old_index = g_config_manager.active_pid_index;
+    
+    if (forward) {
+        // Cycle forward (next PID)
+        g_config_manager.active_pid_index = (g_config_manager.active_pid_index + 1) % g_config_manager.display_list_count;
+    } else {
+        // Cycle backward (previous PID)
+        if (g_config_manager.active_pid_index == 0) {
+            g_config_manager.active_pid_index = g_config_manager.display_list_count - 1;
+        } else {
+            g_config_manager.active_pid_index--;
+        }
+    }
+    
+    ESP_LOGI(TAG, "🔄 PID cycle: %d -> %d (%s)", old_index, g_config_manager.active_pid_index, 
+             forward ? "forward" : "backward");
+    
+    // Get PID info for logging
+    const pid_display_config_t *display_config = &g_config_manager.display_list[g_config_manager.active_pid_index];
+    pid_info_t *pid_info = obd2_get_pid_info(display_config->pid_table_index);
+    if (pid_info) {
+        ESP_LOGI(TAG, "📊 Now showing: %s (%s)", pid_info->name, pid_info->request_pid);
+    }
+    
+    // Save to persistent storage
     return config_save();
 }

@@ -61,7 +61,11 @@ static bool has_saved_device = false;
 #define UI_QUEUE_SIZE 10
 
 
-#define DISPLAY_TASK_PRIORITY 4 
+#define DISPLAY_TASK_PRIORITY 10
+
+#define SWIPE_THRESHOLD_VERTICAL 50    // Minimum vertical distance for swipe (pixels)
+#define SWIPE_THRESHOLD_HORIZONTAL 30  // Maximum horizontal drift allowed (pixels)
+#define SWIPE_MAX_DURATION_MS 1000
 
 static size_t initial_heap = 0;
 
@@ -272,6 +276,54 @@ void lvgl_port_update_callback(lv_display_t *disp) {
     }
 }
 
+static void cycle_to_next_pid(bool forward) {
+    ESP_LOGI(TAG, "🔄 CYCLING TO %s PID", forward ? "NEXT" : "PREVIOUS");
+    
+    // Check if we have any PIDs configured
+    uint8_t display_count = config_get_display_list_count();
+    if (display_count == 0) {
+        ESP_LOGW(TAG, "⚠️ No PIDs configured in display list");
+        return;
+    }
+    
+    // Cycle to next/previous PID
+    esp_err_t ret = config_cycle_active_pid(forward);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "❌ Failed to cycle PID: %s", esp_err_to_name(ret));
+        return;
+    }
+    
+    // Get the new active PID info
+    uint8_t active_index = config_get_active_pid_index();
+    const pid_display_config_t *display_list = config_get_display_list();
+    if (!display_list) {
+        ESP_LOGE(TAG, "❌ Display list is NULL");
+        return;
+    }
+    
+    const pid_display_config_t *display_config = &display_list[active_index];
+    pid_info_t *pid_info = obd2_get_pid_info(display_config->pid_table_index);
+    
+    if (!pid_info) {
+        ESP_LOGE(TAG, "❌ Failed to get PID info for index %d", display_config->pid_table_index);
+        return;
+    }
+    
+    ESP_LOGI(TAG, "📊 Switched to PID: %s (%s)", pid_info->name, pid_info->request_pid);
+    ESP_LOGI(TAG, "   Display type: %s", 
+             display_config->display_type == PID_DISPLAY_GAUGE ? "GAUGE" :
+             display_config->display_type == PID_DISPLAY_NUMERIC ? "NUMERIC" : "BAR");
+    
+    // Transition to appropriate screen type
+    show_pid_display_screen(display_config->display_type);
+    
+    // Request the new PID immediately
+    if (elm327_is_connected()) {
+        ESP_LOGI(TAG, "📤 Requesting new PID: %s", pid_info->request_pid);
+        obd2_send_pid_by_index(display_config->pid_table_index);
+    }
+}
+
 void touch_lcd_cb(lv_indev_t *indev, lv_indev_data_t *data) {
     uint16_t x[1] = {0};
     uint16_t y[1] = {0};
@@ -287,23 +339,47 @@ void touch_lcd_cb(lv_indev_t *indev, lv_indev_data_t *data) {
         data->point.y = y[0];
         data->state = LV_INDEV_STATE_PRESSED;
         
-        // Handle long press detection
+        // Handle press start
         if (!touch_state.is_pressed) {
             // Start of new press
             touch_state.is_pressed = true;
             touch_state.press_start_time = now;
+            touch_state.press_start_x = x[0];
+            touch_state.press_start_y = y[0];
+            touch_state.last_x = x[0];
+            touch_state.last_y = y[0];
             touch_state.long_press_triggered = false;
             touch_state.config_operation_pending = false;
+            touch_state.swipe_detected = false;
             
-            ESP_LOGI(TAG, "👆 TOUCH START");
-            ESP_LOGI(TAG, "   Position: (%d, %d)", x[0], y[0]);
-            ESP_LOGI(TAG, "   Starting long press detection...");
+            ESP_LOGI(TAG, "👆 TOUCH START at (%d, %d)", x[0], y[0]);
         } else {
-            // Continuing press - check for long press
+            // Update current position
+            touch_state.last_x = x[0];
+            touch_state.last_y = y[0];
+            
             uint32_t press_duration = now - touch_state.press_start_time;
             
-            if (press_duration >= LONG_PRESS_THRESHOLD_MS && !touch_state.long_press_triggered) {
-                // Long press detected!
+            // Check for swipe gesture (only if not already detected and not a long press)
+            if (!touch_state.swipe_detected && press_duration < SWIPE_MAX_DURATION_MS) {
+                int16_t delta_y = y[0] - touch_state.press_start_y;
+                int16_t delta_x = abs(x[0] - touch_state.press_start_x);
+                
+                // Detect vertical swipe: significant Y movement, minimal X movement
+                if (abs(delta_y) > SWIPE_THRESHOLD_VERTICAL && delta_x < SWIPE_THRESHOLD_HORIZONTAL) {
+                    touch_state.swipe_detected = true;
+                    
+                    bool swipe_down = (delta_y > 0);
+                    ESP_LOGI(TAG, "👆 SWIPE DETECTED: %s (ΔY=%d, ΔX=%d)", 
+                             swipe_down ? "DOWN" : "UP", delta_y, delta_x);
+                    
+                    // Swipe down = next PID, swipe up = previous PID
+                    cycle_to_next_pid(swipe_down);
+                }
+            }
+            
+            // Check for long press (only if no swipe detected)
+            if (!touch_state.swipe_detected && press_duration >= LONG_PRESS_THRESHOLD_MS && !touch_state.long_press_triggered) {
                 touch_state.long_press_triggered = true;
                 touch_state.config_operation_pending = true;
                 
@@ -311,8 +387,8 @@ void touch_lcd_cb(lv_indev_t *indev, lv_indev_data_t *data) {
                 ESP_LOGI(TAG, "   Duration: %lu ms", press_duration);
                 ESP_LOGI(TAG, "   Will perform config operation on release");
                 
-                // Show visual feedback via UI command
-                //send_ui_pid_update("Long Press", "Config Operation");
+                // Show visual feedback
+                lvgl_ui_update_pid("Long Press", "Config Operation");
             }
         }
         
@@ -336,15 +412,16 @@ void touch_lcd_cb(lv_indev_t *indev, lv_indev_data_t *data) {
             
             ESP_LOGI(TAG, "👆 TOUCH RELEASE");
             ESP_LOGI(TAG, "   Total press duration: %lu ms", press_duration);
+            ESP_LOGI(TAG, "   Swipe detected: %s", touch_state.swipe_detected ? "YES" : "NO");
             ESP_LOGI(TAG, "   Long press triggered: %s", touch_state.long_press_triggered ? "YES" : "NO");
             
             if (touch_state.config_operation_pending) {
                 // Perform config operation
                 ESP_LOGI(TAG, "⚙️ Executing config operation...");
                 handle_long_press_config_operation();
-            } else if (press_duration > 1000) {
-                // Regular long press but not config operation
-                ESP_LOGI(TAG, "🔄 Regular long press - toggling view");
+            } else if (!touch_state.swipe_detected && press_duration > 1000) {
+                // Regular long press but not config operation (and not a swipe)
+                ESP_LOGI(TAG, "🔄 Regular long press - toggling debug view");
                 debug_info.show_debug = !debug_info.show_debug;
             }
             
@@ -352,6 +429,7 @@ void touch_lcd_cb(lv_indev_t *indev, lv_indev_data_t *data) {
             touch_state.is_pressed = false;
             touch_state.long_press_triggered = false;
             touch_state.config_operation_pending = false;
+            touch_state.swipe_detected = false;
         }
     }
 }
@@ -695,48 +773,30 @@ void update_connection_status(const char *name,connection_status_t status) {
 }
 
 void obd2_task(void *arg) {
-    int pid_index = 15;  // Keep at 15 - application queries only one specific PID
     int connection_check_count = 0;
     int successful_requests = 0;
     int failed_requests = 0;
     uint32_t task_start_time = esp_timer_get_time() / 1000;
     uint32_t last_cleanup_time = 0;
     
-    // Get PID count from OBD2 module
-
+    // Get PID count from OBD2 module (for logging)
     size_t total_pids = obd2_get_pid_count();
-
-    static bool use_custom = false;  // Toggle flag
-    
-    // Find indices once
-    static size_t rpm_idx = SIZE_MAX;
-    static size_t trans_idx = SIZE_MAX;
-    
-    if (rpm_idx == SIZE_MAX) {
-        rpm_idx = obd2_find_pid_by_request("010C");      // Standard PID
-        trans_idx = obd2_find_pid_by_request("2180");    // Custom PID (7E1)
-    }
-    
-    // In your main loop, instead of:
-    // int pid_index = 15;
-    
-    // Use:
-    
     
     ESP_LOGI(TAG, "🚗 OBD2 TASK STARTED");
-    ESP_LOGI(TAG, "   Available PIDs: %zu", total_pids);
+    ESP_LOGI(TAG, "   Total available PIDs: %zu", total_pids);
     ESP_LOGI(TAG, "   Task start time: %lu ms", task_start_time);
-    ESP_LOGI(TAG, "   Memory critical mode: %s", memory_critical_mode ? "ENABLED" : "DISABLED");
-    ESP_LOGI(TAG, "   Single PID mode: Using PID index %d only", pid_index);
+    ESP_LOGI(TAG, "   Memory critical mode: %s", memory_critical_mode ? "YES" : "NO");
     
     while (true) {
-        monitor_system_health();
-        if (wifi_mode_active){
-          vTaskDelay(pdMS_TO_TICKS(1000));
-          continue;
-        }
         uint32_t current_time = esp_timer_get_time() / 1000;
         uint32_t task_runtime = current_time - task_start_time;
+        
+        // Periodic heap cleanup
+        if (current_time - last_cleanup_time > 60000) {
+            ESP_LOGI(TAG, "🧹 Periodic heap cleanup");
+            heap_caps_check_integrity_all(true);
+            last_cleanup_time = current_time;
+        }
         
         if (!elm327_is_connected()) {
             connection_check_count++;
@@ -764,60 +824,84 @@ void obd2_task(void *arg) {
             // Wait a bit more to ensure ELM327 is fully initialized
             ESP_LOGI(TAG, "⏳ Waiting 2 seconds for ELM327 initialization");
             vTaskDelay(pdMS_TO_TICKS(2000));
-
-            update_connection_status("", STATUS_CONNECTED);
         }
         
-        #if MAIN_VERBOSE_LOGS == 2
+        // Get display list from configuration
+        uint8_t display_count = config_get_display_list_count();
+        const pid_display_config_t *display_list = config_get_display_list();
+        
+        if (display_count == 0 || !display_list) {
+            // No PIDs configured - wait and log periodically
+            if (successful_requests + failed_requests == 0 || (successful_requests + failed_requests) % 10 == 0) {
+                ESP_LOGW(TAG, "⚠️ NO PIDS CONFIGURED");
+                ESP_LOGW(TAG, "   Please configure PIDs via web interface");
+                ESP_LOGW(TAG, "   Waiting for configuration...");
+            }
+            vTaskDelay(pdMS_TO_TICKS(5000));
+            continue;
+        }
+        
+        // Get current active PID from configuration
+        uint8_t active_index = config_get_active_pid_index();
+        
+        // Ensure active index is valid
+        if (active_index >= display_count) {
+            ESP_LOGW(TAG, "⚠️ Active PID index %d out of range, resetting to 0", active_index);
+            config_set_active_pid_index(0);
+            active_index = 0;
+        }
+        
+        const pid_display_config_t *current_display = &display_list[active_index];
+        size_t pid_table_index = current_display->pid_table_index;
+        
+        // Get PID info
+        pid_info_t *pid_info = obd2_get_pid_info(pid_table_index);
+        if (!pid_info) {
+            ESP_LOGE(TAG, "❌ Invalid PID table index: %zu", pid_table_index);
+            vTaskDelay(pdMS_TO_TICKS(3000));
+            continue;
+        }
+        
+        const char *current_pid_request = pid_info->request_pid;
+        const char *current_pid_name = pid_info->name;
+        
         ESP_LOGI(TAG, "📤 SENDING PID REQUEST");
         ESP_LOGI(TAG, "   Request #%d", successful_requests + failed_requests + 1);
         ESP_LOGI(TAG, "   PID: %s (%s)", current_pid_request, current_pid_name);
-        ESP_LOGI(TAG, "   PID index: %d (single PID mode)", pid_index);
+        ESP_LOGI(TAG, "   Display index: %d/%d", active_index, display_count - 1);
+        ESP_LOGI(TAG, "   PID table index: %zu/%zu", pid_table_index, total_pids - 1);
+        ESP_LOGI(TAG, "   Display type: %s", 
+                 current_display->display_type == PID_DISPLAY_GAUGE ? "GAUGE" :
+                 current_display->display_type == PID_DISPLAY_NUMERIC ? "NUMERIC" : "BAR");
         ESP_LOGI(TAG, "   Success rate: %d/%d (%.1f%%)", 
                  successful_requests, 
                  successful_requests + failed_requests,
                  (successful_requests + failed_requests > 0) ? 
                  (100.0 * successful_requests / (successful_requests + failed_requests)) : 0.0);
-        ESP_LOGI(TAG, "   Free heap: %lu bytes", esp_get_free_heap_size());
-        ESP_LOGI(TAG, "   Memory critical mode: %s", memory_critical_mode ? "YES" : "NO");
-        #endif
-
-        size_t pid_index = use_custom ? trans_idx : rpm_idx;
-        use_custom = !use_custom;
-
+        
         // Send PID request
-        esp_err_t ret = obd2_send_pid_by_index(pid_index);
+        esp_err_t ret = obd2_send_pid_by_index(pid_table_index);
         if (ret != ESP_OK) {
             failed_requests++;
-            #if MAIN_VERBOSE_LOGS ==2
             ESP_LOGE(TAG, "❌ PID REQUEST FAILED");
             ESP_LOGE(TAG, "   PID: %s (%s)", current_pid_request, current_pid_name);
             ESP_LOGE(TAG, "   Error: %s", esp_err_to_name(ret));
             ESP_LOGE(TAG, "   Total failures: %d", failed_requests);
-            #endif
         } else {
             successful_requests++;
-            #if MAIN_VERBOSE_LOGS == 2
             ESP_LOGI(TAG, "✅ PID REQUEST SENT");
             ESP_LOGI(TAG, "   PID: %s (%s)", current_pid_request, current_pid_name);
             ESP_LOGI(TAG, "   Total successful: %d", successful_requests);
-            #endif
         }
         
-        // Periodic memory cleanup (every 30 seconds)
-        if (current_time - last_cleanup_time > 30000) {
-            #if MAIN_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "🧹 Performing periodic memory cleanup");
-            #endif
-            cleanup_memory();
-            last_cleanup_time = current_time;
-        }
+        // NOTE: PID cycling is now done via touch swipes (cycle_to_next_pid)
+        // We stay on the same PID until user swipes to change it
         
-        // Wait before next request
-        #if MAIN_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "⏳ Waiting 1 second before next request");
-        #endif
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        // Wait before next request (use configured interval or default)
+        uint32_t wait_ms = current_display->update_interval_ms > 0 ? 
+                           current_display->update_interval_ms : 3000;
+        ESP_LOGI(TAG, "⏳ Waiting %lu ms before next request", wait_ms);
+        vTaskDelay(pdMS_TO_TICKS(wait_ms));
     }
 }
 
