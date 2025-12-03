@@ -582,6 +582,7 @@ static cJSON* device_config_to_json(const device_config_t* config) {
                     cJSON_AddNumberToObject(custom_item, "min_value", custom->min_value);
                     cJSON_AddNumberToObject(custom_item, "max_value", custom->max_value);
                     cJSON_AddNumberToObject(custom_item, "label_scale_factor", custom->label_scale_factor);
+                    cJSON_AddNumberToObject(custom_item, "needle_scale_factor", custom->needle_scale_factor);
                     cJSON_AddBoolToObject(custom_item, "is_supported", custom->is_supported);
                     cJSON_AddItemToArray(custom_pids_array, custom_item);
                 }
@@ -849,6 +850,11 @@ static esp_err_t load_pid_config_from_json(const cJSON* pid_config, config_manag
                 }
                 if ((field = cJSON_GetObjectItem(pid_item, "scale_factor")) && cJSON_IsNumber(field)) {
                     custom->label_scale_factor = field->valuedouble;
+                }
+                if ((field = cJSON_GetObjectItem(pid_item, "needle_scale_factor")) && cJSON_IsNumber(field)) {
+                    custom->needle_scale_factor = field->valuedouble;
+                } else {
+                    custom->needle_scale_factor = 1.0;  // Default if not specified
                 }
                 // Set other fields with defaults
                 custom->data_bytes = 2;

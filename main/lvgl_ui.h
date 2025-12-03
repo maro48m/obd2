@@ -25,7 +25,9 @@ extern pid_display_type_t current_pid_display_type;
 // =============================================================================
 
 void init_screen();
-void lvgl_ui_update_pid(const char *pid_name, const char *value);
+void lvgl_ui_update_pid(const char *pid_name, const char *value,
+                        const char *unit, float min_val, float max_val,
+                        float label_scale, float needle_scale);
 
 // =============================================================================
 // SCREEN MANAGEMENT FUNCTIONS
@@ -43,9 +45,11 @@ void show_web_qr_screen(const char* url, void (*exit_callback)(void));
 // PID UPDATE FUNCTIONS FOR SPECIFIC DISPLAY TYPES
 // =============================================================================
 
-void update_pid_gauge(const char *pid_name, const char *value, float min_val, float max_val);
+void update_pid_gauge(const char *pid_name, const char *value,
+                     float min_val, float max_val, float label_scale, float needle_scale);
 void update_pid_numeric(const char *pid_name, const char *value, const char *unit);
-void update_pid_bar(const char *pid_name, const char *value, float min_val, float max_val);
+void update_pid_bar(const char *pid_name, const char *value,
+                   float min_val, float max_val, float label_scale, float needle_scale);
 
 // =============================================================================
 // SCREEN TRANSITION FUNCTIONS

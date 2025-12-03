@@ -98,6 +98,11 @@ typedef struct {
         struct {
             char name[32];
             char value[32];
+            char unit[16];              // "rpm", "°C", "%", etc.
+            float min_value;            // For gauge/bar range
+            float max_value;            // For gauge/bar range
+            float label_scale_factor;   // For gauge label scaling (e.g., 0.001 = x1000)
+            float needle_scale_factor;  // For needle positioning (e.g., 0.1 = x10)
         } pid_value;
         struct {
             char message[128];

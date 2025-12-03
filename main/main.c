@@ -98,7 +98,7 @@ static void clear_device_config(void);
 
 static void send_ui_command(const ui_command_t *cmd);
 static void send_ui_connection_update(connection_status_t status, const char* device_name, const char* details);
-static void send_ui_pid_update(const char* name, const char* value);
+static void send_ui_pid_update(size_t pid_index, const char* name, const char* value);
 
 
 
@@ -148,14 +148,36 @@ static void send_ui_connection_update(connection_status_t status, const char* de
     send_ui_command(&cmd);
 }
 
-static void send_ui_pid_update(const char* name, const char* value) {
+static void send_ui_pid_update(size_t pid_index, const char* name, const char* value) {
     if (!name || !value) return;
-    
+
     ui_command_t cmd = {0};
     cmd.cmd_type = UI_CMD_UPDATE_PID_VALUE;
+
+    // Copy name and value
     strncpy(cmd.data.pid_value.name, name, sizeof(cmd.data.pid_value.name) - 1);
     strncpy(cmd.data.pid_value.value, value, sizeof(cmd.data.pid_value.value) - 1);
-    
+
+    // Look up and add PID metadata
+    if (pid_index != SIZE_MAX) {
+        pid_info_t *pid_info = obd2_get_pid_info(pid_index);
+        if (pid_info) {
+            strncpy(cmd.data.pid_value.unit, pid_info->unit ? pid_info->unit : "",
+                    sizeof(cmd.data.pid_value.unit) - 1);
+            cmd.data.pid_value.min_value = pid_info->min_value;
+            cmd.data.pid_value.max_value = pid_info->max_value;
+            cmd.data.pid_value.label_scale_factor = pid_info->label_scale_factor;
+            cmd.data.pid_value.needle_scale_factor = pid_info->needle_scale_factor;
+        }
+    } else {
+        // Error/unknown PID - use safe defaults
+        cmd.data.pid_value.unit[0] = '\0';
+        cmd.data.pid_value.min_value = 0.0f;
+        cmd.data.pid_value.max_value = 100.0f;
+        cmd.data.pid_value.label_scale_factor = 1.0f;
+        cmd.data.pid_value.needle_scale_factor = 1.0f;
+    }
+
     send_ui_command(&cmd);
 }
 
@@ -386,9 +408,9 @@ void touch_lcd_cb(lv_indev_t *indev, lv_indev_data_t *data) {
                 ESP_LOGI(TAG, "🔥 LONG PRESS DETECTED!");
                 ESP_LOGI(TAG, "   Duration: %lu ms", press_duration);
                 ESP_LOGI(TAG, "   Will perform config operation on release");
-                
+
                 // Show visual feedback
-                lvgl_ui_update_pid("Long Press", "Config Operation");
+                lvgl_ui_update_pid("Long Press", "Config Operation", "", 0.0f, 100.0f, 1.0f, 1.0f);
             }
         }
         
@@ -746,10 +768,27 @@ void update_connection_status(const char *name,connection_status_t status) {
             case STATUS_CONNECTED:
                 ESP_LOGI(TAG, "✅ Status: CONNECTED");
                 send_ui_connection_update(STATUS_CONNECTED, name, "Połączono!...");
-                // Send command to switch to gauge screen
+
+                // Get the configured display type for the active PID
+                pid_display_type_t display_type = PID_DISPLAY_GAUGE;  // Default fallback
+
+                uint8_t display_count = config_get_display_list_count();
+                if (display_count > 0) {
+                    uint8_t active_index = config_get_active_pid_index();
+                    const pid_display_config_t *display_list = config_get_display_list();
+
+                    if (display_list && active_index < display_count) {
+                        display_type = display_list[active_index].display_type;
+                        ESP_LOGI(TAG, "Using configured display type: %s",
+                                 display_type == PID_DISPLAY_GAUGE ? "GAUGE" :
+                                 display_type == PID_DISPLAY_NUMERIC ? "NUMERIC" : "BAR");
+                    }
+                }
+
+                // Send command to switch to configured screen type
                 ui_command_t cmd = {0};
                 cmd.cmd_type = UI_CMD_SHOW_PID_SCREEN;
-                cmd.data.pid_screen.mode = PID_DISPLAY_GAUGE;
+                cmd.data.pid_screen.mode = display_type;
                 send_ui_command(&cmd);
                 break;
                 
@@ -905,7 +944,7 @@ void obd2_task(void *arg) {
     }
 }
 
-void obd2_response_cb(const char *pid, const char *value) {
+void obd2_response_cb(size_t pid_index, const char *pid, const char *value) {
     #if MAIN_VERBOSE_LOGS == 2
     ESP_LOGI(TAG, "📊 OBD2 Response: %s = %s", pid ? pid : "Unknown", value ? value : "No data");
     #endif
@@ -913,14 +952,14 @@ void obd2_response_cb(const char *pid, const char *value) {
     // Update debug info
     snprintf(debug_info.current_status, sizeof(debug_info.current_status), "Data: %s", value ? value : "None");
     debug_info.last_status_update = esp_timer_get_time() / 1000;
-    
+
     if (current_connection_status != STATUS_CONNECTED) {
         update_connection_status("", STATUS_CONNECTED);
     }
 
     // Update UI via command queue (thread-safe)
     if (pid && value) {
-        send_ui_pid_update(pid, value);
+        send_ui_pid_update(pid_index, pid, value);
     }
 
     clear_obd2_static_buffers();
@@ -979,9 +1018,15 @@ void display_task(void *arg) {
                         current_pid_name[sizeof(current_pid_name) - 1] = '\0';
                         strncpy(current_pid_value, cmd.data.pid_value.value, sizeof(current_pid_value) - 1);
                         current_pid_value[sizeof(current_pid_value) - 1] = '\0';
-                        
-                        // Update UI
-                        lvgl_ui_update_pid(current_pid_name, current_pid_value);
+
+                        // Pass metadata to UI
+                        lvgl_ui_update_pid(current_pid_name,
+                                          current_pid_value,
+                                          cmd.data.pid_value.unit,
+                                          cmd.data.pid_value.min_value,
+                                          cmd.data.pid_value.max_value,
+                                          cmd.data.pid_value.label_scale_factor,
+                                          cmd.data.pid_value.needle_scale_factor);
                         break;
                         
                     case UI_CMD_SHOW_NO_DEVICE_SCREEN:

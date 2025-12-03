@@ -15,7 +15,7 @@ extern "C" {
 // COMMON CONFIGURATION CONSTANTS
 // =============================================================================
 
-#define OBD2_VERBOSE_LOGS 2
+#define OBD2_VERBOSE_LOGS 0
 #define ELM327_VERBOSE_LOGS 0
 #define BLE_VERBOSE_LOGS 0
 #define LVGL_VERBOSE_LOGS 0
@@ -215,8 +215,9 @@ typedef struct {
     bool is_supported;
 
     float min_value;              // NEW: Minimum expected value (for gauges/bars)
-    float max_value;              // NEW: Maximum expected value (for gauges/bars)  
-    float label_scale_factor;
+    float max_value;              // NEW: Maximum expected value (for gauges/bars)
+    float label_scale_factor;     // For gauge tick labels (e.g., 0.001 = x1000)
+    float needle_scale_factor;    // For needle positioning (e.g., 0.1 = x10) - must produce integers
 } pid_info_t;
 
 // =============================================================================
@@ -275,7 +276,7 @@ typedef struct {
 // =============================================================================
 
 // OBD2 response callback
-typedef void (*obd2_response_cb_t)(const char *pid_name, const char *value);
+typedef void (*obd2_response_cb_t)(size_t pid_index, const char *pid_name, const char *value);
 
 
 

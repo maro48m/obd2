@@ -141,7 +141,7 @@ void screen_off(void *arg);
 // =============================================================================
 
 void app_main(void);
-void obd2_response_cb(const char *pid, const char *value);
+void obd2_response_cb(size_t pid_index, const char *pid, const char *value);
 void obd2_task(void *arg);
 void display_task(void *arg);
 

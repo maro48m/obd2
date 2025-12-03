@@ -42,6 +42,11 @@ static lv_obj_t *gauge_scale = NULL;
 static lv_obj_t *gauge_value_label = NULL;
 static lv_obj_t *gauge_needle = NULL;  // Now an arc widget
 
+// Custom gauge labels (static storage for lv_scale_set_text_src)
+// We have 9 ticks, so need 10 pointers (9 labels + NULL)
+static char gauge_label_buffers[9][8];  // 9 labels, max 7 chars each + null
+static const char* gauge_label_ptrs[10]; // 9 pointers + NULL terminator
+
 // PID Numeric screen widgets
 static lv_obj_t *numeric_title_label = NULL;
 static lv_obj_t *numeric_value_label = NULL;
@@ -305,26 +310,64 @@ static void create_pid_gauge_screen(void) {
 
 
 // PID update functions
-void update_pid_gauge(const char *pid_name, const char *value, float min_val, float max_val) {
+void update_pid_gauge(const char *pid_name, const char *value,
+                     float min_val, float max_val,
+                     float label_scale, float needle_scale) {
     if (!gauge_title_label || !gauge_value_label || !gauge_scale || !gauge_needle) return;
 
-    if (current_screen_type != SCREEN_PID_GAUGE)   
+    if (current_screen_type != SCREEN_PID_GAUGE)
       return;
 
     lv_label_set_text(gauge_title_label, pid_name);
     lv_label_set_text(gauge_value_label, value);
-    
-    // Update gauge needle position
-    float actual_rpm = atof(value);
-    
-    // Clamp to reasonable automotive range (0-8000 RPM)
-    if (actual_rpm < 0) actual_rpm = 0;
-    if (actual_rpm > 8000) actual_rpm = 8000;
-    
-    // Simple division: 3000 RPM = 3.0 on scale, 5500 RPM = 5.5 on scale
-    float scale_value = actual_rpm / 10.0f;
-    // Update needle - LVGL only calculates between 0-8 (super fast!)
-    lv_scale_set_line_needle_value(gauge_scale, gauge_needle, -30, (int32_t)(scale_value)); // x10 for decimal precision
+
+    // Parse actual value from display string
+    float actual_value = atof(value);
+
+    // Clamp to configured range
+    if (actual_value < min_val) actual_value = min_val;
+    if (actual_value > max_val) actual_value = max_val;
+
+    // Calculate needle position using needle_scale (for integer precision)
+    // Example: 600 RPM × 0.1 = 60 (good integer precision on 0-800 scale)
+    int32_t needle_value = (int32_t)(actual_value * needle_scale);
+    int32_t needle_min = (int32_t)(min_val * needle_scale);
+    int32_t needle_max = (int32_t)(max_val * needle_scale);
+
+    // Update needle position (accepts integer only!)
+    lv_scale_set_line_needle_value(gauge_scale, gauge_needle, -30, needle_value);
+
+    // Update scale range for needle positioning
+    // Example: RPM 0-8000 × 0.1 = 0-800 range (better performance than 0-8000)
+    lv_scale_set_range(gauge_scale, needle_min, needle_max);
+
+    // Generate custom labels using label_scale_factor
+    // Example: For RPM (0-8000, label_scale 0.001), labels show: 0, 1, 2... 8 (×1000)
+    float scaled_min = min_val * label_scale;
+    float scaled_max = max_val * label_scale;
+    float scaled_step = (scaled_max - scaled_min) / 8.0f;  // 8 segments between 9 ticks
+
+    for (int i = 0; i < 9; i++) {
+        float label_value = scaled_min + (i * scaled_step);
+
+        // Format label based on magnitude
+        if (label_scale < 0.01f) {
+            // Very small scale (like 0.001) - show decimal
+            snprintf(gauge_label_buffers[i], sizeof(gauge_label_buffers[i]), "%.1f", label_value);
+        } else if (label_scale < 0.1f) {
+            // Small scale - show 1-2 decimals
+            snprintf(gauge_label_buffers[i], sizeof(gauge_label_buffers[i]), "%.1f", label_value);
+        } else {
+            // Normal scale - show as integer
+            snprintf(gauge_label_buffers[i], sizeof(gauge_label_buffers[i]), "%.0f", label_value);
+        }
+
+        gauge_label_ptrs[i] = gauge_label_buffers[i];
+    }
+    gauge_label_ptrs[9] = NULL;  // Null terminator
+
+    // Apply custom labels to scale
+    lv_scale_set_text_src(gauge_scale, gauge_label_ptrs);
 }
 
 static void create_pid_numeric_screen(void) {
@@ -482,36 +525,39 @@ void update_pid_numeric(const char *pid_name, const char *value, const char *uni
     lv_label_set_text(numeric_unit_label, unit ? unit : "");
 }
 
-void update_pid_bar(const char *pid_name, const char *value, float min_val, float max_val) {
+void update_pid_bar(const char *pid_name, const char *value,
+                   float min_val, float max_val, float label_scale, float needle_scale) {
     if (!bar_title_label || !bar_value_label || !bar_widget || !bar_range_label) return;
 
-    if (current_screen_type != SCREEN_PID_BAR)   
+    if (current_screen_type != SCREEN_PID_BAR)
       return;
-    
+
     lv_label_set_text(bar_title_label, pid_name);
     lv_label_set_text_fmt(bar_value_label, "%s", value);
     lv_label_set_text_fmt(bar_range_label, "Range: %.0f - %.0f", min_val, max_val);
-    
-    // Update bar progress
+
+    // Update bar progress (bars work with percentages, no scaling needed)
     float numeric_value = atof(value);
     float percentage = ((numeric_value - min_val) / (max_val - min_val)) * 100.0f;
     if (percentage < 0) percentage = 0;
     if (percentage > 100) percentage = 100;
-    
+
     lv_bar_set_value(bar_widget, (int32_t)percentage, LV_ANIM_ON);
 }
 
-// Legacy compatibility function
-void lvgl_ui_update_pid(const char *pid_name, const char *value) {
+// Main PID update function with metadata
+void lvgl_ui_update_pid(const char *pid_name, const char *value,
+                        const char *unit, float min_val, float max_val,
+                        float label_scale, float needle_scale) {
     switch (current_pid_display_type) {
         case PID_DISPLAY_GAUGE:
-            update_pid_gauge(pid_name, value, 0.0f, 6000.0f);
+            update_pid_gauge(pid_name, value, min_val, max_val, label_scale, needle_scale);
             break;
         case PID_DISPLAY_NUMERIC:
-            update_pid_numeric(pid_name, value, NULL);
+            update_pid_numeric(pid_name, value, unit);
             break;
         case PID_DISPLAY_BAR:
-            update_pid_bar(pid_name, value, 0.0f, 100.0f);
+            update_pid_bar(pid_name, value, min_val, max_val, label_scale, needle_scale);
             break;
     }
 }
