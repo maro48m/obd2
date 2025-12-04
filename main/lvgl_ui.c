@@ -43,9 +43,9 @@ static lv_obj_t *gauge_value_label = NULL;
 static lv_obj_t *gauge_needle = NULL;  // Now an arc widget
 
 // Custom gauge labels (static storage for lv_scale_set_text_src)
-// We have 9 ticks, so need 10 pointers (9 labels + NULL)
-static char gauge_label_buffers[9][8];  // 9 labels, max 7 chars each + null
-static const char* gauge_label_ptrs[10]; // 9 pointers + NULL terminator
+// Support up to 15 ticks (3-15 range), need 17 pointers (15 labels + NULL + 1 extra)
+static char gauge_label_buffers[16][8];     // 15 ticks + 1 extra, max 7 chars each + null
+static const char* gauge_label_ptrs[17];    // 15 pointers + NULL + 1 extra
 
 // PID Numeric screen widgets
 static lv_obj_t *numeric_title_label = NULL;
@@ -308,6 +308,33 @@ static void create_pid_gauge_screen(void) {
     lv_label_set_text(gauge_value_label, "-- --");
 }
 
+// Calculate optimal tick count for gauge range (3-15 ticks)
+// Prefers round intervals: 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000
+static uint8_t calculate_gauge_tick_count(int32_t needle_min, int32_t needle_max) {
+    int32_t range = needle_max - needle_min;
+    if (range <= 0) return 5; // Safety fallback
+
+    // Preferred intervals for clean tick marks
+    const int32_t intervals[] = {1, 2, 5, 10, 20, 50, 100, 200, 500, 1000};
+
+    // Try each interval to find one that gives 5-12 ticks (optimal readability)
+    for (int i = 0; i < 10; i++) {
+        int32_t ticks = (range / intervals[i]) + 1;
+        if (ticks >= 5 && ticks <= 12) {
+            return (uint8_t)ticks;
+        }
+    }
+
+    // Fallback based on range magnitude
+    if (range <= 20) return 5;
+    if (range <= 50) return 6;
+    if (range <= 100) return 11;
+    if (range <= 200) return 9;
+    if (range <= 500) return 11;
+    if (range <= 1000) return 11;
+
+    return 11; // Default for unexpected ranges
+}
 
 // PID update functions
 void update_pid_gauge(const char *pid_name, const char *value,
@@ -328,26 +355,29 @@ void update_pid_gauge(const char *pid_name, const char *value,
     if (actual_value < min_val) actual_value = min_val;
     if (actual_value > max_val) actual_value = max_val;
 
-    // Calculate needle position using needle_scale (for integer precision)
-    // Example: 600 RPM × 0.1 = 60 (good integer precision on 0-800 scale)
+    // Calculate needle positioning values (integers only!)
     int32_t needle_value = (int32_t)(actual_value * needle_scale);
     int32_t needle_min = (int32_t)(min_val * needle_scale);
     int32_t needle_max = (int32_t)(max_val * needle_scale);
 
-    // Update needle position (accepts integer only!)
-    lv_scale_set_line_needle_value(gauge_scale, gauge_needle, -30, needle_value);
+    // Calculate optimal tick count for this range (3-15 ticks)
+    uint8_t tick_count = calculate_gauge_tick_count(needle_min, needle_max);
 
-    // Update scale range for needle positioning
-    // Example: RPM 0-8000 × 0.1 = 0-800 range (better performance than 0-8000)
+    // Update gauge range and tick configuration
     lv_scale_set_range(gauge_scale, needle_min, needle_max);
+    lv_scale_set_total_tick_count(gauge_scale, tick_count);
+    lv_scale_set_major_tick_every(gauge_scale, 1);
+
+    // Update needle position
+    lv_scale_set_line_needle_value(gauge_scale, gauge_needle, -30, needle_value);
 
     // Generate custom labels using label_scale_factor
     // Example: For RPM (0-8000, label_scale 0.001), labels show: 0, 1, 2... 8 (×1000)
     float scaled_min = min_val * label_scale;
     float scaled_max = max_val * label_scale;
-    float scaled_step = (scaled_max - scaled_min) / 8.0f;  // 8 segments between 9 ticks
+    float scaled_step = (scaled_max - scaled_min) / (float)(tick_count - 1);
 
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < tick_count; i++) {
         float label_value = scaled_min + (i * scaled_step);
 
         // Format label based on magnitude
@@ -364,7 +394,7 @@ void update_pid_gauge(const char *pid_name, const char *value,
 
         gauge_label_ptrs[i] = gauge_label_buffers[i];
     }
-    gauge_label_ptrs[9] = NULL;  // Null terminator
+    gauge_label_ptrs[tick_count] = NULL;  // Null terminator
 
     // Apply custom labels to scale
     lv_scale_set_text_src(gauge_scale, gauge_label_ptrs);
@@ -376,27 +406,28 @@ static void create_pid_numeric_screen(void) {
         return;
     }
     pid_numeric_screen = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(pid_numeric_screen, lv_color_hex(0x1A1A1A), 0);
-    
-    // Title
+    // Black background
+    lv_obj_set_style_bg_color(pid_numeric_screen, lv_color_hex(0x000000), 0);
+
+    // PID name on top (white, medium size)
     numeric_title_label = lv_label_create(pid_numeric_screen);
     lv_obj_set_style_text_color(numeric_title_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(numeric_title_label, &lv_font_montserrat_18, 0);
-    lv_obj_align(numeric_title_label, LV_ALIGN_TOP_MID, 0, 30);
+    lv_obj_set_style_text_font(numeric_title_label, &lv_font_montserrat_24, 0);
+    lv_obj_align(numeric_title_label, LV_ALIGN_TOP_MID, 0, 15);
     lv_label_set_text(numeric_title_label, "PID Data");
-    
-    // Large numeric value
+
+    // Very large numeric value in center (no unit, fits 6 digits on screen)
     numeric_value_label = lv_label_create(pid_numeric_screen);
-    lv_obj_set_style_text_color(numeric_value_label, lv_color_hex(0x00FF88), 0);
+    lv_obj_set_style_text_color(numeric_value_label, lv_color_hex(0xFFFFFF), 0);  // White for better visibility
     lv_obj_set_style_text_font(numeric_value_label, &lv_font_montserrat_48, 0);
-    lv_obj_align(numeric_value_label, LV_ALIGN_CENTER, 0, -20);
-    lv_label_set_text(numeric_value_label, "---");
-    
-    // Unit label
+    lv_obj_align(numeric_value_label, LV_ALIGN_CENTER, 0, -10);
+    lv_label_set_text(numeric_value_label, "------");  // 6 digit placeholder
+
+    // Unit label below value (large size, gray)
     numeric_unit_label = lv_label_create(pid_numeric_screen);
-    lv_obj_set_style_text_color(numeric_unit_label, lv_color_hex(0xAAAAA), 0);
-    lv_obj_set_style_text_font(numeric_unit_label, &lv_font_montserrat_20, 0);
-    lv_obj_align(numeric_unit_label, LV_ALIGN_CENTER, 0, 40);
+    lv_obj_set_style_text_color(numeric_unit_label, lv_color_hex(0xAAAAAA), 0);
+    lv_obj_set_style_text_font(numeric_unit_label, &lv_font_montserrat_48, 0);  // Larger unit
+    lv_obj_align(numeric_unit_label, LV_ALIGN_BOTTOM_MID, 0, -20);
     lv_label_set_text(numeric_unit_label, "");
 }
 
@@ -406,37 +437,53 @@ static void create_pid_bar_screen(void) {
         return;
     }
     pid_bar_screen = lv_obj_create(NULL);
+    // Black background
     lv_obj_set_style_bg_color(pid_bar_screen, lv_color_hex(0x000000), 0);
-    
-    // Title
-    bar_title_label = lv_label_create(pid_bar_screen);
-    lv_obj_set_style_text_color(bar_title_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(bar_title_label, &lv_font_montserrat_18, 0);
-    lv_obj_align(bar_title_label, LV_ALIGN_TOP_MID, 0, 20);
-    lv_label_set_text(bar_title_label, "PID Data");
-    
-    // Progress bar
+
+    // Value label at top (large, white)
+    bar_value_label = lv_label_create(pid_bar_screen);
+    lv_obj_set_style_text_color(bar_value_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(bar_value_label, &lv_font_montserrat_48, 0);
+    lv_obj_align(bar_value_label, LV_ALIGN_TOP_MID, 0, 10);
+    lv_label_set_text(bar_value_label, "---");
+
+    // Vertical bar - FULL WIDTH, from bottom to top
     bar_widget = lv_bar_create(pid_bar_screen);
-    lv_obj_set_size(bar_widget, 280, 40);
-    lv_obj_align(bar_widget, LV_ALIGN_CENTER, 0, -30);
-    lv_obj_set_style_bg_color(bar_widget, lv_color_hex(0x333333), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(bar_widget, lv_color_hex(0x00A8FF), LV_PART_INDICATOR);
+    lv_obj_set_size(bar_widget, LCD_H_RES, LCD_V_RES - 140);  // Full width, nearly full height
+    lv_obj_align(bar_widget, LV_ALIGN_BOTTOM_MID, 0, -70);  // Positioned from bottom
+
+    // Background color (very dark gray/black)
+    lv_obj_set_style_bg_color(bar_widget, lv_color_hex(0x111111), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(bar_widget, LV_OPA_COVER, LV_PART_MAIN);
+
+    // Indicator with gradient effect - RED like gauge needle (0xFA0000)
+    lv_obj_set_style_bg_color(bar_widget, lv_color_hex(0xFA0000), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_grad_color(bar_widget, lv_color_hex(0xCC0000), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_grad_dir(bar_widget, LV_GRAD_DIR_VER, LV_PART_INDICATOR);
+
+    // No rounded corners for full-width bar
+    lv_obj_set_style_radius(bar_widget, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(bar_widget, 0, LV_PART_INDICATOR);
+
+    // Remove padding to ensure full width
+    lv_obj_set_style_pad_all(bar_widget, 0, LV_PART_MAIN);
+
     lv_bar_set_range(bar_widget, 0, 100);
     lv_bar_set_value(bar_widget, 0, LV_ANIM_OFF);
-    
-    // Current value label
-    bar_value_label = lv_label_create(pid_bar_screen);
-    lv_obj_set_style_text_color(bar_value_label, lv_color_hex(0x00A8FF), 0);
-    lv_obj_set_style_text_font(bar_value_label, &lv_font_montserrat_24, 0);
-    lv_obj_align(bar_value_label, LV_ALIGN_CENTER, 0, 20);
-    lv_label_set_text(bar_value_label, "-- --");
-    
-    // Range label
+
+    // PID title label at bottom (white)
+    bar_title_label = lv_label_create(pid_bar_screen);
+    lv_obj_set_style_text_color(bar_title_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(bar_title_label, &lv_font_montserrat_20, 0);
+    lv_obj_align(bar_title_label, LV_ALIGN_BOTTOM_MID, 0, -40);
+    lv_label_set_text(bar_title_label, "PID Data");
+
+    // Range label at very bottom (gray, smaller)
     bar_range_label = lv_label_create(pid_bar_screen);
-    lv_obj_set_style_text_color(bar_range_label, lv_color_hex(0xAAAAA), 0);
-    lv_obj_set_style_text_font(bar_range_label, &lv_font_montserrat_12, 0);
-    lv_obj_align(bar_range_label, LV_ALIGN_BOTTOM_MID, 0, -20);
-    lv_label_set_text(bar_range_label, "Range: 0 - 100");
+    lv_obj_set_style_text_color(bar_range_label, lv_color_hex(0xAAAAAA), 0);
+    lv_obj_set_style_text_font(bar_range_label, &lv_font_montserrat_14, 0);
+    lv_obj_align(bar_range_label, LV_ALIGN_BOTTOM_MID, 0, -15);
+    lv_label_set_text(bar_range_label, "0 - 100");
 
 }
 
@@ -534,7 +581,19 @@ void update_pid_bar(const char *pid_name, const char *value,
 
     lv_label_set_text(bar_title_label, pid_name);
     lv_label_set_text_fmt(bar_value_label, "%s", value);
-    lv_label_set_text_fmt(bar_range_label, "Range: %.0f - %.0f", min_val, max_val);
+
+    // Display range using label_scale for proper scaling
+    float scaled_min = min_val * label_scale;
+    float scaled_max = max_val * label_scale;
+
+    // Format based on scale factor (similar to gauge labels)
+    if (label_scale < 0.01f) {
+        lv_label_set_text_fmt(bar_range_label, "%.1f - %.1f", scaled_min, scaled_max);
+    } else if (label_scale < 0.1f) {
+        lv_label_set_text_fmt(bar_range_label, "%.1f - %.1f", scaled_min, scaled_max);
+    } else {
+        lv_label_set_text_fmt(bar_range_label, "%.0f - %.0f", scaled_min, scaled_max);
+    }
 
     // Update bar progress (bars work with percentages, no scaling needed)
     float numeric_value = atof(value);

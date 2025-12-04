@@ -3,7 +3,9 @@
     "allow": [
       "Bash(cat:*)",
       "Bash(cmd /c \"idf.py build\")",
-      "Bash(python:*)"
+      "Bash(python:*)",
+      "Bash(timeout /t 3)",
+      "Bash(cmd /c \"idf.py build 2>&1 | findstr /i /c:\"\"error\"\" /c:\"\"warning\"\" /c:\"\"Project build complete\"\"\")"
     ],
     "deny": [],
     "ask": []

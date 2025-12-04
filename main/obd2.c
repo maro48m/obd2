@@ -111,10 +111,10 @@ static pid_info_t pid_table[] = {
     {"OBD Standards",            "011C", "411C", "",      NULL, 1, 0, 0, 0, 0, parse_obd_standards, false, 0, 0, 1.0, 1.0},
     {"O2 Sensors Present",       "011D", "411D", "",      NULL, 1, 0, 0, 0, 0, parse_oxygen_sensors_present, false, 0, 0, 1.0, 1.0},
     {"Auxiliary Input Status",   "011E", "411E", "",      NULL, 1, 0, 1, 0, 0, NULL, false, 0, 1, 1.0, 1.0},               // Binary 0-1
-    {"Run Time Since Start",     "011F", "411F", "s",     NULL, 2, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.1},           // 0-65535 seconds (18+ hours), labels 0-65.5 (×1000s)
+    {"Run Time Since Start",     "011F", "411F", "s",     NULL, 2, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01},          // 0-65535 seconds (18+ hours), labels 0-65.5 (×1000s), needle 0-655
 
     // Additional Performance PIDs - Updated with realistic ranges
-    {"Distance with MIL On",     "0121", "4121", "km",    NULL, 2, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.1},           // 0-65535 km, labels 0-65.5 (×1000km)
+    {"Distance with MIL On",     "0121", "4121", "km",    NULL, 2, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01},          // 0-65535 km, labels 0-65.5 (×1000km), needle 0-655
     {"Fuel Rail Pressure",       "0122", "4122", "kPa",   NULL, 2, 0, 0.079, 0, 2, NULL, false, 0, 5177, 0.1, 0.1},        // 0-5177 kPa, labels 0-517.7 (×10kPa)
     {"Fuel Rail Gauge Pressure", "0123", "4123", "kPa",   NULL, 2, 0, 10, 0, 0, NULL, false, 0, 655350, 0.001, 0.01},       // 0-655350 kPa (ultra-high pressure)
 
@@ -134,8 +134,8 @@ static pid_info_t pid_table[] = {
     {"Fuel Tank Level",          "012F", "412F", "%",     NULL, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
 
     {"Warm-ups Since Clear",     "0130", "4130", "count", NULL, 1, 0, 1, 0, 0, NULL, false, 0, 255, 1.0, 1.0},             // 0-255 cycles
-    {"Distance Since Clear",     "0131", "4131", "km",    NULL, 2, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.1},           // 0-65535 km, labels 0-65.5 (×1000km)
-    {"Evap System Pressure",     "0132", "4132", "Pa",    NULL, 2, 0, 0.25, -8192, 2, NULL, false, -8192, 8191.75, 0.001, 0.1}, // -8192 to 8191.75 Pa, labels -8.2 to 8.2 (×1000Pa)
+    {"Distance Since Clear",     "0131", "4131", "km",    NULL, 2, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01},          // 0-65535 km, labels 0-65.5 (×1000km), needle 0-655
+    {"Evap System Pressure",     "0132", "4132", "Pa",    NULL, 2, 0, 0.25, -8192, 2, NULL, false, -8192, 8191.75, 0.001, 0.01}, // -8192 to 8191.75 Pa, labels -8.2 to 8.2 (×1000Pa), needle -82 to 82
     {"Absolute Barometric Pressure", "0133", "4133", "kPa", NULL, 1, 0, 1, 0, 0, NULL, false, 0, 255, 1.0, 1.0},          // 0-255 kPa (sea level ~101 kPa)
 
     // O2 Sensor Current PIDs with current ranges
@@ -168,8 +168,8 @@ static pid_info_t pid_table[] = {
     {"Accelerator Pedal Pos F",  "014B", "414B", "%",     NULL, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
     {"Commanded Throttle Actuator", "014C", "414C", "%",  NULL, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
 
-    {"Time Run with MIL On",     "014D", "414D", "min",   NULL, 2, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.1},           // 0-65535 minutes, labels 0-65.5 (×1000min)
-    {"Time Since Codes Cleared", "014E", "414E", "min",   NULL, 2, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.1},           // 0-65535 minutes, labels 0-65.5 (×1000min)
+    {"Time Run with MIL On",     "014D", "414D", "min",   NULL, 2, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01},          // 0-65535 minutes, labels 0-65.5 (×1000min), needle 0-655
+    {"Time Since Codes Cleared", "014E", "414E", "min",   NULL, 2, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01},          // 0-65535 minutes, labels 0-65.5 (×1000min), needle 0-655
 
     // Advanced Fuel System PIDs
     {"Max MAF Rate",             "0150", "4150", "g/s",   NULL, 1, 0, 10, 0, 0, NULL, false, 0, 2550, 0.1, 0.1},           // 0-2550 g/s, labels 0-255 (×10g/s)
@@ -183,7 +183,7 @@ static pid_info_t pid_table[] = {
     {"Long Fuel Trim B1&B2",     "0156", "4156", "%",     NULL, 2, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0}, // -100% to 99.2%
     {"Short Fuel Trim B3&B4",    "0157", "4157", "%",     NULL, 2, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0}, // -100% to 99.2%
     {"Long Fuel Trim B3&B4",     "0158", "4158", "%",     NULL, 2, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0}, // -100% to 99.2%
-    {"Fuel Rail Absolute Press", "0159", "4159", "kPa",   NULL, 2, 0, 10, 0, 0, NULL, false, 0, 655350, 0.001, 0.01},         // 0-655350 kPa, labels 0-655 (×1000kPa)
+    {"Fuel Rail Absolute Press", "0159", "4159", "kPa",   NULL, 2, 0, 10, 0, 0, NULL, false, 0, 655350, 0.001, 0.001},        // 0-655350 kPa, labels 0-655 (×1000kPa), needle 0-655
     {"Relative Accel Pedal Pos", "015A", "415A", "%",     NULL, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
     {"Hybrid Battery Remaining", "015B", "415B", "%",     NULL, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100% (hybrid vehicles)
     {"Engine Oil Temperature",   "015C", "415C", "°C",    NULL, 1, 0, 1, -40, 0, NULL, false, -40, 215, 1.0, 1.0},         // -40°C to 215°C
@@ -194,7 +194,7 @@ static pid_info_t pid_table[] = {
     // PIDs 61-80 Series with realistic automotive ranges
     {"Driver Demand Torque",     "0161", "4161", "%",     NULL, 1, -125, 1, 0, 0, NULL, false, -125, 130, 1.0, 1.0},        // -125% to 130%
     {"Actual Engine Torque",     "0162", "4162", "%",     NULL, 1, -125, 1, 0, 0, NULL, false, -125, 130, 1.0, 1.0},        // -125% to 130%
-    {"Engine Reference Torque",  "0163", "4163", "Nm",    NULL, 2, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.1},           // 0-65535 Nm, labels 0-65.5 (×1000Nm)
+    {"Engine Reference Torque",  "0163", "4163", "Nm",    NULL, 2, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01},          // 0-65535 Nm, labels 0-65.5 (×1000Nm), needle 0-655
     {"Engine Percent Torque",    "0164", "4164", "%",     NULL, 5, 0, 0, 0, 0, parse_engine_percent_torque, false, -125, 130, 1.0, 1.0}, // Multiple torque values
 
     // Advanced Auxiliary Systems
