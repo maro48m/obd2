@@ -55,7 +55,7 @@ static const char *TAG = "MAIN";
 
 static bool wifi_initialized = false;
 static bool wifi_ap_initialized = false;
-static bool wifi_mode_active = false;
+static volatile bool wifi_mode_active = false;  // Volatile: accessed by multiple tasks
 static device_config_t saved_device_config = {0};
 static bool has_saved_device = false;
 
@@ -851,17 +851,28 @@ void obd2_task(void *arg) {
             heap_caps_check_integrity_all(true);
             last_cleanup_time = current_time;
         }
-        
+
+        // Check WiFi mode FIRST before any BLE operations
+        if (wifi_mode_active) {
+            if (connection_check_count % 10 == 1) {  // Log every ~20 seconds
+                LOG_I(TAG, "⏸️ PAUSED FOR WIFI CONFIG MODE");
+                LOG_I(TAG, "   BLE connection maintained, PID requests paused");
+            }
+            connection_check_count++;
+            vTaskDelay(pdMS_TO_TICKS(2000));
+            continue;
+        }
+
         if (!elm327_is_connected()) {
             connection_check_count++;
-            
+
             if (connection_check_count % 10 == 1) {  // Every 20 seconds
                 LOG_W(TAG, "⚠️ ELM327 NOT CONNECTED");
                 LOG_W(TAG, "   Connection checks: %d", connection_check_count);
                 LOG_W(TAG, "   Task runtime: %lu.%03lu s", task_runtime / 1000, task_runtime % 1000);
                 LOG_W(TAG, "   Waiting for ELM327 connection...");
             }
-            
+
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
@@ -920,6 +931,14 @@ void obd2_task(void *arg) {
         const char *current_pid_name = pid_info->name;
         
         LOG_I(TAG, "📤 SENDING PID REQUEST");
+
+        // Safety check - double verify WiFi mode isn't active
+        if (wifi_mode_active) {
+            LOG_W(TAG, "⚠️ WiFi mode activated during PID send - skipping");
+            vTaskDelay(pdMS_TO_TICKS(2000));
+            continue;
+        }
+
         LOG_I(TAG, "   Request #%d", successful_requests + failed_requests + 1);
         LOG_I(TAG, "   PID: %s (%s)", current_pid_request, current_pid_name);
         LOG_I(TAG, "   Display index: %d/%d", active_index, display_count - 1);
