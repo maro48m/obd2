@@ -10,6 +10,19 @@
 
 static const char *TAG = "WEB_SERVER";
 
+// Logging macros - errors always enabled, others controlled by WEB_SERVER_VERBOSE_LOGS
+#if WEB_SERVER_VERBOSE_LOGS
+    #define LOG_I(tag, format, ...) ESP_LOGI(tag, format, ##__VA_ARGS__)
+    #define LOG_W(tag, format, ...) ESP_LOGW(tag, format, ##__VA_ARGS__)
+    #define LOG_D(tag, format, ...) ESP_LOGD(tag, format, ##__VA_ARGS__)
+#else
+    #define LOG_I(tag, format, ...)
+    #define LOG_W(tag, format, ...)
+    #define LOG_D(tag, format, ...)
+#endif
+// Errors always enabled
+#define LOG_E(tag, format, ...) ESP_LOGE(tag, format, ##__VA_ARGS__)
+
 // HTTP Server handle
 static httpd_handle_t http_server = NULL;
 static bool server_running = false;
@@ -42,17 +55,17 @@ esp_err_t clear_device_configuration(void);
  * @return ESP_OK on success, error code on failure
  */
 esp_err_t clear_device_configuration(void) {
-    ESP_LOGI(TAG, "🗑️ CLEARING COMPLETE DEVICE CONFIGURATION");
+    LOG_I(TAG, "🗑️ CLEARING COMPLETE DEVICE CONFIGURATION");
    
     // Clear device configuration using existing function
     esp_err_t ret = config_clear();
     if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "✅ Device configuration cleared successfully");
-        ESP_LOGI(TAG, "   All stored device and PID configurations removed");
-        ESP_LOGI(TAG, "   Next startup will perform fresh discovery");
+        LOG_I(TAG, "✅ Device configuration cleared successfully");
+        LOG_I(TAG, "   All stored device and PID configurations removed");
+        LOG_I(TAG, "   Next startup will perform fresh discovery");
         
     } else {
-        ESP_LOGE(TAG, "❌ Failed to clear device configuration: %s", esp_err_to_name(ret));
+        LOG_E(TAG, "❌ Failed to clear device configuration: %s", esp_err_to_name(ret));
     }
     
     return ret;
@@ -66,7 +79,7 @@ esp_err_t clear_device_configuration(void) {
  * @brief Enhanced configuration page with complete functionality
  */
 static esp_err_t config_page_handler(httpd_req_t *req) {
-    ESP_LOGI(TAG, "🌐 HTTP request received for enhanced configuration page");
+    LOG_I(TAG, "🌐 HTTP request received for enhanced configuration page");
     
     const char* html_content = 
 "<!DOCTYPE html>\n"
@@ -2256,11 +2269,11 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
  * @brief Enhanced save configuration with actual persistence
  */
 static esp_err_t api_save_config_handler(httpd_req_t *req) {
-    ESP_LOGI(TAG, "📡 API request: save configuration");
+    LOG_I(TAG, "📡 API request: save configuration");
     
     size_t recv_size = req->content_len;
     if (recv_size == 0 || recv_size > 16384) {
-        ESP_LOGE(TAG, "❌ Invalid content length: %zu", recv_size);
+        LOG_E(TAG, "❌ Invalid content length: %zu", recv_size);
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid content length");
         return ESP_ERR_INVALID_SIZE;
     }
@@ -2279,7 +2292,7 @@ static esp_err_t api_save_config_handler(httpd_req_t *req) {
     }
     
     content[received] = '\0';
-    ESP_LOGI(TAG, "📥 Received configuration data (%d bytes)", received);
+    LOG_I(TAG, "📥 Received configuration data (%d bytes)", received);
     
     cJSON *json = cJSON_Parse(content);
     free(content);
@@ -2305,11 +2318,11 @@ static esp_err_t api_save_config_handler(httpd_req_t *req) {
     if (ret == ESP_OK) {
         cJSON_AddBoolToObject(response, "success", true);
         cJSON_AddStringToObject(response, "message", "Configuration saved successfully!");
-        ESP_LOGI(TAG, "✅ Configuration saved successfully");
+        LOG_I(TAG, "✅ Configuration saved successfully");
     } else {
         cJSON_AddBoolToObject(response, "success", false);
         cJSON_AddStringToObject(response, "message", "Failed to save configuration");
-        ESP_LOGE(TAG, "❌ Failed to save configuration: %s", esp_err_to_name(ret));
+        LOG_E(TAG, "❌ Failed to save configuration: %s", esp_err_to_name(ret));
     }
     
     char *json_string = cJSON_Print(response);
@@ -2333,26 +2346,58 @@ static esp_err_t api_save_config_handler(httpd_req_t *req) {
  * @brief Enhanced API to save current device
  */
 static esp_err_t api_save_current_device_handler(httpd_req_t *req) {
-    ESP_LOGI(TAG, "📡 API request: save current device");
-    
-    save_current_device_to_config();  // Call existing function
-    
+    LOG_I(TAG, "📡 API request: save current device");
+
+    // Capture return value and check for errors
+    esp_err_t save_result = save_current_device_to_config();
+
     cJSON *response = cJSON_CreateObject();
-    cJSON_AddBoolToObject(response, "success", true);
-    cJSON_AddStringToObject(response, "message", "Current device saved successfully!");
-    
+
+    // Set success/failure based on actual result
+    if (save_result == ESP_OK) {
+        cJSON_AddBoolToObject(response, "success", true);
+        cJSON_AddStringToObject(response, "message", "Current device saved successfully!");
+    } else {
+        cJSON_AddBoolToObject(response, "success", false);
+
+        // Provide specific error messages based on error code
+        const char *error_message;
+        switch (save_result) {
+            case ESP_ERR_INVALID_STATE:
+                error_message = "No active device available to save";
+                break;
+            case ESP_ERR_NOT_SUPPORTED:
+                error_message = "Device is not a validated ELM327 adapter";
+                break;
+            default:
+                error_message = "Failed to save device configuration";
+                break;
+        }
+
+        cJSON_AddStringToObject(response, "message", error_message);
+        cJSON_AddStringToObject(response, "error_code", esp_err_to_name(save_result));
+
+        LOG_E(TAG, "❌ Save device failed: %s (%s)", error_message, esp_err_to_name(save_result));
+    }
+
     char *json_string = cJSON_Print(response);
     cJSON_Delete(response);
-    
+
     if (!json_string) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON serialization failed");
         return ESP_ERR_NO_MEM;
     }
-    
+
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+
+    // Set appropriate HTTP status code for errors
+    if (save_result != ESP_OK) {
+        httpd_resp_set_status(req, "400 Bad Request");
+    }
+
     esp_err_t ret = httpd_resp_send(req, json_string, strlen(json_string));
-    
+
     free(json_string);
     return ret;
 }
@@ -2361,7 +2406,7 @@ static esp_err_t api_save_current_device_handler(httpd_req_t *req) {
  * @brief New API to clear current device configuration
  */
 static esp_err_t api_clear_current_device_handler(httpd_req_t *req) {
-    ESP_LOGI(TAG, "📡 API request: clear current device");
+    LOG_I(TAG, "📡 API request: clear current device");
     
     esp_err_t ret = config_clear();  // Call existing function
     
@@ -2394,7 +2439,7 @@ static esp_err_t api_clear_current_device_handler(httpd_req_t *req) {
  * @brief New API to clear all configuration data
  */
 static esp_err_t api_clear_all_config_handler(httpd_req_t *req) {
-    ESP_LOGI(TAG, "📡 API request: clear all configuration");
+    LOG_I(TAG, "📡 API request: clear all configuration");
     
     cJSON *response = cJSON_CreateObject();
     
@@ -2404,11 +2449,11 @@ static esp_err_t api_clear_all_config_handler(httpd_req_t *req) {
     if (ret == ESP_OK) {
         cJSON_AddBoolToObject(response, "success", true);
         cJSON_AddStringToObject(response, "message", "All configuration cleared successfully!");
-        ESP_LOGI(TAG, "✅ All configuration cleared");
+        LOG_I(TAG, "✅ All configuration cleared");
     } else {
         cJSON_AddBoolToObject(response, "success", false);
         cJSON_AddStringToObject(response, "message", "Failed to clear all configuration");
-        ESP_LOGE(TAG, "❌ Failed to clear all configuration");
+        LOG_E(TAG, "❌ Failed to clear all configuration");
     }
     
     char *json_string = cJSON_Print(response);
@@ -2432,11 +2477,11 @@ static esp_err_t api_clear_all_config_handler(httpd_req_t *req) {
  * @brief Get supported PIDs (limited for stability)
  */
 static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
-    ESP_LOGI(TAG, "📡 API request: supported PIDs");
+    LOG_I(TAG, "📡 API request: supported PIDs");
     
     // Add request validation
     if (!req) {
-        ESP_LOGE(TAG, "❌ Invalid request");
+        LOG_E(TAG, "❌ Invalid request");
         return ESP_ERR_INVALID_ARG;
     }
     
@@ -2445,18 +2490,18 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
     const size_t MAX_PIDS_FOR_WEB = 10; // Limit to prevent socket issues
     size_t supported_count = 0;
     
-    ESP_LOGI(TAG, "📊 Limiting PIDs for stability (showing %zu of %zu total)", MAX_PIDS_FOR_WEB, total_pid_count);
+    LOG_I(TAG, "📊 Limiting PIDs for stability (showing %zu of %zu total)", MAX_PIDS_FOR_WEB, total_pid_count);
     
     cJSON *response = cJSON_CreateObject();
     if (!response) {
-        ESP_LOGE(TAG, "❌ Failed to create JSON response object");
+        LOG_E(TAG, "❌ Failed to create JSON response object");
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON creation failed");
         return ESP_ERR_NO_MEM;
     }
     
     cJSON *pids_array = cJSON_CreateArray();
     if (!pids_array) {
-        ESP_LOGE(TAG, "❌ Failed to create JSON array");
+        LOG_E(TAG, "❌ Failed to create JSON array");
         cJSON_Delete(response);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON array creation failed");
         return ESP_ERR_NO_MEM;
@@ -2478,13 +2523,13 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
             if (is_supported) supported_count++;
             
             if (!pid->request_pid || !pid->response_pid) {
-                ESP_LOGD(TAG, "Skipping PID %zu due to missing request/response", i);
+                LOG_D(TAG, "Skipping PID %zu due to missing request/response", i);
                 continue;
             }
             
             cJSON *pid_obj = cJSON_CreateObject();
             if (!pid_obj) {
-                ESP_LOGW(TAG, "⚠️ Failed to create PID object for index %zu", i);
+                LOG_W(TAG, "⚠️ Failed to create PID object for index %zu", i);
                 continue; // Skip this PID but continue with others
             }
             
@@ -2509,9 +2554,9 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
             cJSON_AddItemToArray(pids_array, pid_obj);
         }
         
-        ESP_LOGI(TAG, "📋 PID Summary for web interface:");
-        ESP_LOGI(TAG, "   Supported PIDs: %zu", supported_count);
-        ESP_LOGI(TAG, "   Total available: %zu", total_pid_count);
+        LOG_I(TAG, "📋 PID Summary for web interface:");
+        LOG_I(TAG, "   Supported PIDs: %zu", supported_count);
+        LOG_I(TAG, "   Total available: %zu", total_pid_count);
     }
     
     cJSON_AddItemToObject(response, "pids", pids_array);
@@ -2523,13 +2568,13 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
     cJSON_Delete(response);
     
     if (!json_string) {
-        ESP_LOGE(TAG, "❌ JSON serialization failed");
+        LOG_E(TAG, "❌ JSON serialization failed");
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON serialization failed");
         return ESP_ERR_NO_MEM;
     }
     
     size_t json_len = strlen(json_string);
-    ESP_LOGI(TAG, "📤 Sending JSON response (%zu bytes)", json_len);
+    LOG_I(TAG, "📤 Sending JSON response (%zu bytes)", json_len);
     
     // Set response headers
     httpd_resp_set_type(req, "application/json");
@@ -2541,9 +2586,9 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
     free(json_string);
     
     if (send_ret == ESP_OK) {
-        ESP_LOGI(TAG, "✅ PIDs sent successfully (%zu shown, %zu total)", total_pid_count, total_pid_count);
+        LOG_I(TAG, "✅ PIDs sent successfully (%zu shown, %zu total)", total_pid_count, total_pid_count);
     } else {
-        ESP_LOGE(TAG, "❌ Failed to send PIDs response: %s", esp_err_to_name(send_ret));
+        LOG_E(TAG, "❌ Failed to send PIDs response: %s", esp_err_to_name(send_ret));
     }
     
     return send_ret;
@@ -2560,23 +2605,23 @@ static const char* display_type_to_string(pid_display_type_t type) {
 }
 
 static esp_err_t api_displayed_pids_handler(httpd_req_t *req) {
-    ESP_LOGI(TAG, "📡 API request: displayed PIDs list");
+    LOG_I(TAG, "📡 API request: displayed PIDs list");
     
     if (!req) {
-        ESP_LOGE(TAG, "❌ Invalid request");
+        LOG_E(TAG, "❌ Invalid request");
         return ESP_ERR_INVALID_ARG;
     }
     
     cJSON *response = cJSON_CreateObject();
     if (!response) {
-        ESP_LOGE(TAG, "❌ Failed to create JSON response");
+        LOG_E(TAG, "❌ Failed to create JSON response");
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
         return ESP_ERR_NO_MEM;
     }
     
     cJSON *displayed_pids_array = cJSON_CreateArray();
     if (!displayed_pids_array) {
-        ESP_LOGE(TAG, "❌ Failed to create PIDs array");
+        LOG_E(TAG, "❌ Failed to create PIDs array");
         cJSON_Delete(response);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
         return ESP_ERR_NO_MEM;
@@ -2589,7 +2634,7 @@ static esp_err_t api_displayed_pids_handler(httpd_req_t *req) {
     uint8_t pids_added = 0;
     
     if (display_list && display_count > 0) {
-        ESP_LOGI(TAG, "📊 Processing %d configured display PIDs", display_count);
+        LOG_I(TAG, "📊 Processing %d configured display PIDs", display_count);
         
         for (int i = 0; i < display_count; i++) {
             const pid_display_config_t *display_config = &display_list[i];
@@ -2597,14 +2642,14 @@ static esp_err_t api_displayed_pids_handler(httpd_req_t *req) {
             // Get PID info from the OBD2 module
             pid_info_t *pid_info = obd2_get_pid_info(display_config->pid_table_index);
             if (!pid_info) {
-                ESP_LOGW(TAG, "⚠️ Invalid PID index %d in display list", display_config->pid_table_index);
+                LOG_W(TAG, "⚠️ Invalid PID index %d in display list", display_config->pid_table_index);
                 continue;
             }
             
             // Create minimal PID object
             cJSON *pid_obj = cJSON_CreateObject();
             if (!pid_obj) {
-                ESP_LOGW(TAG, "⚠️ Failed to create PID object for index %d", i);
+                LOG_W(TAG, "⚠️ Failed to create PID object for index %d", i);
                 continue;
             }
             
@@ -2619,7 +2664,7 @@ static esp_err_t api_displayed_pids_handler(httpd_req_t *req) {
             pids_added++;
         }
     } else {
-        ESP_LOGI(TAG, "📄 No display PIDs configured yet");
+        LOG_I(TAG, "📄 No display PIDs configured yet");
     }
     
     // Build minimal response as requested
@@ -2631,7 +2676,7 @@ static esp_err_t api_displayed_pids_handler(httpd_req_t *req) {
     cJSON_Delete(response);
     
     if (!json_string) {
-        ESP_LOGE(TAG, "❌ JSON serialization failed");
+        LOG_E(TAG, "❌ JSON serialization failed");
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON serialization failed");
         return ESP_ERR_NO_MEM;
     }
@@ -2644,9 +2689,9 @@ static esp_err_t api_displayed_pids_handler(httpd_req_t *req) {
     free(json_string);
     
     if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "✅ Displayed PIDs list sent successfully (%d PIDs)", pids_added);
+        LOG_I(TAG, "✅ Displayed PIDs list sent successfully (%d PIDs)", pids_added);
     } else {
-        ESP_LOGE(TAG, "❌ Failed to send displayed PIDs list: %s", esp_err_to_name(ret));
+        LOG_E(TAG, "❌ Failed to send displayed PIDs list: %s", esp_err_to_name(ret));
     }
     
     return ret;
@@ -2656,23 +2701,23 @@ static esp_err_t api_displayed_pids_handler(httpd_req_t *req) {
  * @brief Get device info with error handling
  */
 static esp_err_t api_device_info_handler(httpd_req_t *req) {
-    ESP_LOGI(TAG, "📡 API request: device info");
+    LOG_I(TAG, "📡 API request: device info");
     
     if (!req) {
-        ESP_LOGE(TAG, "❌ Invalid request");
+        LOG_E(TAG, "❌ Invalid request");
         return ESP_ERR_INVALID_ARG;
     }
     
     cJSON *response = cJSON_CreateObject();
     if (!response) {
-        ESP_LOGE(TAG, "❌ Failed to create JSON response");
+        LOG_E(TAG, "❌ Failed to create JSON response");
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
         return ESP_ERR_NO_MEM;
     }
     
     cJSON *current_device = cJSON_CreateObject();
     if (!current_device) {
-        ESP_LOGE(TAG, "❌ Failed to create device JSON");
+        LOG_E(TAG, "❌ Failed to create device JSON");
         cJSON_Delete(response);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
         return ESP_ERR_NO_MEM;
@@ -2694,7 +2739,7 @@ static esp_err_t api_device_info_handler(httpd_req_t *req) {
 
     cJSON *device_info = cJSON_CreateObject();
     if (!device_info) {
-        ESP_LOGE(TAG, "❌ Failed to create device info JSON");
+        LOG_E(TAG, "❌ Failed to create device info JSON");
         cJSON_Delete(response);
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
         return ESP_ERR_NO_MEM;
@@ -2706,9 +2751,9 @@ static esp_err_t api_device_info_handler(httpd_req_t *req) {
         cJSON_AddStringToObject(device_info, "name", device_config->device_name);
         cJSON_AddStringToObject(device_info, "address", device_config->device_address);
         cJSON_AddStringToObject(device_info, "serviceUuid", device_config->service_uuid);
-        ESP_LOGD(TAG, "✅ Valid device config found");
+        LOG_D(TAG, "✅ Valid device config found");
     } else {
-        ESP_LOGD(TAG, "ℹ️ No valid device config");
+        LOG_D(TAG, "ℹ️ No valid device config");
     }
     
     cJSON_AddItemToObject(response, "savedDevice", device_info);
@@ -2717,7 +2762,7 @@ static esp_err_t api_device_info_handler(httpd_req_t *req) {
     cJSON_Delete(response);
     
     if (!json_string) {
-        ESP_LOGE(TAG, "❌ JSON serialization failed");
+        LOG_E(TAG, "❌ JSON serialization failed");
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON serialization failed");
         return ESP_ERR_NO_MEM;
     }
@@ -2730,9 +2775,9 @@ static esp_err_t api_device_info_handler(httpd_req_t *req) {
     free(json_string);
     
     if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "✅ Device info sent successfully");
+        LOG_I(TAG, "✅ Device info sent successfully");
     } else {
-        ESP_LOGE(TAG, "❌ Failed to send device info: %s", esp_err_to_name(ret));
+        LOG_E(TAG, "❌ Failed to send device info: %s", esp_err_to_name(ret));
     }
     
     return ret;
@@ -2742,7 +2787,7 @@ static esp_err_t api_device_info_handler(httpd_req_t *req) {
  * @brief Add custom PID handler (placeholder)
  */
 static esp_err_t api_add_custom_pid_handler(httpd_req_t *req) {
-    ESP_LOGI(TAG, "📡 API request: add custom PID");
+    LOG_I(TAG, "📡 API request: add custom PID");
     
     size_t recv_size = req->content_len;
     if (recv_size == 0 || recv_size > 8192) {
@@ -2781,11 +2826,11 @@ static esp_err_t api_add_custom_pid_handler(httpd_req_t *req) {
     if (ret == ESP_OK) {
         cJSON_AddBoolToObject(response, "success", true);
         cJSON_AddStringToObject(response, "message", "Custom PID added successfully!");
-        ESP_LOGI(TAG, "✅ Custom PID added successfully");
+        LOG_I(TAG, "✅ Custom PID added successfully");
     } else {
         cJSON_AddBoolToObject(response, "success", false);
         cJSON_AddStringToObject(response, "message", "Failed to add custom PID");
-        ESP_LOGE(TAG, "❌ Failed to add custom PID: %s", esp_err_to_name(ret));
+        LOG_E(TAG, "❌ Failed to add custom PID: %s", esp_err_to_name(ret));
     }
     
     char *json_string = cJSON_Print(response);
@@ -2806,7 +2851,7 @@ static esp_err_t api_add_custom_pid_handler(httpd_req_t *req) {
 }
 
 static esp_err_t api_delete_custom_pid_handler(httpd_req_t *req) {
-    ESP_LOGI(TAG, "📡 API request: delete custom PID");
+    LOG_I(TAG, "📡 API request: delete custom PID");
     
     size_t recv_size = req->content_len;
     if (recv_size == 0 || recv_size > 1024) {
@@ -2851,11 +2896,11 @@ static esp_err_t api_delete_custom_pid_handler(httpd_req_t *req) {
     if (ret == ESP_OK) {
         cJSON_AddBoolToObject(response, "success", true);
         cJSON_AddStringToObject(response, "message", "Custom PID deleted successfully!");
-        ESP_LOGI(TAG, "✅ Custom PID deleted: %s", pid_id->valuestring);
+        LOG_I(TAG, "✅ Custom PID deleted: %s", pid_id->valuestring);
     } else {
         cJSON_AddBoolToObject(response, "success", false);
         cJSON_AddStringToObject(response, "message", "Failed to delete custom PID");
-        ESP_LOGE(TAG, "❌ Failed to delete custom PID: %s", esp_err_to_name(ret));
+        LOG_E(TAG, "❌ Failed to delete custom PID: %s", esp_err_to_name(ret));
     }
     
     char *json_string = cJSON_Print(response);
@@ -2876,7 +2921,7 @@ static esp_err_t api_delete_custom_pid_handler(httpd_req_t *req) {
 }
 
 static esp_err_t api_update_custom_pid_handler(httpd_req_t *req) {
-    ESP_LOGI(TAG, "📡 API request: update custom PID");
+    LOG_I(TAG, "📡 API request: update custom PID");
     
     size_t recv_size = req->content_len;
     if (recv_size == 0 || recv_size > 8192) {
@@ -2915,11 +2960,11 @@ static esp_err_t api_update_custom_pid_handler(httpd_req_t *req) {
     if (ret == ESP_OK) {
         cJSON_AddBoolToObject(response, "success", true);
         cJSON_AddStringToObject(response, "message", "Custom PID updated successfully!");
-        ESP_LOGI(TAG, "✅ Custom PID updated successfully");
+        LOG_I(TAG, "✅ Custom PID updated successfully");
     } else {
         cJSON_AddBoolToObject(response, "success", false);
         cJSON_AddStringToObject(response, "message", "Failed to update custom PID");
-        ESP_LOGE(TAG, "❌ Failed to update custom PID: %s", esp_err_to_name(ret));
+        LOG_E(TAG, "❌ Failed to update custom PID: %s", esp_err_to_name(ret));
     }
     
     char *json_string = cJSON_Print(response);
@@ -2947,10 +2992,10 @@ static esp_err_t api_update_custom_pid_handler(httpd_req_t *req) {
  * @brief Initialize and start web server with enhanced stability
  */
 esp_err_t web_server_start(void) {
-    ESP_LOGI(TAG, "🌐 STARTING ENHANCED WEB SERVER");
+    LOG_I(TAG, "🌐 STARTING ENHANCED WEB SERVER");
     
     if (server_running) {
-        ESP_LOGW(TAG, "⚠️ Web server already running");
+        LOG_W(TAG, "⚠️ Web server already running");
         return ESP_OK;
     }
    
@@ -2967,7 +3012,7 @@ esp_err_t web_server_start(void) {
     
     esp_err_t ret = httpd_start(&http_server, &config);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "❌ Failed to start web server: %s", esp_err_to_name(ret));
+        LOG_E(TAG, "❌ Failed to start web server: %s", esp_err_to_name(ret));
         return ret;
     }
     
@@ -2980,7 +3025,7 @@ esp_err_t web_server_start(void) {
     };
     ret = httpd_register_uri_handler(http_server, &config_page);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "❌ Failed to register root handler");
+        LOG_E(TAG, "❌ Failed to register root handler");
         httpd_stop(http_server);
         return ret;
     }
@@ -3067,12 +3112,12 @@ esp_err_t web_server_start(void) {
     httpd_register_uri_handler(http_server, &api_update_custom_pid);
     
     server_running = true;
-    ESP_LOGI(TAG, "✅ Enhanced web server started successfully");
-    ESP_LOGI(TAG, "   📍 URL: http://%s", DEFAULT_AP_IP);
-    ESP_LOGI(TAG, "   🔌 Port: %d", HTTP_PORT);
-    ESP_LOGI(TAG, "   ⚙️ Max connections: %d", config.max_open_sockets);
-    ESP_LOGI(TAG, "   🛡️ Timeouts: recv=%ds, send=%ds", config.recv_wait_timeout, config.send_wait_timeout);
-    ESP_LOGI(TAG, "   🎛️ Features: Device management, PID configuration, Config save/clear");
+    LOG_I(TAG, "✅ Enhanced web server started successfully");
+    LOG_I(TAG, "   📍 URL: http://%s", DEFAULT_AP_IP);
+    LOG_I(TAG, "   🔌 Port: %d", HTTP_PORT);
+    LOG_I(TAG, "   ⚙️ Max connections: %d", config.max_open_sockets);
+    LOG_I(TAG, "   🛡️ Timeouts: recv=%ds, send=%ds", config.recv_wait_timeout, config.send_wait_timeout);
+    LOG_I(TAG, "   🎛️ Features: Device management, PID configuration, Config save/clear");
     
     return ESP_OK;
 }
@@ -3081,10 +3126,10 @@ esp_err_t web_server_start(void) {
  * @brief Stop web server
  */
 esp_err_t web_server_stop(void) {
-    ESP_LOGI(TAG, "⏹️ STOPPING WEB SERVER");
+    LOG_I(TAG, "⏹️ STOPPING WEB SERVER");
     
     if (!server_running) {
-        ESP_LOGW(TAG, "⚠️ Web server not running");
+        LOG_W(TAG, "⚠️ Web server not running");
         return ESP_OK;
     }
     
@@ -3092,9 +3137,9 @@ esp_err_t web_server_stop(void) {
     if (ret == ESP_OK) {
         http_server = NULL;
         server_running = false;
-        ESP_LOGI(TAG, "✅ Web server stopped");
+        LOG_I(TAG, "✅ Web server stopped");
     } else {
-        ESP_LOGE(TAG, "❌ Failed to stop web server: %s", esp_err_to_name(ret));
+        LOG_E(TAG, "❌ Failed to stop web server: %s", esp_err_to_name(ret));
     }
     
     return ret;
@@ -3112,21 +3157,21 @@ bool web_server_is_running(void) {
  */
 esp_err_t web_server_get_url(char* url_buffer, size_t buffer_size) {
     if (!url_buffer || buffer_size == 0) {
-        ESP_LOGE(TAG, "❌ Invalid URL buffer parameters");
+        LOG_E(TAG, "❌ Invalid URL buffer parameters");
         return ESP_ERR_INVALID_ARG;
     }
     
     if (!server_running) {
-        ESP_LOGW(TAG, "⚠️ Web server not running - cannot provide URL");
+        LOG_W(TAG, "⚠️ Web server not running - cannot provide URL");
         return ESP_ERR_INVALID_STATE;
     }
     
     int ret = snprintf(url_buffer, buffer_size, "http://%s", DEFAULT_AP_IP);
     if (ret < 0 || (size_t)ret >= buffer_size) {
-        ESP_LOGE(TAG, "❌ URL buffer too small (needed: %d, provided: %zu)", ret, buffer_size);
+        LOG_E(TAG, "❌ URL buffer too small (needed: %d, provided: %zu)", ret, buffer_size);
         return ESP_ERR_INVALID_SIZE;
     }
     
-    ESP_LOGI(TAG, "📍 Web server URL: %s", url_buffer);
+    LOG_I(TAG, "📍 Web server URL: %s", url_buffer);
     return ESP_OK;
 }

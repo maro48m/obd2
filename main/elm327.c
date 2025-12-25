@@ -14,6 +14,36 @@
 #include "types.h"
 
 #define TAG "ELM327"
+
+// Multi-level logging macros for ELM327
+// Errors always enabled
+#define LOG_E(tag, format, ...) ESP_LOGE(tag, format, ##__VA_ARGS__)
+
+// Level 1: Basic operational logs
+#if ELM327_VERBOSE_LOGS >= 1
+    #define LOG_I(tag, format, ...) ESP_LOGI(tag, format, ##__VA_ARGS__)
+    #define LOG_W(tag, format, ...) ESP_LOGW(tag, format, ##__VA_ARGS__)
+    #define LOG_D(tag, format, ...) ESP_LOGD(tag, format, ##__VA_ARGS__)
+#else
+    #define LOG_I(tag, format, ...)
+    #define LOG_W(tag, format, ...)
+    #define LOG_D(tag, format, ...)
+#endif
+
+// Level 2: Detailed debug logs (for use inside #if ELM327_VERBOSE_LOGS == 2 blocks)
+#if ELM327_VERBOSE_LOGS >= 2
+    #define LOG_I2(tag, format, ...) ESP_LOGI(tag, format, ##__VA_ARGS__)
+#else
+    #define LOG_I2(tag, format, ...)
+#endif
+
+// Level 3: Ultra-verbose tracing (for use inside #if ELM327_VERBOSE_LOGS == 3 blocks)
+#if ELM327_VERBOSE_LOGS >= 3
+    #define LOG_I3(tag, format, ...) ESP_LOGI(tag, format, ##__VA_ARGS__)
+#else
+    #define LOG_I3(tag, format, ...)
+#endif
+
 #define COMMAND_QUEUE_SIZE 10
 #define MAX_RESPONSE_SIZE 256
 #define ELM327_INIT_DELAY_MS 2000
@@ -85,7 +115,7 @@ static const char* get_state_name(elm327_state_t state) {
 // Helper function to log raw data in hex format
 static void log_raw_data(const char* prefix, const uint8_t *data, uint16_t len) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "%s (%d bytes):", prefix, len);
+    LOG_I(TAG, "%s (%d bytes):", prefix, len);
     #endif
     
     // Log as hex dump
@@ -107,7 +137,7 @@ static void log_raw_data(const char* prefix, const uint8_t *data, uint16_t len) 
         }
         hex_line[line_pos] = '\0';
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "%s|%s|", hex_line, ascii_line);
+        LOG_I(TAG, "%s|%s|", hex_line, ascii_line);
         #endif
     }
     
@@ -125,7 +155,7 @@ static void log_raw_data(const char* prefix, const uint8_t *data, uint16_t len) 
         int print_len = (len < MAX_RESPONSE_SIZE - 1) ? len : MAX_RESPONSE_SIZE - 1;
         memcpy(printable, data, print_len);
         printable[print_len] = '\0';
-        ESP_LOGI(TAG, "  As string: \"%s\"", printable);
+        LOG_I(TAG, "  As string: \"%s\"", printable);
     }
     #endif
 }
@@ -135,20 +165,20 @@ static void log_raw_data(const char* prefix, const uint8_t *data, uint16_t len) 
 static void process_complete_response(const char* response) {
     response_count++;
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔄 PROCESSING COMPLETE RESPONSE");
-    ESP_LOGI(TAG, "  Raw response: \"%s\"", response);
-    ESP_LOGI(TAG, "  Current state: %s", get_state_name(current_state));
+    LOG_I(TAG, "🔄 PROCESSING COMPLETE RESPONSE");
+    LOG_I(TAG, "  Raw response: \"%s\"", response);
+    LOG_I(TAG, "  Current state: %s", get_state_name(current_state));
     
     
-    ESP_LOGI(TAG, "📊 Response statistics:");
-    ESP_LOGI(TAG, "  Commands sent: %d", command_count);
-    ESP_LOGI(TAG, "  Responses received: %d", response_count);
+    LOG_I(TAG, "📊 Response statistics:");
+    LOG_I(TAG, "  Commands sent: %d", command_count);
+    LOG_I(TAG, "  Responses received: %d", response_count);
     #endif
     
     // Stop response timer if it's running
     if (response_timer && xTimerIsTimerActive(response_timer)) {
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  ⏹️ Stopping response timer");
+        LOG_I(TAG, "  ⏹️ Stopping response timer");
         #endif
         xTimerStop(response_timer, 0);
     }
@@ -164,7 +194,7 @@ static void process_complete_response(const char* response) {
     
     if (has_content) {
         #if ELM327_VERBOSE_LOGS > 0
-        ESP_LOGI(TAG, "  Response after cleaning: \"%s\"", cleaned_response);
+        LOG_I(TAG, "  Response after cleaning: \"%s\"", cleaned_response);
         #endif
         
         // Route to appropriate handler based on state
@@ -179,13 +209,13 @@ static void process_complete_response(const char* response) {
                 
             default:
                 #if ELM327_VERBOSE_LOGS == 2
-                ESP_LOGW(TAG, "  ⚠️ Unexpected state for response processing: %s", 
+                LOG_W(TAG, "  ⚠️ Unexpected state for response processing: %s", 
                          get_state_name(current_state));
                 #endif
                 break;
         }
     } else {
-        ESP_LOGW(TAG, "  ⚠️ Response has no content after cleaning");
+        LOG_W(TAG, "  ⚠️ Response has no content after cleaning");
     }
 }
 
@@ -195,7 +225,7 @@ static bool clean_elm327_response(char* response) {
     
     int len = strlen(response);
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔧 Cleaning response: \"%s\" (length: %d)", response, len);
+    LOG_I(TAG, "🔧 Cleaning response: \"%s\" (length: %d)", response, len);
     #endif
     
     // Remove trailing prompt '>' and any whitespace/control chars
@@ -209,13 +239,13 @@ static bool clean_elm327_response(char* response) {
         }
     }
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  After cleaning: \"%s\" (length: %d)", response, len);
+    LOG_I(TAG, "  After cleaning: \"%s\" (length: %d)", response, len);
     #endif
     
     // Return true if there's meaningful content left
     bool has_content = (len > 0);
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  Has content: %s", has_content ? "YES" : "NO");
+    LOG_I(TAG, "  Has content: %s", has_content ? "YES" : "NO");
     #endif
     
     return has_content;
@@ -224,16 +254,16 @@ static bool clean_elm327_response(char* response) {
 // FIXED: Notification handler buffers data and waits for complete responses
 void elm327_handle_notification(uint16_t conn_handle, uint16_t attr_handle, struct os_mbuf *om) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📢 NOTIFICATION RECEIVED");
-    ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
-    ESP_LOGI(TAG, "  Attribute handle: %d", attr_handle);
-    ESP_LOGI(TAG, "  Data length: %d bytes", OS_MBUF_PKTLEN(om));
+    LOG_I(TAG, "📢 NOTIFICATION RECEIVED");
+    LOG_I(TAG, "  Connection handle: %d", conn_handle);
+    LOG_I(TAG, "  Attribute handle: %d", attr_handle);
+    LOG_I(TAG, "  Data length: %d bytes", OS_MBUF_PKTLEN(om));
     #endif
     
     // Verify this is for our current device
     if (conn_handle != active_device->conn_handle) {
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGW(TAG, "⚠️ Notification for different connection handle");
+        LOG_W(TAG, "⚠️ Notification for different connection handle");
         #endif
         return;
     }
@@ -241,15 +271,15 @@ void elm327_handle_notification(uint16_t conn_handle, uint16_t attr_handle, stru
     if (current_state != ELM327_STATE_SMART_DETECTING) {
         if (attr_handle != active_device->working_notify_handle) {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGD(TAG, "🔇 FILTERED OUT: Handle %d (expected: %d)", 
+            LOG_D(TAG, "🔇 FILTERED OUT: Handle %d (expected: %d)", 
                     attr_handle, active_device->working_notify_handle);
-            ESP_LOGD(TAG, "   This prevents doubled responses from unused subscriptions");
+            LOG_D(TAG, "   This prevents doubled responses from unused subscriptions");
             #endif
             return; // Filter only during normal operation
         }
     } else {
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "🧠 SMART DETECTION MODE: Processing notification from handle %d", attr_handle);
+        LOG_I(TAG, "🧠 SMART DETECTION MODE: Processing notification from handle %d", attr_handle);
         #endif
     }
     
@@ -265,7 +295,7 @@ void elm327_handle_notification(uint16_t conn_handle, uint16_t attr_handle, stru
     
     // UNIVERSAL APPROACH: Always use individual buffers with source enforcement
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔄 Using universal individual buffer system");
+    LOG_I(TAG, "🔄 Using universal individual buffer system");
     #endif
     process_universal_buffer(attr_handle, data, data_len, true);
 }
@@ -274,22 +304,22 @@ void elm327_handle_notification(uint16_t conn_handle, uint16_t attr_handle, stru
 int elm327_read_callback(uint16_t conn_handle, const struct ble_gatt_error *error,
                         struct ble_gatt_attr *attr, void *arg) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📖 READ CALLBACK");
-    ESP_LOGI(TAG, "  Connection handle: %d", conn_handle);
-    ESP_LOGI(TAG, "  Error status: %d", error->status);
+    LOG_I(TAG, "📖 READ CALLBACK");
+    LOG_I(TAG, "  Connection handle: %d", conn_handle);
+    LOG_I(TAG, "  Error status: %d", error->status);
     #endif
     
     if (error->status == 0 && attr && attr->om) {
         uint16_t data_len = OS_MBUF_PKTLEN(attr->om);
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  Read data length: %d bytes", data_len);
-        ESP_LOGI(TAG, "  Attribute handle: %d", attr->handle);
+        LOG_I(TAG, "  Read data length: %d bytes", data_len);
+        LOG_I(TAG, "  Attribute handle: %d", attr->handle);
         #endif
         if (attr->handle != active_device->working_read_handle) {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGD(TAG, "🔇 FILTERED OUT: Handle %d (expected: %d)", 
+            LOG_D(TAG, "🔇 FILTERED OUT: Handle %d (expected: %d)", 
                      attr->handle, active_device->working_read_handle);
-            ESP_LOGD(TAG, "   This prevents doubled responses from unused subscriptions");
+            LOG_D(TAG, "   This prevents doubled responses from unused subscriptions");
             #endif
             return 0; // Silently ignore responses from other handles
         }
@@ -302,7 +332,7 @@ int elm327_read_callback(uint16_t conn_handle, const struct ble_gatt_error *erro
             
             // UNIVERSAL APPROACH: Always use individual buffers with source enforcement
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "🔄 Using universal individual buffer system");
+            LOG_I(TAG, "🔄 Using universal individual buffer system");
             #endif
             process_universal_buffer(attr->handle, data, copy_len, false);
         }
@@ -314,19 +344,19 @@ int elm327_read_callback(uint16_t conn_handle, const struct ble_gatt_error *erro
 // Helper function for smart detection responses
 static void handle_smart_detection_response(const char* response, uint16_t source_handle, const char* source_type) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🧠 SMART DETECTION MODE - ANALYZING RESPONSE");
-    ESP_LOGI(TAG, "  Response from %s (handle %d)", source_type, source_handle);
-    ESP_LOGI(TAG, "  Response content: \"%s\"", response);
+    LOG_I(TAG, "🧠 SMART DETECTION MODE - ANALYZING RESPONSE");
+    LOG_I(TAG, "  Response from %s (handle %d)", source_type, source_handle);
+    LOG_I(TAG, "  Response content: \"%s\"", response);
     #endif
     
     // Validate ELM327 response
     bool is_elm327 = validate_elm327_response(response, expected_response);
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  🎯 Validation result: %s", is_elm327 ? "✅ VALID ELM327" : "❌ NOT ELM327");
+    LOG_I(TAG, "  🎯 Validation result: %s", is_elm327 ? "✅ VALID ELM327" : "❌ NOT ELM327");
     #endif
     
     if (is_elm327) {
-        ESP_LOGI(TAG, "🎉 SMART DETECTION SUCCESS VIA %s!", source_type);
+        LOG_I(TAG, "🎉 SMART DETECTION SUCCESS VIA %s!", source_type);
         
         // Stop detection timer
         if (smart_detection_timer && xTimerIsTimerActive(smart_detection_timer)) {
@@ -346,17 +376,17 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
         active_device->working_read_handle = read_handle;
         active_device->last_command_format = command_format;
         
-        ESP_LOGI(TAG, "📋 DETECTION RESULTS:");
-        ESP_LOGI(TAG, "  📤 Write handle: %d", write_handle);
-        ESP_LOGI(TAG, "  📢 Notify handle: %d", notify_handle);
-        ESP_LOGI(TAG, "  📖 Read handle: %d", read_handle);
-        ESP_LOGI(TAG, "  📝 Command format: %s", command_format ? "\\r\\n" : "\\r");
+        LOG_I(TAG, "📋 DETECTION RESULTS:");
+        LOG_I(TAG, "  📤 Write handle: %d", write_handle);
+        LOG_I(TAG, "  📢 Notify handle: %d", notify_handle);
+        LOG_I(TAG, "  📖 Read handle: %d", read_handle);
+        LOG_I(TAG, "  📝 Command format: %s", command_format ? "\\r\\n" : "\\r");
         
         ble_mark_current_device_as_elm327(active_device->conn_handle, 
                                      write_handle, notify_handle, read_handle, command_format);
         
         // Disconnect and continue testing next device
-        //ESP_LOGI(TAG, "⚡ Disconnecting to continue testing other devices");
+        //LOG_I(TAG, "⚡ Disconnecting to continue testing other devices");
         //ble_gap_terminate(active_device->conn_handle, BLE_ERR_REM_USER_CONN_TERM);
         
         // DON'T call these during detection:
@@ -373,21 +403,21 @@ static void handle_smart_detection_response(const char* response, uint16_t sourc
 // Helper function for initialization responses  
 static void handle_initialization_response(const char* response) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔧 DEVICE INITIALIZATION MODE");
-    ESP_LOGI(TAG, "  Response: \"%s\"", response);
+    LOG_I(TAG, "🔧 DEVICE INITIALIZATION MODE");
+    LOG_I(TAG, "  Response: \"%s\"", response);
     #endif
     
     waiting_for_response = false;
     
     // Track ELM327 command for state-aware parsing
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  📝 Tracking ELM327 command for OBD2 parser");
+    LOG_I(TAG, "  📝 Tracking ELM327 command for OBD2 parser");
     #endif
     
     // Move to next initialization command
     validation_step++;
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  ➡️ Moving to next initialization command");
+    LOG_I(TAG, "  ➡️ Moving to next initialization command");
     #endif
     
     // Small delay before next command to ensure device processes current command
@@ -398,8 +428,8 @@ static void handle_initialization_response(const char* response) {
 // Helper function for operational responses
 static void handle_operational_response(const char* response) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📡 OPERATIONAL MODE - OBD2 RESPONSE");
-    ESP_LOGI(TAG, "  📤 Forwarding to OBD2 parser: \"%s\"", response);
+    LOG_I(TAG, "📡 OPERATIONAL MODE - OBD2 RESPONSE");
+    LOG_I(TAG, "  📤 Forwarding to OBD2 parser: \"%s\"", response);
     #endif
     
     // Convert back to bytes for OBD2 parser (it expects raw data)
@@ -414,16 +444,16 @@ static void handle_operational_response(const char* response) {
 // Timer callbacks
 static void response_timeout_callback(TimerHandle_t timer) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGW(TAG, "⏰ RESPONSE TIMEOUT CALLBACK");
-    ESP_LOGW(TAG, "  Current state: %s", get_state_name(current_state));
-    ESP_LOGW(TAG, "  Active universal buffers: %d", universal_buffer_count);
+    LOG_W(TAG, "⏰ RESPONSE TIMEOUT CALLBACK");
+    LOG_W(TAG, "  Current state: %s", get_state_name(current_state));
+    LOG_W(TAG, "  Active universal buffers: %d", universal_buffer_count);
     #endif
     
     // Show current buffer states for debugging
     for (int i = 0; i < universal_buffer_count; i++) {
         universal_buffer_t *buf = &universal_buffers[i];
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGW(TAG, "  Buffer %d (handle %d): %d bytes, %s, %s", 
+        LOG_W(TAG, "  Buffer %d (handle %d): %d bytes, %s, %s", 
                  i, buf->handle, buf->buffer_pos,
                  buf->is_active ? "ACTIVE" : "inactive",
                  buf->is_complete ? "COMPLETE" : "INCOMPLETE");
@@ -431,26 +461,26 @@ static void response_timeout_callback(TimerHandle_t timer) {
     }
     
     if (current_state == ELM327_STATE_SMART_DETECTING) {
-        ESP_LOGI(TAG, "🧠 SMART DETECTION TIMEOUT");
+        LOG_I(TAG, "🧠 SMART DETECTION TIMEOUT");
         waiting_for_response = false;
         
         // Try next characteristic (will handle \r vs \r\n automatically)
         if (!active_device->retry_with_crlf) {
             // First timeout (\r format) - try same characteristic with \r\n
-            ESP_LOGI(TAG, "  Switching to \\r\\n format for same characteristic");
+            LOG_I(TAG, "  Switching to \\r\\n format for same characteristic");
             active_device->retry_with_crlf = true;
             try_next_write_characteristic_crlf();  // Call CRLF function
         } else {
             // Second timeout (\r\n format) - advance to next characteristic with \r
-            ESP_LOGI(TAG, "  Both formats failed - advancing to next characteristic");
+            LOG_I(TAG, "  Both formats failed - advancing to next characteristic");
             active_device->current_write_test++;
             active_device->retry_with_crlf = false;  // Reset to \r format
             try_next_write_characteristic();  // Call CR function
         }
     } else if (current_state == ELM327_STATE_INITIALIZING) {
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGW(TAG, "⏰ Initialization command timeout");
-        ESP_LOGW(TAG, "  Command step: %d", validation_step);
+        LOG_W(TAG, "⏰ Initialization command timeout");
+        LOG_W(TAG, "  Command step: %d", validation_step);
         #endif
         
         waiting_for_response = false;
@@ -458,7 +488,7 @@ static void response_timeout_callback(TimerHandle_t timer) {
         // Move to next command even if current one timed out
         validation_step++;
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  ➡️ Continuing with next initialization command after timeout");
+        LOG_I(TAG, "  ➡️ Continuing with next initialization command after timeout");
         #endif
         send_next_init_command();
     }
@@ -467,26 +497,26 @@ static void response_timeout_callback(TimerHandle_t timer) {
 
 static void smart_detection_timeout_callback(TimerHandle_t timer) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGW(TAG, "⏰ SMART DETECTION TIMEOUT");
-    ESP_LOGW(TAG, "  No valid ELM327 responses received within timeout period");
-    ESP_LOGW(TAG, "  Tested %d/%d write characteristics", 
+    LOG_W(TAG, "⏰ SMART DETECTION TIMEOUT");
+    LOG_W(TAG, "  No valid ELM327 responses received within timeout period");
+    LOG_W(TAG, "  Tested %d/%d write characteristics", 
              active_device->current_write_test, active_device->all_char_count);
     
     // CRITICAL FIX: Clean up detection buffers even on timeout
-    ESP_LOGI(TAG, "🧹 CLEANING UP DETECTION BUFFERS AFTER TIMEOUT");
+    LOG_I(TAG, "🧹 CLEANING UP DETECTION BUFFERS AFTER TIMEOUT");
     #endif
     cleanup_universal_buffers();
     
     // Clean up subscriptions
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🧹 CLEANING UP SUBSCRIPTIONS AFTER TIMEOUT");
+    LOG_I(TAG, "🧹 CLEANING UP SUBSCRIPTIONS AFTER TIMEOUT");
     #endif
     ble_cleanup_all_characteristic_subscriptions(active_device->conn_handle);
     
     // Mark as failed
     current_state = ELM327_STATE_ERROR;
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
+    LOG_I(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
     #endif
     
     // Notify BLE layer that validation failed
@@ -496,13 +526,13 @@ static void smart_detection_timeout_callback(TimerHandle_t timer) {
 // ENHANCED: Response validation that handles both \r and \r\n
 static bool validate_elm327_response(const char *response, const char *expected) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔍 VALIDATING ELM327 RESPONSE");
-    ESP_LOGI(TAG, "  Raw response: \"%s\"", response);
-    ESP_LOGI(TAG, "  Expected contains: \"%s\"", expected);
+    LOG_I(TAG, "🔍 VALIDATING ELM327 RESPONSE");
+    LOG_I(TAG, "  Raw response: \"%s\"", response);
+    LOG_I(TAG, "  Expected contains: \"%s\"", expected);
     #endif
     if (!response || !expected) {
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGW(TAG, "  ❌ NULL input parameters");
+        LOG_W(TAG, "  ❌ NULL input parameters");
         #endif
         return false;
     }
@@ -520,7 +550,7 @@ static bool validate_elm327_response(const char *response, const char *expected)
     }
     cleaned_response[clean_idx] = '\0';
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  Cleaned response: \"%s\"", cleaned_response);
+    LOG_I(TAG, "  Cleaned response: \"%s\"", cleaned_response);
     #endif
     
     // Convert to uppercase for comparison
@@ -541,41 +571,41 @@ static bool validate_elm327_response(const char *response, const char *expected)
         upper_expected[i] = toupper((unsigned char)upper_expected[i]);
     }
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  Uppercase response: \"%s\"", upper_response);
-    ESP_LOGI(TAG, "  Uppercase expected: \"%s\"", upper_expected);
+    LOG_I(TAG, "  Uppercase response: \"%s\"", upper_response);
+    LOG_I(TAG, "  Uppercase expected: \"%s\"", upper_expected);
     #endif
     
     // Check if expected string is contained in response
     bool found = strstr(upper_response, upper_expected) != NULL;
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  Contains check: %s", found ? "✅ FOUND" : "❌ NOT FOUND");
+    LOG_I(TAG, "  Contains check: %s", found ? "✅ FOUND" : "❌ NOT FOUND");
     #endif
     
     // Additional validation: look for common ELM327 indicators
     if (!found) {
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  🔍 Checking for alternative ELM327 indicators...");
+        LOG_I(TAG, "  🔍 Checking for alternative ELM327 indicators...");
         #endif
         
         if (strstr(upper_response, "ELM") != NULL) {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "    ✅ Found 'ELM' in response");
+            LOG_I(TAG, "    ✅ Found 'ELM' in response");
             #endif
             found = true;
         } else if (strstr(upper_response, "327") != NULL) {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "    ✅ Found '327' in response");
+            LOG_I(TAG, "    ✅ Found '327' in response");
             #endif
             found = true;
         } else if (strstr(upper_response, "OK") != NULL && strlen(cleaned_response) < 10) {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "    ✅ Found 'OK' response (might be ELM327)");
+            LOG_I(TAG, "    ✅ Found 'OK' response (might be ELM327)");
             #endif
             found = true;
         }
     }
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  🎯 Final validation result: %s", found ? "✅ VALID ELM327" : "❌ NOT ELM327");
+    LOG_I(TAG, "  🎯 Final validation result: %s", found ? "✅ VALID ELM327" : "❌ NOT ELM327");
     #endif
     return found;
 }
@@ -583,28 +613,27 @@ static bool validate_elm327_response(const char *response, const char *expected)
 // SMART DETECTION: Start the smart detection process
 static void start_smart_detection(void) {
     #if ELM327_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "🧠 STARTING SMART CHARACTERISTIC DETECTION");
-    ESP_LOGI(TAG, "  Device: %s", active_device->name);
-    ESP_LOGI(TAG, "  Connection handle: %d", active_device->conn_handle);
-    ESP_LOGI(TAG, "  Available characteristics: %d", active_device->all_char_count);
+    LOG_I(TAG, "🧠 STARTING SMART CHARACTERISTIC DETECTION");
+    LOG_I(TAG, "  Device: %s", active_device->name);
+    LOG_I(TAG, "  Connection handle: %d", active_device->conn_handle);
+    LOG_I(TAG, "  Available characteristics: %d", active_device->all_char_count);
     #endif
     
     current_state = ELM327_STATE_SMART_DETECTING;
     active_device->current_write_test = 0;
     active_device->retry_with_crlf = false;
     active_device->last_command_format = 0;
-    active_device->detection_complete = false;
     active_device->working_write_handle = 0;
     active_device->working_notify_handle = 0;
     active_device->working_read_handle = 0;
 
     // CRITICAL: Initialize universal buffers for smart detection
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔧 INITIALIZING UNIVERSAL BUFFERS FOR DETECTION");
+    LOG_I(TAG, "🔧 INITIALIZING UNIVERSAL BUFFERS FOR DETECTION");
     #endif
     init_universal_buffers();
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
+    LOG_I(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
     #endif
     
     // Enable notifications on all notify-capable characteristics
@@ -612,13 +641,13 @@ static void start_smart_detection(void) {
     
     // Start smart detection timeout
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "⏱️ Starting smart detection timeout (%d ms)", SMART_DETECTION_TIMEOUT_MS);
+    LOG_I(TAG, "⏱️ Starting smart detection timeout (%d ms)", SMART_DETECTION_TIMEOUT_MS);
     #endif
     xTimerStart(smart_detection_timer, 0);
     
     // Start testing writable characteristics
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔍 Starting write characteristic testing sequence");
+    LOG_I(TAG, "🔍 Starting write characteristic testing sequence");
     #endif
     strcpy(expected_response, "ELM327");
     try_next_write_characteristic();
@@ -627,7 +656,7 @@ static void start_smart_detection(void) {
 // SMART DETECTION: Enable notifications on all notify-capable characteristics
 static void enable_all_notifications(void) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📢 ENABLING ALL AVAILABLE NOTIFICATIONS");
+    LOG_I(TAG, "📢 ENABLING ALL AVAILABLE NOTIFICATIONS");
     #endif
     
     int notifications_enabled_count = 0;
@@ -637,18 +666,18 @@ static void enable_all_notifications(void) {
 
         if (ch->can_notify) {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  📢 Enabling notifications on %s (handle %d)", ch->uuid_str, ch->handle);
+            LOG_I(TAG, "  📢 Enabling notifications on %s (handle %d)", ch->uuid_str, ch->handle);
             #endif
 
             esp_err_t ret = ble_enable_notifications(active_device->conn_handle, ch->handle);
             if (ret == ESP_OK) {
                 #if ELM327_VERBOSE_LOGS == 2
-                ESP_LOGI(TAG, "    ✅ Notifications enabled successfully");
+                LOG_I(TAG, "    ✅ Notifications enabled successfully");
                 #endif
                 notifications_enabled_count++;
             } else {
                 #if ELM327_VERBOSE_LOGS == 2
-                ESP_LOGW(TAG, "    ⚠️ Failed to enable notifications");
+                LOG_W(TAG, "    ⚠️ Failed to enable notifications");
                 #endif
             }
             
@@ -657,16 +686,16 @@ static void enable_all_notifications(void) {
         }
     }
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📊 Enabled notifications on %d characteristics", notifications_enabled_count);
+    LOG_I(TAG, "📊 Enabled notifications on %d characteristics", notifications_enabled_count);
     #endif
 }
 
 // ENHANCED: Try writing ATI command to next writable characteristic with \r
 static void try_next_write_characteristic(void) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔄 TRY NEXT WRITE CHARACTERISTIC");
-    ESP_LOGI(TAG, "  Current test index: %d/%d", active_device->current_write_test, active_device->all_char_count);
-    ESP_LOGI(TAG, "  Using CRLF: %s", active_device->retry_with_crlf ? "YES" : "NO");
+    LOG_I(TAG, "🔄 TRY NEXT WRITE CHARACTERISTIC");
+    LOG_I(TAG, "  Current test index: %d/%d", active_device->current_write_test, active_device->all_char_count);
+    LOG_I(TAG, "  Using CRLF: %s", active_device->retry_with_crlf ? "YES" : "NO");
     #endif
     
     // Deactivate all universal buffers first
@@ -678,12 +707,12 @@ static void try_next_write_characteristic(void) {
     while (active_device->current_write_test < active_device->all_char_count) {
         char_info_t *ch = &active_device->all_characteristics[active_device->current_write_test];
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  Testing %s (handle %d)", ch->uuid_str, ch->handle);
+        LOG_I(TAG, "  Testing %s (handle %d)", ch->uuid_str, ch->handle);
         #endif
         
         if (ch->can_write) {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  📤 Sending ATI command to %s (handle %d)", ch->uuid_str, ch->handle);
+            LOG_I(TAG, "  📤 Sending ATI command to %s (handle %d)", ch->uuid_str, ch->handle);
             #endif
             
             // CRITICAL FIX: Manually activate universal buffers for this test
@@ -693,7 +722,7 @@ static void try_next_write_characteristic(void) {
                 if (notify_buf) {
                     notify_buf->is_active = true;
                     #if ELM327_VERBOSE_LOGS == 3
-                    ESP_LOGI(TAG, "    🎯 MANUALLY activated notify buffer for handle %d", ch->handle);
+                    LOG_I(TAG, "    🎯 MANUALLY activated notify buffer for handle %d", ch->handle);
                     #endif
                 }
             }
@@ -704,7 +733,7 @@ static void try_next_write_characteristic(void) {
                 if (read_buf) {
                     read_buf->is_active = true;
                     #if ELM327_VERBOSE_LOGS == 3
-                    ESP_LOGI(TAG, "    🎯 MANUALLY activated read buffer for handle %d", ch->handle);
+                    LOG_I(TAG, "    🎯 MANUALLY activated read buffer for handle %d", ch->handle);
                     #endif
                 }
             }
@@ -717,7 +746,7 @@ static void try_next_write_characteristic(void) {
                     if (read_buf) {
                         read_buf->is_active = true;
                         #if ELM327_VERBOSE_LOGS == 3
-                        ESP_LOGI(TAG, "    🎯 MANUALLY activated read buffer for handle %d", read_ch->handle);
+                        LOG_I(TAG, "    🎯 MANUALLY activated read buffer for handle %d", read_ch->handle);
                         #endif
                     }
                 }
@@ -729,20 +758,20 @@ static void try_next_write_characteristic(void) {
             
             if (ret == ESP_OK) {
                 #if ELM327_VERBOSE_LOGS == 2
-                ESP_LOGI(TAG, "  ✅ Command sent successfully");
-                ESP_LOGI(TAG, "  ⏱️ Starting response timer (%d ms)", RESPONSE_TIMEOUT_MS);
+                LOG_I(TAG, "  ✅ Command sent successfully");
+                LOG_I(TAG, "  ⏱️ Starting response timer (%d ms)", RESPONSE_TIMEOUT_MS);
                 #endif
                 xTimerStart(response_timer, 0);
                 waiting_for_response = true;
                 return;
             } else {
                 #if ELM327_VERBOSE_LOGS == 2
-                ESP_LOGW(TAG, "    ⚠️ Failed to send to %s: %s", ch->uuid_str, esp_err_to_name(ret));
+                LOG_W(TAG, "    ⚠️ Failed to send to %s: %s", ch->uuid_str, esp_err_to_name(ret));
                 #endif
             }
         } else {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  ⏭️ Skipping %s (handle %d) - not writable", ch->uuid_str, ch->handle);
+            LOG_I(TAG, "  ⏭️ Skipping %s (handle %d) - not writable", ch->uuid_str, ch->handle);
             #endif
         }
         
@@ -752,7 +781,7 @@ static void try_next_write_characteristic(void) {
     // All characteristics tested with current format, try with CRLF if not done yet
     if (!active_device->retry_with_crlf) {
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "🔄 RETRYING ALL CHARACTERISTICS WITH \\r\\n FORMAT");
+        LOG_I(TAG, "🔄 RETRYING ALL CHARACTERISTICS WITH \\r\\n FORMAT");
         #endif
         active_device->retry_with_crlf = true;
         active_device->current_write_test = 0;
@@ -762,13 +791,13 @@ static void try_next_write_characteristic(void) {
     
     // All characteristics tested with both formats
     #if ELM327_VERBOSE_LOGS  > 0
-    ESP_LOGW(TAG, "❌ ALL WRITE CHARACTERISTICS TESTED WITH BOTH FORMATS");
-    ESP_LOGW(TAG, "  No valid ELM327 response received from any characteristic");
-    ESP_LOGW(TAG, "  Device does not appear to be a compatible ELM327");
+    LOG_W(TAG, "❌ ALL WRITE CHARACTERISTICS TESTED WITH BOTH FORMATS");
+    LOG_W(TAG, "  No valid ELM327 response received from any characteristic");
+    LOG_W(TAG, "  Device does not appear to be a compatible ELM327");
     #endif
     current_state = ELM327_STATE_ERROR;
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
+    LOG_I(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
     #endif
     ble_set_elm327_validated(active_device->conn_handle, false);
 }
@@ -776,9 +805,9 @@ static void try_next_write_characteristic(void) {
 // NEW: Test characteristics with \r\n format
 static void try_next_write_characteristic_crlf(void) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔧 TRYING NEXT WRITE CHARACTERISTIC WITH \\r\\n");
-    ESP_LOGI(TAG, "  Current test index: %d", active_device->current_write_test);
-    ESP_LOGI(TAG, "  Total characteristics: %d", active_device->all_char_count);
+    LOG_I(TAG, "🔧 TRYING NEXT WRITE CHARACTERISTIC WITH \\r\\n");
+    LOG_I(TAG, "  Current test index: %d", active_device->current_write_test);
+    LOG_I(TAG, "  Total characteristics: %d", active_device->all_char_count);
     #endif
     
     // CRITICAL FIX: Deactivate all universal buffers first
@@ -792,7 +821,7 @@ static void try_next_write_characteristic_crlf(void) {
         
         if (ch->can_write) {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  📤 Testing %s (handle %d) with \\r\\n", ch->uuid_str, ch->handle);
+            LOG_I(TAG, "  📤 Testing %s (handle %d) with \\r\\n", ch->uuid_str, ch->handle);
             #endif
             
             // CRITICAL FIX: Manually activate universal buffers for this test
@@ -802,7 +831,7 @@ static void try_next_write_characteristic_crlf(void) {
                 if (notify_buf) {
                     notify_buf->is_active = true;
                     #if ELM327_VERBOSE_LOGS == 3
-                    ESP_LOGI(TAG, "    🎯 MANUALLY activated notify buffer for handle %d", ch->handle);
+                    LOG_I(TAG, "    🎯 MANUALLY activated notify buffer for handle %d", ch->handle);
                     #endif
                 }
             }
@@ -813,7 +842,7 @@ static void try_next_write_characteristic_crlf(void) {
                 if (read_buf) {
                     read_buf->is_active = true;
                     #if ELM327_VERBOSE_LOGS == 3
-                    ESP_LOGI(TAG, "    🎯 MANUALLY activated read buffer for handle %d", ch->handle);
+                    LOG_I(TAG, "    🎯 MANUALLY activated read buffer for handle %d", ch->handle);
                     #endif
                 }
             }
@@ -826,7 +855,7 @@ static void try_next_write_characteristic_crlf(void) {
                     if (read_buf) {
                         read_buf->is_active = true;
                         #if ELM327_VERBOSE_LOGS == 3
-                        ESP_LOGI(TAG, "    🎯 MANUALLY activated read buffer for handle %d", read_ch->handle);
+                        LOG_I(TAG, "    🎯 MANUALLY activated read buffer for handle %d", read_ch->handle);
                         #endif
                     }
                 }
@@ -834,7 +863,7 @@ static void try_next_write_characteristic_crlf(void) {
             
             const char *ati_cmd = "ATI\r\n";
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "    🔄 Sending ATI command with \\r\\n termination");
+            LOG_I(TAG, "    🔄 Sending ATI command with \\r\\n termination");
             #endif
             
             esp_err_t ret = ble_write_characteristic(active_device->conn_handle, ch->handle,
@@ -842,17 +871,17 @@ static void try_next_write_characteristic_crlf(void) {
             
             if (ret == ESP_OK) {
                 #if ELM327_VERBOSE_LOGS == 2
-                ESP_LOGI(TAG, "    ✅ ATI command sent successfully to %s with \\r\\n", ch->uuid_str);
+                LOG_I(TAG, "    ✅ ATI command sent successfully to %s with \\r\\n", ch->uuid_str);
                 #endif
                 
                 // Try reading from all read characteristics (buffers are now active)
                 #if ELM327_VERBOSE_LOGS == 2
-                ESP_LOGI(TAG, "    📖 Attempting reads from all read characteristics...");
+                LOG_I(TAG, "    📖 Attempting reads from all read characteristics...");
                 #endif
                 for (int i = 0; i < active_device->all_char_count; i++) {
                     if (active_device->all_characteristics[i].can_read) {
                         #if ELM327_VERBOSE_LOGS == 2
-                        ESP_LOGI(TAG, "      📖 Reading from %s (handle %d)", 
+                        LOG_I(TAG, "      📖 Reading from %s (handle %d)", 
                                 active_device->all_characteristics[i].uuid_str, 
                                 active_device->all_characteristics[i].handle);
                         #endif
@@ -860,9 +889,9 @@ static void try_next_write_characteristic_crlf(void) {
                                                                    active_device->all_characteristics[i].handle);
                         #if ELM327_VERBOSE_LOGS == 2
                         if (read_ret == ESP_OK) {
-                            ESP_LOGI(TAG, "        ✅ Read initiated successfully");
+                            LOG_I(TAG, "        ✅ Read initiated successfully");
                         } else {
-                            ESP_LOGW(TAG, "        ⚠️ Read failed: %s", esp_err_to_name(read_ret));
+                            LOG_W(TAG, "        ⚠️ Read failed: %s", esp_err_to_name(read_ret));
                         }
                         #endif
                     }
@@ -870,20 +899,20 @@ static void try_next_write_characteristic_crlf(void) {
                 
                 // Start response timer and wait
                 #if ELM327_VERBOSE_LOGS == 2
-                ESP_LOGI(TAG, "    ⏱️ Starting response timer (%d ms)", RESPONSE_TIMEOUT_MS);
+                LOG_I(TAG, "    ⏱️ Starting response timer (%d ms)", RESPONSE_TIMEOUT_MS);
                 #endif
                 xTimerStart(response_timer, 0);
                 waiting_for_response = true;
                 return;
             } else {
                 #if ELM327_VERBOSE_LOGS == 2
-                ESP_LOGW(TAG, "    ⚠️ Failed to send \\r\\n command to %s: %s", 
+                LOG_W(TAG, "    ⚠️ Failed to send \\r\\n command to %s: %s", 
                          ch->uuid_str, esp_err_to_name(ret));
                 #endif
             }
         } else {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  ⏭️ Skipping %s (handle %d) - not writable", ch->uuid_str, ch->handle);
+            LOG_I(TAG, "  ⏭️ Skipping %s (handle %d) - not writable", ch->uuid_str, ch->handle);
             #endif
         }
         
@@ -892,29 +921,29 @@ static void try_next_write_characteristic_crlf(void) {
     
     // All characteristics tested with both \r and \r\n - truly finished
     #if ELM327_VERBOSE_LOGS > 0
-    ESP_LOGW(TAG, "❌ ALL WRITE CHARACTERISTICS TESTED WITH BOTH \\r AND \\r\\n");
-    ESP_LOGW(TAG, "  No valid ELM327 response received from any characteristic");
-    ESP_LOGW(TAG, "  Device does not appear to be a compatible ELM327");
+    LOG_W(TAG, "❌ ALL WRITE CHARACTERISTICS TESTED WITH BOTH \\r AND \\r\\n");
+    LOG_W(TAG, "  No valid ELM327 response received from any characteristic");
+    LOG_W(TAG, "  Device does not appear to be a compatible ELM327");
     #endif
     current_state = ELM327_STATE_ERROR;
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
+    LOG_I(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
     #endif
     ble_set_elm327_validated(active_device->conn_handle, false);
 }
 
 static bool extract_characteristics_from_device_info(void *device_info) {
     if (!device_info) {
-        ESP_LOGE(TAG, "❌ NULL device info provided to extract_characteristics_from_device_info");
+        LOG_E(TAG, "❌ NULL device info provided to extract_characteristics_from_device_info");
         return false;
     }
     
     discovered_device_t *device = (discovered_device_t *)device_info;
     
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📋 EXTRACT CHARACTERISTICS FROM DEVICE INFO");
-    ESP_LOGI(TAG, "  Device: %s", device->name);
-    ESP_LOGI(TAG, "  BLE already discovered %d characteristics", device->all_char_count);
+    LOG_I(TAG, "📋 EXTRACT CHARACTERISTICS FROM DEVICE INFO");
+    LOG_I(TAG, "  Device: %s", device->name);
+    LOG_I(TAG, "  BLE already discovered %d characteristics", device->all_char_count);
     #endif
     
     // CRITICAL FIX: DON'T rebuild the characteristics array!
@@ -922,7 +951,7 @@ static bool extract_characteristics_from_device_info(void *device_info) {
     // Just copy the array from the BLE device to the active device
     
     if (device->all_char_count == 0) {
-        ESP_LOGE(TAG, "❌ No characteristics discovered by BLE - cannot proceed");
+        LOG_E(TAG, "❌ No characteristics discovered by BLE - cannot proceed");
         return false;
     }
     
@@ -932,13 +961,13 @@ static bool extract_characteristics_from_device_info(void *device_info) {
            sizeof(char_info_t) * device->all_char_count);
     
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "✅ COPIED %d CHARACTERISTICS FROM BLE DISCOVERY:", active_device->all_char_count);
+    LOG_I(TAG, "✅ COPIED %d CHARACTERISTICS FROM BLE DISCOVERY:", active_device->all_char_count);
     
     // Log what we actually have
     int write_count = 0, notify_count = 0, read_count = 0;
     for (int i = 0; i < active_device->all_char_count; i++) {
         char_info_t *ch = &active_device->all_characteristics[i];
-        ESP_LOGI(TAG, "  [%d] Handle %d: %s (0x%02x) - %s%s%s", 
+        LOG_I(TAG, "  [%d] Handle %d: %s (0x%02x) - %s%s%s", 
                  i, ch->handle, ch->uuid_str, ch->properties,
                  ch->can_write ? "W" : "-",
                  ch->can_notify ? "N" : "-", 
@@ -949,16 +978,16 @@ static bool extract_characteristics_from_device_info(void *device_info) {
         if (ch->can_read) read_count++;
     }
     
-    ESP_LOGI(TAG, "📊 CAPABILITY SUMMARY:");
-    ESP_LOGI(TAG, "  Writable: %d, Notify-capable: %d, Readable: %d", 
+    LOG_I(TAG, "📊 CAPABILITY SUMMARY:");
+    LOG_I(TAG, "  Writable: %d, Notify-capable: %d, Readable: %d", 
              write_count, notify_count, read_count);
     
     if (write_count == 0) {
-        ESP_LOGE(TAG, "❌ No writable characteristics found - cannot test ELM327");
+        LOG_E(TAG, "❌ No writable characteristics found - cannot test ELM327");
         return false;
     }
     
-    ESP_LOGI(TAG, "✅ Ready for ELM327 smart detection testing");
+    LOG_I(TAG, "✅ Ready for ELM327 smart detection testing");
     #endif
     
     return true;
@@ -966,28 +995,28 @@ static bool extract_characteristics_from_device_info(void *device_info) {
 
 void elm327_disconnect(void) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔌 DISCONNECTING ELM327 - FULL STATE RESET");
+    LOG_I(TAG, "🔌 DISCONNECTING ELM327 - FULL STATE RESET");
     #endif
     
     // Stop all active timers to prevent race conditions
     if (response_timer && xTimerIsTimerActive(response_timer)) {
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  ⏹️ Stopping response timer");
+        LOG_I(TAG, "  ⏹️ Stopping response timer");
         #endif
         if (xTimerStop(response_timer, pdMS_TO_TICKS(100)) != pdPASS) {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGW(TAG, "  ⚠️ Failed to stop response timer");
+            LOG_W(TAG, "  ⚠️ Failed to stop response timer");
             #endif
         }
     }
     
     if (smart_detection_timer && xTimerIsTimerActive(smart_detection_timer)) {
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  ⏹️ Stopping smart detection timer");
+        LOG_I(TAG, "  ⏹️ Stopping smart detection timer");
         #endif
         if (xTimerStop(smart_detection_timer, pdMS_TO_TICKS(100)) != pdPASS) {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGW(TAG, "  ⚠️ Failed to stop smart detection timer");
+            LOG_W(TAG, "  ⚠️ Failed to stop smart detection timer");
             #endif
         }
     }
@@ -1013,24 +1042,24 @@ void elm327_disconnect(void) {
     memset(&active_device, 0, sizeof(active_device));
     active_device = NULL;
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "✅ ELM327 state completely reset");
+    LOG_I(TAG, "✅ ELM327 state completely reset");
     #endif
 }
 
 // Enhanced initialization process with proper response handling
 static void start_elm327_initialization(void) {
     #if ELM327_VERBOSE_LOGS  > 0
-    ESP_LOGI(TAG, "🔧 START ELM327 INITIALIZATION");
+    LOG_I(TAG, "🔧 START ELM327 INITIALIZATION");
     #endif
     current_state = ELM327_STATE_INITIALIZING;
     active_device->initialized = true; // Mark as initialized by our software
     validation_step = 0;
     waiting_for_response = false; // Reset response waiting flag
     #if ELM327_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "⏳ Starting initialization with working characteristics:");
-    ESP_LOGI(TAG, "  📤 Write handle: %d", active_device->working_write_handle);
-    ESP_LOGI(TAG, "  📢 Notify handle: %d", active_device->working_notify_handle);
-    ESP_LOGI(TAG, "  📖 Read handle: %d", active_device->working_read_handle);
+    LOG_I(TAG, "⏳ Starting initialization with working characteristics:");
+    LOG_I(TAG, "  📤 Write handle: %d", active_device->working_write_handle);
+    LOG_I(TAG, "  📢 Notify handle: %d", active_device->working_notify_handle);
+    LOG_I(TAG, "  📖 Read handle: %d", active_device->working_read_handle);
     #endif
     update_connection_status(active_device->name,STATUS_TESTING);
     send_next_init_command();
@@ -1038,7 +1067,7 @@ static void start_elm327_initialization(void) {
 
 static void send_next_init_command(void) {
     #if ELM327_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "➡️ SEND NEXT INIT COMMAND (step %d)", validation_step);
+    LOG_I(TAG, "➡️ SEND NEXT INIT COMMAND (step %d)", validation_step);
     #endif
     
     const char* init_commands[] = {
@@ -1056,7 +1085,7 @@ static void send_next_init_command(void) {
     
     if (validation_step < sizeof(init_commands) / sizeof(init_commands[0])) {
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  Sending: %s", init_commands[validation_step]);
+        LOG_I(TAG, "  Sending: %s", init_commands[validation_step]);
         #endif
         
         esp_err_t ret = elm327_send_command(init_commands[validation_step], 
@@ -1064,18 +1093,18 @@ static void send_next_init_command(void) {
         
         if (ret == ESP_OK) {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  ✅ Command sent, waiting for response...");
+            LOG_I(TAG, "  ✅ Command sent, waiting for response...");
             #endif
             waiting_for_response = true;
             
             // Start response timer for initialization
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  ⏱️ Starting initialization response timer (%d ms)", RESPONSE_TIMEOUT_MS);
+            LOG_I(TAG, "  ⏱️ Starting initialization response timer (%d ms)", RESPONSE_TIMEOUT_MS);
             #endif
             xTimerStart(response_timer, 0);
         } else {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGE(TAG, "  ❌ Failed to send command: %s", esp_err_to_name(ret));
+            LOG_E(TAG, "  ❌ Failed to send command: %s", esp_err_to_name(ret));
             #endif
             // Try to continue with next command
             validation_step++;
@@ -1083,7 +1112,7 @@ static void send_next_init_command(void) {
         }
     } else {
         #if ELM327_VERBOSE_LOGS > 0
-        ESP_LOGI(TAG, "✅ ELM327 initialization complete");
+        LOG_I(TAG, "✅ ELM327 initialization complete");
         #endif
         current_state = ELM327_STATE_READY;
         device_validated = true;
@@ -1094,8 +1123,8 @@ static void send_next_init_command(void) {
             xTimerStop(response_timer, 0);
         }
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
-        ESP_LOGI(TAG, "🎉 ELM327 READY FOR OBD2 COMMANDS");
+        LOG_I(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
+        LOG_I(TAG, "🎉 ELM327 READY FOR OBD2 COMMANDS");
         #endif
         //update_connection_status(active_device->name, STATUS_CONNECTED);
     }
@@ -1104,51 +1133,51 @@ static void send_next_init_command(void) {
 // MAIN ENTRY POINT: Smart ELM327 device testing
 void elm327_test_device(uint16_t conn_handle, void *device_info) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🧪 TESTING UNKNOWN ELM327 DEVICE");
-    ESP_LOGI(TAG, "   Connection handle: %d", conn_handle);
-    ESP_LOGI(TAG, "   Note: Saved devices bypass this function");
+    LOG_I(TAG, "🧪 TESTING UNKNOWN ELM327 DEVICE");
+    LOG_I(TAG, "   Connection handle: %d", conn_handle);
+    LOG_I(TAG, "   Note: Saved devices bypass this function");
     #endif
     
     if (!device_info) {
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGE(TAG, "❌ NULL device info provided");
+        LOG_E(TAG, "❌ NULL device info provided");
         #endif
         ble_set_elm327_validated(conn_handle, false);
         return;
     }
     discovered_device_t *device = (discovered_device_t *)device_info;
     #if ELM327_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "🎯 Setting device as active: %s", device->name);
+    LOG_I(TAG, "🎯 Setting device as active: %s", device->name);
     #endif
     
     esp_err_t ret = elm327_set_active_device(device);
 
     active_device->conn_handle = conn_handle;
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "✅ Set active_device.conn_handle to %d", conn_handle);
+    LOG_I(TAG, "✅ Set active_device.conn_handle to %d", conn_handle);
     #endif
 
     // Always do smart detection - we only get here for unknown devices
     if (extract_characteristics_from_device_info(device_info)) {
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "📋 EXTRACTED %d CHARACTERISTICS FOR TESTING", active_device->all_char_count);
+        LOG_I(TAG, "📋 EXTRACTED %d CHARACTERISTICS FOR TESTING", active_device->all_char_count);
         #endif
 
         if (active_device->all_char_count > 0) {
             start_smart_detection();
         } else {
-            ESP_LOGE(TAG, "❌ No characteristics found");
+            LOG_E(TAG, "❌ No characteristics found");
             ble_set_elm327_validated(conn_handle, false);
         }
     } else {
-        ESP_LOGE(TAG, "❌ Failed to extract characteristics");
+        LOG_E(TAG, "❌ Failed to extract characteristics");
         ble_set_elm327_validated(conn_handle, false);
     }
 }
 
 void elm327_connect_final(void *device_info) {
     #if ELM327_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "🔗 ELM327 FINAL CONNECTION");
+    LOG_I(TAG, "🔗 ELM327 FINAL CONNECTION");
     #endif
     discovered_device_t *device = (discovered_device_t *)device_info;
     elm327_set_active_device(device);
@@ -1158,7 +1187,7 @@ void elm327_connect_final(void *device_info) {
 // Initialize ELM327 module
 esp_err_t elm327_init(void) {
     #if ELM327_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "🔧 INITIALIZING ELM327 MODULE");
+    LOG_I(TAG, "🔧 INITIALIZING ELM327 MODULE");
     #endif
     
     // Clear response buffer
@@ -1169,7 +1198,7 @@ esp_err_t elm327_init(void) {
     response_queue = xQueueCreate(COMMAND_QUEUE_SIZE, sizeof(char*));
     
     if (!command_queue || !response_queue) {
-        ESP_LOGE(TAG, "❌ Failed to create queues");
+        LOG_E(TAG, "❌ Failed to create queues");
         return ESP_ERR_NO_MEM;
     }
     
@@ -1180,12 +1209,12 @@ esp_err_t elm327_init(void) {
                                         pdFALSE, NULL, smart_detection_timeout_callback);
     
     if (!response_timer || !smart_detection_timer) {
-        ESP_LOGE(TAG, "❌ Failed to create timers");
+        LOG_E(TAG, "❌ Failed to create timers");
         return ESP_ERR_NO_MEM;
     }
     
     #if ELM327_VERBOSE_LOGS  > 0
-    ESP_LOGI(TAG, "✅ ELM327 module initialized successfully");
+    LOG_I(TAG, "✅ ELM327 module initialized successfully");
     #endif
     return ESP_OK;
 }
@@ -1193,16 +1222,16 @@ esp_err_t elm327_init(void) {
 // FIXED: Send command with proper buffering support
 esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
     #if ELM327_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "📤 SENDING ELM327 COMMAND");
-    ESP_LOGI(TAG, "  Command: \"%.*s\"", len, cmd);
-    ESP_LOGI(TAG, "  Length: %d bytes", len);
-    ESP_LOGI(TAG, "  Current state: %s", get_state_name(current_state));
+    LOG_I(TAG, "📤 SENDING ELM327 COMMAND");
+    LOG_I(TAG, "  Command: \"%.*s\"", len, cmd);
+    LOG_I(TAG, "  Length: %d bytes", len);
+    LOG_I(TAG, "  Current state: %s", get_state_name(current_state));
     #endif
     
     // Allow commands during both READY and INITIALIZING states
     if (current_state != ELM327_STATE_READY && current_state != ELM327_STATE_INITIALIZING) {
-        ESP_LOGE(TAG, "❌ ELM327 not ready for commands");
-        ESP_LOGE(TAG, "  Current state: %s", get_state_name(current_state));
+        LOG_E(TAG, "❌ ELM327 not ready for commands");
+        LOG_E(TAG, "  Current state: %s", get_state_name(current_state));
         return ESP_ERR_INVALID_STATE;
     }
     
@@ -1211,12 +1240,12 @@ esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
     
     // FIXED: Correct handle validation - connection handle 0 is VALID!
     if (active_device->conn_handle == BLE_HS_CONN_HANDLE_NONE) {
-        ESP_LOGE(TAG, "❌ Invalid connection handle");
+        LOG_E(TAG, "❌ Invalid connection handle");
         return ESP_ERR_INVALID_STATE;
     }
     
     if (active_device->working_write_handle == 0) {
-        ESP_LOGE(TAG, "❌ No write handle available");
+        LOG_E(TAG, "❌ No write handle available");
         return ESP_ERR_INVALID_STATE;
     }
     
@@ -1252,16 +1281,16 @@ esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
         command_count++;
         waiting_for_response = true;  // Set this, not waiting_for_complete_response
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "✅ Command sent successfully");
-        ESP_LOGI(TAG, "  📊 Total commands sent: %d", command_count);
-        ESP_LOGI(TAG, "  ⏱️ Starting response timer (%d ms)", RESPONSE_TIMEOUT_MS);
+        LOG_I(TAG, "✅ Command sent successfully");
+        LOG_I(TAG, "  📊 Total commands sent: %d", command_count);
+        LOG_I(TAG, "  ⏱️ Starting response timer (%d ms)", RESPONSE_TIMEOUT_MS);
         #endif
         // Start response timeout timer
         if (response_timer) {
             xTimerStart(response_timer, 0);
         }
     } else {
-        ESP_LOGE(TAG, "❌ Failed to send command: %s", esp_err_to_name(ret));
+        LOG_E(TAG, "❌ Failed to send command: %s", esp_err_to_name(ret));
     }
     
     return ret;
@@ -1270,10 +1299,10 @@ esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
 // Send OBD2 command via ELM327
 esp_err_t elm327_send_obd_command(const char *pid) {
     #if ELM327_VERBOSE_LOGS > 0 
-    ESP_LOGI(TAG, "📤 SENDING PID COMMAND");
-    ESP_LOGI(TAG, "  PID: %s", pid);
-    ESP_LOGI(TAG, "  Full command: '%s'", pid);
-    ESP_LOGI(TAG, "  Command length: %zu", strlen(pid));
+    LOG_I(TAG, "📤 SENDING PID COMMAND");
+    LOG_I(TAG, "  PID: %s", pid);
+    LOG_I(TAG, "  Full command: '%s'", pid);
+    LOG_I(TAG, "  Command length: %zu", strlen(pid));
     #endif
     
     return elm327_send_command(pid, strlen(pid));
@@ -1290,12 +1319,12 @@ bool elm327_is_connected(void) {
     // FIXED: Check connection handle properly
     bool has_connection = (active_device->conn_handle != BLE_HS_CONN_HANDLE_NONE);
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGD(TAG, "🔍 ELM327 CONNECTION CHECK:");
-    ESP_LOGD(TAG, "  State: %s", get_state_name(current_state));
-    ESP_LOGD(TAG, "  Device validated: %s", device_validated_flag ? "YES" : "NO");
-    ESP_LOGD(TAG, "  Connection handle: %d (valid: %s)", active_device->conn_handle, has_connection ? "YES" : "NO");
-    ESP_LOGD(TAG, "  Working write handle: %d", active_device->working_write_handle);
-    ESP_LOGD(TAG, "  Has working handles: %s", has_working_handles ? "YES" : "NO");
+    LOG_D(TAG, "🔍 ELM327 CONNECTION CHECK:");
+    LOG_D(TAG, "  State: %s", get_state_name(current_state));
+    LOG_D(TAG, "  Device validated: %s", device_validated_flag ? "YES" : "NO");
+    LOG_D(TAG, "  Connection handle: %d (valid: %s)", active_device->conn_handle, has_connection ? "YES" : "NO");
+    LOG_D(TAG, "  Working write handle: %d", active_device->working_write_handle);
+    LOG_D(TAG, "  Has working handles: %s", has_working_handles ? "YES" : "NO");
     #endif
     return is_ready && device_validated_flag && has_working_handles && has_connection;
 }
@@ -1304,12 +1333,12 @@ void elm327_update_device_handles(uint16_t conn_handle, uint16_t write_handle,
                                  uint16_t notify_handle, uint16_t read_handle, 
                                  int command_format) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📝 UPDATING GLOBAL DEVICE HANDLES");
-    ESP_LOGI(TAG, "   Connection: %d", conn_handle);
-    ESP_LOGI(TAG, "   Write: %d", write_handle);
-    ESP_LOGI(TAG, "   Notify: %d", notify_handle);
-    ESP_LOGI(TAG, "   Read: %d", read_handle);
-    ESP_LOGI(TAG, "   Command format: %s", command_format == 0 ? "\\r" : "\\r\\n");
+    LOG_I(TAG, "📝 UPDATING GLOBAL DEVICE HANDLES");
+    LOG_I(TAG, "   Connection: %d", conn_handle);
+    LOG_I(TAG, "   Write: %d", write_handle);
+    LOG_I(TAG, "   Notify: %d", notify_handle);
+    LOG_I(TAG, "   Read: %d", read_handle);
+    LOG_I(TAG, "   Command format: %s", command_format == 0 ? "\\r" : "\\r\\n");
     #endif
     // Update device info
     active_device->conn_handle = conn_handle;
@@ -1321,7 +1350,7 @@ void elm327_update_device_handles(uint16_t conn_handle, uint16_t write_handle,
     // NEW: Update universal buffer active status
     update_universal_buffer_active_status();
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "✅ Global device handles updated successfully");
+    LOG_I(TAG, "✅ Global device handles updated successfully");
     #endif
 }
 
@@ -1333,13 +1362,13 @@ elm327_state_t elm327_get_state(void) {
 // Start smart detection manually
 esp_err_t elm327_start_smart_detection(void) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔄 MANUAL SMART DETECTION START");
+    LOG_I(TAG, "🔄 MANUAL SMART DETECTION START");
     #endif
     
     if (current_state != ELM327_STATE_DISCONNECTED) {
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGW(TAG, "⚠️ Smart detection can only start from disconnected state");
-        ESP_LOGW(TAG, "  Current state: %s", get_state_name(current_state));
+        LOG_W(TAG, "⚠️ Smart detection can only start from disconnected state");
+        LOG_W(TAG, "  Current state: %s", get_state_name(current_state));
         #endif
         return ESP_ERR_INVALID_STATE;
     }
@@ -1365,8 +1394,8 @@ void elm327_initialize_device(void) {
 // Data callback for forwarding parsed OBD2 data
 void elm327_data_cb(const uint8_t *data, uint16_t len) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📊 ELM327 DATA CALLBACK");
-    ESP_LOGI(TAG, "  Data length: %d bytes", len);
+    LOG_I(TAG, "📊 ELM327 DATA CALLBACK");
+    LOG_I(TAG, "  Data length: %d bytes", len);
     #endif
     // This would typically forward parsed data to the application
     // For now, just log it
@@ -1379,7 +1408,7 @@ static universal_buffer_t* get_universal_buffer(uint16_t handle, bool is_notific
     for (int i = 0; i < universal_buffer_count; i++) {
         if (universal_buffers[i].handle == handle) {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "📋 Found existing universal buffer %d for handle %d", i, handle);
+            LOG_I(TAG, "📋 Found existing universal buffer %d for handle %d", i, handle);
             #endif
             return &universal_buffers[i];
         }
@@ -1402,7 +1431,7 @@ static universal_buffer_t* get_universal_buffer(uint16_t handle, bool is_notific
         snprintf(buf->source_info, sizeof(buf->source_info), "%s", 
                 is_notification ? "NOTIFY" : "READ");
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "📋 Created universal buffer %d for handle %d (%s, active: %s)", 
+        LOG_I(TAG, "📋 Created universal buffer %d for handle %d (%s, active: %s)", 
                  universal_buffer_count, handle, 
                  is_notification ? "NOTIFY" : "READ",
                  buf->is_active ? "YES" : "NO");
@@ -1411,7 +1440,7 @@ static universal_buffer_t* get_universal_buffer(uint16_t handle, bool is_notific
         return buf;
     }
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGW(TAG, "⚠️ No space for new universal buffer (handle %d)", handle);
+    LOG_W(TAG, "⚠️ No space for new universal buffer (handle %d)", handle);
     #endif
     return NULL;
 }
@@ -1426,14 +1455,14 @@ static bool process_universal_buffer(uint16_t handle, const uint8_t *data,
     
     // Log all incoming data for debugging
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📥 UNIVERSAL BUFFER %d (handle %d, %s):", 
+    LOG_I(TAG, "📥 UNIVERSAL BUFFER %d (handle %d, %s):", 
              handle, handle, is_notification ? "NOTIFY" : "READ");
-    ESP_LOGI(TAG, "  Active: %s, Incoming: %d bytes", 
+    LOG_I(TAG, "  Active: %s, Incoming: %d bytes", 
              buf->is_active ? "YES" : "NO", len);
     
     // Always buffer the data (for debugging visibility)
     if (buf->buffer_pos + len >= UNIVERSAL_BUFFER_SIZE - 1) {
-        ESP_LOGW(TAG, "⚠️ Universal buffer %d overflow, clearing", handle);
+        LOG_W(TAG, "⚠️ Universal buffer %d overflow, clearing", handle);
         buf->buffer_pos = 0;
         buf->buffer[0] = '\0';
     }
@@ -1444,7 +1473,7 @@ static bool process_universal_buffer(uint16_t handle, const uint8_t *data,
     buf->buffer[buf->buffer_pos] = '\0';
     buf->last_activity = xTaskGetTickCount();
     #if ELM327_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "  Buffer content: \"%s\"", buf->buffer);
+    LOG_I(TAG, "  Buffer content: \"%s\"", buf->buffer);
     #endif
 
     
@@ -1452,17 +1481,17 @@ static bool process_universal_buffer(uint16_t handle, const uint8_t *data,
     if (!buf->is_complete && strstr(buf->buffer, ">") != NULL) {
         buf->is_complete = true;
         #if ELM327_VERBOSE_LOGS > 0
-        ESP_LOGI(TAG, "  ✅ COMPLETE RESPONSE in buffer %d", handle);
+        LOG_I(TAG, "  ✅ COMPLETE RESPONSE in buffer %d", handle);
         #endif
         
         // SOURCE ENFORCEMENT: Only process if this is the active characteristic
         if (!buf->is_active) {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGW(TAG, "  ⚠️ IGNORING complete response from inactive handle %d", handle);
-            ESP_LOGW(TAG, "      Working notify: %d, Working read: %d", 
+            LOG_W(TAG, "  ⚠️ IGNORING complete response from inactive handle %d", handle);
+            LOG_W(TAG, "      Working notify: %d, Working read: %d", 
                      active_device->working_notify_handle, 
                      active_device->working_read_handle);
-            ESP_LOGW(TAG, "      This indicates incomplete BLE cleanup!");
+            LOG_W(TAG, "      This indicates incomplete BLE cleanup!");
             #endif
             
             // Clear the buffer but don't process
@@ -1474,7 +1503,7 @@ static bool process_universal_buffer(uint16_t handle, const uint8_t *data,
         
         // Process the response from the active characteristic
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  🎯 PROCESSING response from ACTIVE handle %d", handle);
+        LOG_I(TAG, "  🎯 PROCESSING response from ACTIVE handle %d", handle);
         #endif
         
         if (current_state == ELM327_STATE_SMART_DETECTING) {
@@ -1498,8 +1527,8 @@ static bool process_universal_buffer(uint16_t handle, const uint8_t *data,
 // Update active characteristics when device is validated
 static void update_universal_buffer_active_status(void) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📋 UPDATING UNIVERSAL BUFFER ACTIVE STATUS");
-    ESP_LOGI(TAG, "  Working notify: %d, Working read: %d", 
+    LOG_I(TAG, "📋 UPDATING UNIVERSAL BUFFER ACTIVE STATUS");
+    LOG_I(TAG, "  Working notify: %d, Working read: %d", 
              active_device->working_notify_handle, 
              active_device->working_read_handle);
     #endif         
@@ -1513,7 +1542,7 @@ static void update_universal_buffer_active_status(void) {
         
         #if ELM327_VERBOSE_LOGS == 2
         if (was_active != buf->is_active) {
-            ESP_LOGI(TAG, "  Buffer %d (handle %d): %s -> %s", 
+            LOG_I(TAG, "  Buffer %d (handle %d): %s -> %s", 
                      i, buf->handle, 
                      was_active ? "ACTIVE" : "inactive",
                      buf->is_active ? "ACTIVE" : "inactive");
@@ -1525,25 +1554,25 @@ static void update_universal_buffer_active_status(void) {
 // Cleanup universal buffers
 static void cleanup_universal_buffers(void) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🧹 CLEANING UP UNIVERSAL BUFFERS");
-    ESP_LOGI(TAG, "  Active buffers: %d", universal_buffer_count);
+    LOG_I(TAG, "🧹 CLEANING UP UNIVERSAL BUFFERS");
+    LOG_I(TAG, "  Active buffers: %d", universal_buffer_count);
     
     for (int i = 0; i < universal_buffer_count; i++) {
         universal_buffer_t *buf = &universal_buffers[i];
-        ESP_LOGI(TAG, "  Buffer %d: handle %d, %d bytes, %s, %s", 
+        LOG_I(TAG, "  Buffer %d: handle %d, %d bytes, %s, %s", 
                  i, buf->handle, buf->buffer_pos, 
                  buf->is_complete ? "COMPLETE" : "INCOMPLETE",
                  buf->is_active ? "ACTIVE" : "inactive");
     }
     
-    ESP_LOGI(TAG, "✅ Universal buffers cleaned up");
+    LOG_I(TAG, "✅ Universal buffers cleaned up");
     #endif
     universal_buffer_count = 0;
 }
 
 static void init_universal_buffers(void) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔧 INITIALIZING UNIVERSAL BUFFERS");
+    LOG_I(TAG, "🔧 INITIALIZING UNIVERSAL BUFFERS");
     #endif
     universal_buffer_count = 0;
     
@@ -1558,7 +1587,7 @@ static void init_universal_buffers(void) {
         universal_buffers[i].source_info[0] = '\0';
     }
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "✅ Universal buffers initialized");
+    LOG_I(TAG, "✅ Universal buffers initialized");
     #endif
 }
 
@@ -1566,7 +1595,7 @@ esp_err_t elm327_set_active_device(const discovered_device_t* device) {
     active_device = device;  // Just store pointer, BLE owns the data
     #if ELM327_VERBOSE_LOGS == 2
     if (device)
-        ESP_LOGI(TAG, "🎯 Active device set: %s", device->name);
+        LOG_I(TAG, "🎯 Active device set: %s", device->name);
     #endif
     return ESP_OK;
 }
@@ -1586,42 +1615,53 @@ static bool find_service_uuid_for_handle(uint16_t char_handle, char* service_uui
 
 // Helper function to create device config from discovered active device
 device_config_t create_config_from_device(const discovered_device_t* device) {
-    #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🏗️ CREATING DEVICE CONFIG FROM DISCOVERED DEVICE");
-    #endif
+    LOG_I(TAG, "🏗️ CREATING DEVICE CONFIG FROM DISCOVERED DEVICE");
     device_config_t config = {0};  // Initialize to zero
-    
+
     if (!device) {
-        ESP_LOGE(TAG, "❌ Invalid device pointer");
+        LOG_E(TAG, "❌ Invalid device pointer");
         return config;
     }
-    
+
+    LOG_I(TAG, "  📱 Device name: '%s'", device->name);
+    LOG_I(TAG, "  🔧 Service UUID in device: '%s' (len=%zu)",
+          device->service_uuid, strlen(device->service_uuid));
+    LOG_I(TAG, "  📤 Working write handle: %d", device->working_write_handle);
+    LOG_I(TAG, "  📢 Working notify handle: %d", device->working_notify_handle);
+    LOG_I(TAG, "  📖 Working read handle: %d", device->working_read_handle);
+
     // Copy device basic info
     strncpy(config.device_name, device->name, sizeof(config.device_name) - 1);
     config.device_name[sizeof(config.device_name) - 1] = '\0';
-    
+
     // Convert address to string
     char addr_str[18];
     addr_to_string(&device->addr, addr_str, sizeof(addr_str));
     strncpy(config.device_address, addr_str, sizeof(config.device_address) - 1);
     config.device_address[sizeof(config.device_address) - 1] = '\0';
-    #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  📱 Device: %s (%s)", config.device_name, config.device_address);
-    #endif
+    LOG_I(TAG, "  📱 Device: %s (%s)", config.device_name, config.device_address);
+
     // Find service UUID
     bool service_found = false;
     if (device->service_uuid[0] != '\0') {
         strncpy(config.service_uuid, device->service_uuid, sizeof(config.service_uuid) - 1);
         config.service_uuid[sizeof(config.service_uuid) - 1] = '\0';
         service_found = true;
-    }
-    #if ELM327_VERBOSE_LOGS == 2
-    if (service_found) {
-        ESP_LOGI(TAG, "  🔧 Service: %s", config.service_uuid);
+        LOG_I(TAG, "  ✅ Service UUID copied from device: '%s'", config.service_uuid);
     } else {
-        ESP_LOGW(TAG, "  ⚠️ Service UUID not available in discovered device");
+        LOG_W(TAG, "  ⚠️ Service UUID is EMPTY in discovered_device, trying lookup from handle");
+        // Fallback: Look up service UUID from working write handle
+        if (device->working_write_handle > 0) {
+            if (find_service_uuid_for_handle(device->working_write_handle, config.service_uuid, sizeof(config.service_uuid))) {
+                service_found = true;
+                LOG_I(TAG, "  ✅ Service UUID found via handle lookup: '%s'", config.service_uuid);
+            } else {
+                LOG_E(TAG, "  ❌ Failed to find service UUID for handle %d", device->working_write_handle);
+            }
+        } else {
+            LOG_E(TAG, "  ❌ No working write handle available");
+        }
     }
-    #endif
     
     // Find write characteristic UUID
     bool write_char_found = false;
@@ -1632,7 +1672,7 @@ device_config_t create_config_from_device(const discovered_device_t* device) {
             config.write_char_uuid[sizeof(config.write_char_uuid) - 1] = '\0';
             write_char_found = true;
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  ✍️ Write Char: %s", config.write_char_uuid);
+            LOG_I(TAG, "  ✍️ Write Char: %s", config.write_char_uuid);
             #endif
             break;
         }
@@ -1640,7 +1680,7 @@ device_config_t create_config_from_device(const discovered_device_t* device) {
     
     #if ELM327_VERBOSE_LOGS > 0
     if (!write_char_found) {
-        ESP_LOGW(TAG, "  ⚠️ Write characteristic UUID not found for handle %d", device->working_write_handle);
+        LOG_W(TAG, "  ⚠️ Write characteristic UUID not found for handle %d", device->working_write_handle);
     }
     #endif
     
@@ -1656,7 +1696,7 @@ device_config_t create_config_from_device(const discovered_device_t* device) {
             config.response_char_uuid[sizeof(config.response_char_uuid) - 1] = '\0';
             response_char_found = true;
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "  📨 Response Char: %s", config.response_char_uuid);
+            LOG_I(TAG, "  📨 Response Char: %s", config.response_char_uuid);
             #endif
             break;
         }
@@ -1664,7 +1704,7 @@ device_config_t create_config_from_device(const discovered_device_t* device) {
     
     #if ELM327_VERBOSE_LOGS  > 0
     if (!response_char_found) {
-        ESP_LOGW(TAG, "  ⚠️ Response characteristic UUID not found for handle %d", response_handle);
+        LOG_W(TAG, "  ⚠️ Response characteristic UUID not found for handle %d", response_handle);
     }
     #endif
     
@@ -1672,31 +1712,31 @@ device_config_t create_config_from_device(const discovered_device_t* device) {
     if (device->working_notify_handle != 0) {
         config.response_method = CONFIG_RESPONSE_METHOD_NOTIFY;
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  📢 Response Method: NOTIFY");
+        LOG_I(TAG, "  📢 Response Method: NOTIFY");
         #endif
     } else if (device->working_read_handle != 0) {
         config.response_method = CONFIG_RESPONSE_METHOD_READ;
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  📖 Response Method: READ");
+        LOG_I(TAG, "  📖 Response Method: READ");
         #endif
     } else {
         config.response_method = CONFIG_RESPONSE_METHOD_NOTIFY;  // Default fallback
         #if ELM327_VERBOSE_LOGS == 2
-        ESP_LOGW(TAG, "  ⚠️ No working response handle found, defaulting to NOTIFY");
+        LOG_W(TAG, "  ⚠️ No working response handle found, defaulting to NOTIFY");
         #endif
     }
     
     // Mark as valid if we have minimum required data
-    config.valid = (strlen(config.device_name) > 0 && 
-                   strlen(config.device_address) > 0 && 
-                   write_char_found && 
+    config.valid = (strlen(config.device_name) > 0 &&
+                   strlen(config.device_address) > 0 &&
+                   write_char_found &&
                    response_char_found);
     
     #if ELM327_VERBOSE_LOGS == 2
     if (config.valid) {
-        ESP_LOGI(TAG, "✅ Device config created successfully");
+        LOG_I(TAG, "✅ Device config created successfully");
     } else {
-        ESP_LOGW(TAG, "⚠️ Device config created but marked as invalid due to missing data");
+        LOG_W(TAG, "⚠️ Device config created but marked as invalid due to missing data");
     }
     #endif
     
@@ -1710,7 +1750,7 @@ const discovered_device_t* elm327_get_active_device(void) {
 esp_err_t elm327_set_temp_device(const discovered_device_t* device) {
     temp_device = device;
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🎯 Active device set: %s", device->name);
+    LOG_I(TAG, "🎯 Active device set: %s", device->name);
     #endif
     return ESP_OK;
 }
@@ -1722,7 +1762,7 @@ const discovered_device_t* elm327_get_temp_device(void) {
 
 void elm327_cleanup_device_buffers_for_handle(uint16_t conn_handle) {
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI("ELM327", "🧹 Cleaning ELM327 buffers for handle %d", conn_handle);
+    LOG_I("ELM327", "🧹 Cleaning ELM327 buffers for handle %d", conn_handle);
     #endif
     
     int buffers_cleared = 0;
@@ -1733,7 +1773,7 @@ void elm327_cleanup_device_buffers_for_handle(uint16_t conn_handle) {
         
         if (buf->handle > 0 && buf->handle != conn_handle) {
             #if ELM327_VERBOSE_LOGS == 2
-            ESP_LOGD("ELM327", "  Clearing buffer %d (handle %d)", i, buf->handle);
+            LOG_D("ELM327", "  Clearing buffer %d (handle %d)", i, buf->handle);
             #endif
             memset(buf, 0, sizeof(universal_buffer_t));
             buffers_cleared++;
@@ -1757,7 +1797,7 @@ void elm327_cleanup_device_buffers_for_handle(uint16_t conn_handle) {
     universal_buffer_count = write_index;
     
     #if ELM327_VERBOSE_LOGS == 2
-    ESP_LOGI("ELM327", "✅ Cleared %d discovery buffers, %d operational buffers remaining", 
+    LOG_I("ELM327", "✅ Cleared %d discovery buffers, %d operational buffers remaining", 
              buffers_cleared, universal_buffer_count);
     #endif
 }

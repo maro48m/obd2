@@ -17,9 +17,11 @@ extern "C" {
 
 #define OBD2_VERBOSE_LOGS 0
 #define ELM327_VERBOSE_LOGS 0
-#define BLE_VERBOSE_LOGS 0
+#define BLE_VERBOSE_LOGS 1
 #define LVGL_VERBOSE_LOGS 0
 #define MAIN_VERBOSE_LOGS 0
+#define CONFIG_VERBOSE_LOGS 0
+#define WEB_SERVER_VERBOSE_LOGS 0
 
 #define MAX_DEVICE_NAME_LEN 64
 #define MAX_DEVICE_ADDR_LEN 18  // "XX:XX:XX:XX:XX:XX"
@@ -144,7 +146,6 @@ typedef struct {
     int current_write_test;
     bool retry_with_crlf;           // Track if we need to retry with \r\n
     int last_command_format;        // 0 = \r, 1 = \r\n
-    bool detection_complete;
     bool initialized;               // Track if device has been initialized
 } discovered_device_t;
 

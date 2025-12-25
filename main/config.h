@@ -98,7 +98,19 @@ esp_err_t config_update_discovered_device(const char* device_name,
                                           config_response_method_t response_method);
 
 bool config_is_device_valid(void);
-void save_current_device_to_config(void);
+
+/**
+ * @brief Save currently active ELM327 device to persistent configuration
+ *
+ * Validates and saves the active device discovered through ELM327 detection
+ * to persistent storage. The device must be validated as ELM327.
+ *
+ * @return ESP_OK on success
+ * @return ESP_ERR_INVALID_STATE if no active device is available
+ * @return ESP_ERR_NOT_SUPPORTED if device is not a validated ELM327
+ * @return Other esp_err_t codes from config_set_device() or config_save()
+ */
+esp_err_t save_current_device_to_config(void);
 
 // =============================================================================
 // UTILITY FUNCTIONS

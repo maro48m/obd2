@@ -11,6 +11,19 @@
 
 #define TAG "OBD2"
 
+// Logging macros - errors always enabled, others controlled by OBD2_VERBOSE_LOGS
+#if OBD2_VERBOSE_LOGS
+    #define LOG_I(tag, format, ...) ESP_LOGI(tag, format, ##__VA_ARGS__)
+    #define LOG_W(tag, format, ...) ESP_LOGW(tag, format, ##__VA_ARGS__)
+    #define LOG_D(tag, format, ...) ESP_LOGD(tag, format, ##__VA_ARGS__)
+#else
+    #define LOG_I(tag, format, ...)
+    #define LOG_W(tag, format, ...)
+    #define LOG_D(tag, format, ...)
+#endif
+// Errors always enabled
+#define LOG_E(tag, format, ...) ESP_LOGE(tag, format, ##__VA_ARGS__)
+
 static obd2_response_cb_t response_callback = NULL;
 
 #define DEFAULT_BROADCAST_HEADER "7DF"
@@ -221,7 +234,7 @@ static const size_t pid_table_size = sizeof(pid_table) / sizeof(pid_table[0]);
 // Helper function to log hex data
 static void log_hex_data(const char* prefix, const uint8_t *data, uint16_t len) {
     #if OBD2_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "%s (%d bytes):", prefix, len);
+    LOG_I(TAG, "%s (%d bytes):", prefix, len);
     
     for (int i = 0; i < len; i += 16) {
         char hex_line[64] = {0};
@@ -240,7 +253,7 @@ static void log_hex_data(const char* prefix, const uint8_t *data, uint16_t len) 
             hex_line[line_pos++] = ' ';
         }
         hex_line[line_pos] = '\0';
-        ESP_LOGI(TAG, "%s|%s|", hex_line, ascii_line);
+        LOG_I(TAG, "%s|%s|", hex_line, ascii_line);
         
     }
     #endif
@@ -250,13 +263,13 @@ static void log_hex_data(const char* prefix, const uint8_t *data, uint16_t len) 
 void obd2_track_elm327_command(const char *command) {
     uint32_t current_time = esp_timer_get_time() / 1000;
     #if OBD2_VERBOSE_LOGS >= 2
-    ESP_LOGI(TAG, "📝 TRACKING ELM327 COMMAND");
-    ESP_LOGI(TAG, "  Command: '%s'", command ? command : "NULL");
-    ESP_LOGI(TAG, "  Timestamp: %lu ms", current_time);
-    ESP_LOGI(TAG, "  Commands tracked so far: %d", elm327_state.commands_tracked);
+    LOG_I(TAG, "📝 TRACKING ELM327 COMMAND");
+    LOG_I(TAG, "  Command: '%s'", command ? command : "NULL");
+    LOG_I(TAG, "  Timestamp: %lu ms", current_time);
+    LOG_I(TAG, "  Commands tracked so far: %d", elm327_state.commands_tracked);
     #endif
     if (!command) {
-        ESP_LOGW(TAG, "  ❌ NULL command received");
+        LOG_W(TAG, "  ❌ NULL command received");
         return;
     }
     
@@ -275,15 +288,15 @@ void obd2_track_elm327_command(const char *command) {
     end = strchr(cmd, '\n');
     if (end) *end = '\0';
     #if OBD2_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "  Normalized command: '%s'", cmd);
+    LOG_I(TAG, "  Normalized command: '%s'", cmd);
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  📊 PREVIOUS STATE:");
-    ESP_LOGI(TAG, "    Echo: %s", elm327_state.echo_enabled ? "ON" : "OFF");
-    ESP_LOGI(TAG, "    Line feeds: %s", elm327_state.linefeeds_enabled ? "ON" : "OFF");
-    ESP_LOGI(TAG, "    Spaces: %s", elm327_state.spaces_enabled ? "ON" : "OFF");
-    ESP_LOGI(TAG, "    Headers: %s", elm327_state.headers_enabled ? "ON" : "OFF");
-    ESP_LOGI(TAG, "    Protocol: %d", elm327_state.protocol);
-    ESP_LOGI(TAG, "    Initialized: %s", elm327_state.initialized ? "YES" : "NO");
+    LOG_I(TAG, "  📊 PREVIOUS STATE:");
+    LOG_I(TAG, "    Echo: %s", elm327_state.echo_enabled ? "ON" : "OFF");
+    LOG_I(TAG, "    Line feeds: %s", elm327_state.linefeeds_enabled ? "ON" : "OFF");
+    LOG_I(TAG, "    Spaces: %s", elm327_state.spaces_enabled ? "ON" : "OFF");
+    LOG_I(TAG, "    Headers: %s", elm327_state.headers_enabled ? "ON" : "OFF");
+    LOG_I(TAG, "    Protocol: %d", elm327_state.protocol);
+    LOG_I(TAG, "    Initialized: %s", elm327_state.initialized ? "YES" : "NO");
     #endif
     #endif
     // Update state based on command
@@ -299,63 +312,63 @@ void obd2_track_elm327_command(const char *command) {
         elm327_state.initialized = true;
         state_changed = true;
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  🔄 RESET COMMAND - All settings restored to defaults");
+        LOG_I(TAG, "  🔄 RESET COMMAND - All settings restored to defaults");
         #endif
     }
     else if (strcmp(cmd, "ATE0") == 0) {
         if (elm327_state.echo_enabled) state_changed = true;
         elm327_state.echo_enabled = false;
         #if OBD2_VERBOSE_LOGS ==2
-        ESP_LOGI(TAG, "  📢 Echo disabled");
+        LOG_I(TAG, "  📢 Echo disabled");
         #endif
     }
     else if (strcmp(cmd, "ATE1") == 0) {
         if (!elm327_state.echo_enabled) state_changed = true;
         elm327_state.echo_enabled = true;
         #if OBD2_VERBOSE_LOGS > 0
-        ESP_LOGI(TAG, "  📢 Echo enabled");
+        LOG_I(TAG, "  📢 Echo enabled");
         #endif
     }
     else if (strcmp(cmd, "ATL0") == 0) {
         if (elm327_state.linefeeds_enabled) state_changed = true;
         elm327_state.linefeeds_enabled = false;
         #if OBD2_VERBOSE_LOGS ==2
-        ESP_LOGI(TAG, "  📄 Line feeds disabled");
+        LOG_I(TAG, "  📄 Line feeds disabled");
         #endif
     }
     else if (strcmp(cmd, "ATL1") == 0) {
         if (!elm327_state.linefeeds_enabled) state_changed = true;
         elm327_state.linefeeds_enabled = true;
         #if OBD2_VERBOSE_LOGS ==2
-        ESP_LOGI(TAG, "  📄 Line feeds enabled");
+        LOG_I(TAG, "  📄 Line feeds enabled");
         #endif
     }
     else if (strcmp(cmd, "ATS0") == 0) {
         if (elm327_state.spaces_enabled) state_changed = true;
         elm327_state.spaces_enabled = false;
         #if OBD2_VERBOSE_LOGS ==2
-        ESP_LOGI(TAG, "  ⌨️ Spaces disabled");
+        LOG_I(TAG, "  ⌨️ Spaces disabled");
         #endif
     }
     else if (strcmp(cmd, "ATS1") == 0) {
         if (!elm327_state.spaces_enabled) state_changed = true;
         elm327_state.spaces_enabled = true;
         #if OBD2_VERBOSE_LOGS ==2
-        ESP_LOGI(TAG, "  ⌨️ Spaces enabled");
+        LOG_I(TAG, "  ⌨️ Spaces enabled");
         #endif
     }
     else if (strcmp(cmd, "ATH0") == 0) {
         if (elm327_state.headers_enabled) state_changed = true;
         elm327_state.headers_enabled = false;
         #if OBD2_VERBOSE_LOGS ==2
-        ESP_LOGI(TAG, "  📋 Headers disabled");
+        LOG_I(TAG, "  📋 Headers disabled");
         #endif
     }
     else if (strcmp(cmd, "ATH1") == 0) {
         if (!elm327_state.headers_enabled) state_changed = true;
         elm327_state.headers_enabled = true;
         #if OBD2_VERBOSE_LOGS ==2
-        ESP_LOGI(TAG, "  📋 Headers enabled");
+        LOG_I(TAG, "  📋 Headers enabled");
         #endif
     }
     else if (strncmp(cmd, "ATSP", 4) == 0 && strlen(cmd) >= 5) {
@@ -363,12 +376,12 @@ void obd2_track_elm327_command(const char *command) {
         if (new_protocol != elm327_state.protocol) state_changed = true;
         elm327_state.protocol = new_protocol;
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  🔌 Protocol set to %d", elm327_state.protocol);
+        LOG_I(TAG, "  🔌 Protocol set to %d", elm327_state.protocol);
         #endif
     }
     else {
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "  📝 Non-configuration command (no state change)");
+        LOG_I(TAG, "  📝 Non-configuration command (no state change)");
         #endif
     }
     
@@ -379,19 +392,19 @@ void obd2_track_elm327_command(const char *command) {
     // Log new state if changed
     #if OBD2_VERBOSE_LOGS == 2
     if (state_changed) {
-        ESP_LOGI(TAG, "  📊 NEW STATE:");
-        ESP_LOGI(TAG, "    Echo: %s", elm327_state.echo_enabled ? "ON" : "OFF");
-        ESP_LOGI(TAG, "    Line feeds: %s", elm327_state.linefeeds_enabled ? "ON" : "OFF");
-        ESP_LOGI(TAG, "    Spaces: %s", elm327_state.spaces_enabled ? "ON" : "OFF");
-        ESP_LOGI(TAG, "    Headers: %s", elm327_state.headers_enabled ? "ON" : "OFF");
-        ESP_LOGI(TAG, "    Protocol: %d", elm327_state.protocol);
-        ESP_LOGI(TAG, "    Initialized: %s", elm327_state.initialized ? "YES" : "NO");
-        ESP_LOGI(TAG, "  ✅ State updated successfully");
+        LOG_I(TAG, "  📊 NEW STATE:");
+        LOG_I(TAG, "    Echo: %s", elm327_state.echo_enabled ? "ON" : "OFF");
+        LOG_I(TAG, "    Line feeds: %s", elm327_state.linefeeds_enabled ? "ON" : "OFF");
+        LOG_I(TAG, "    Spaces: %s", elm327_state.spaces_enabled ? "ON" : "OFF");
+        LOG_I(TAG, "    Headers: %s", elm327_state.headers_enabled ? "ON" : "OFF");
+        LOG_I(TAG, "    Protocol: %d", elm327_state.protocol);
+        LOG_I(TAG, "    Initialized: %s", elm327_state.initialized ? "YES" : "NO");
+        LOG_I(TAG, "  ✅ State updated successfully");
     } else {
-        ESP_LOGI(TAG, "  ➡️ State unchanged");
+        LOG_I(TAG, "  ➡️ State unchanged");
     }
     
-    ESP_LOGI(TAG, "  📈 Total commands tracked: %d", elm327_state.commands_tracked);
+    LOG_I(TAG, "  📈 Total commands tracked: %d", elm327_state.commands_tracked);
     #endif
 }
 
@@ -400,9 +413,9 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
                                  size_t pid_size, size_t data_size) {
     uint32_t parse_start_time = esp_timer_get_time() / 1000;
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔄 STARTING STATE-AWARE PARSING");
-    ESP_LOGI(TAG, "  Parse start time: %lu ms", parse_start_time);
-    ESP_LOGI(TAG, "  Raw response length: %zu", strlen(raw_response));
+    LOG_I(TAG, "🔄 STARTING STATE-AWARE PARSING");
+    LOG_I(TAG, "  Parse start time: %lu ms", parse_start_time);
+    LOG_I(TAG, "  Raw response length: %zu", strlen(raw_response));
     #endif
     
     // Use static buffer instead of stack allocation
@@ -410,20 +423,20 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
     g_working_buffer[sizeof(g_working_buffer) - 1] = '\0';
     #if OBD2_VERBOSE_LOGS > 0
     
-    ESP_LOGI(TAG, "  📥 Input: '%s'", g_working_buffer);
+    LOG_I(TAG, "  📥 Input: '%s'", g_working_buffer);
     #if OBD2_VERBOSE_LOGS ==2
-    ESP_LOGI(TAG, "  📊 Current parser state:");
-    ESP_LOGI(TAG, "    Echo: %s", elm327_state.echo_enabled ? "ON" : "OFF");
-    ESP_LOGI(TAG, "    Line feeds: %s", elm327_state.linefeeds_enabled ? "ON" : "OFF");
-    ESP_LOGI(TAG, "    Spaces: %s", elm327_state.spaces_enabled ? "ON" : "OFF");
-    ESP_LOGI(TAG, "    Headers: %s", elm327_state.headers_enabled ? "ON" : "OFF");
-    ESP_LOGI(TAG, "    Protocol: %d", elm327_state.protocol);
-    ESP_LOGI(TAG, "    State initialized: %s", elm327_state.initialized ? "YES" : "NO");
+    LOG_I(TAG, "  📊 Current parser state:");
+    LOG_I(TAG, "    Echo: %s", elm327_state.echo_enabled ? "ON" : "OFF");
+    LOG_I(TAG, "    Line feeds: %s", elm327_state.linefeeds_enabled ? "ON" : "OFF");
+    LOG_I(TAG, "    Spaces: %s", elm327_state.spaces_enabled ? "ON" : "OFF");
+    LOG_I(TAG, "    Headers: %s", elm327_state.headers_enabled ? "ON" : "OFF");
+    LOG_I(TAG, "    Protocol: %d", elm327_state.protocol);
+    LOG_I(TAG, "    State initialized: %s", elm327_state.initialized ? "YES" : "NO");
     #endif
     #endif
     // Step 1: Remove line feeds if enabled
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  🔧 STEP 1: Line feed processing");
+    LOG_I(TAG, "  🔧 STEP 1: Line feed processing");
     #endif
     if (elm327_state.linefeeds_enabled) {
         char *pos;
@@ -431,20 +444,20 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
         while ((pos = strchr(g_working_buffer, '\r')) != NULL) { *pos = ' '; removed++; }
         while ((pos = strchr(g_working_buffer, '\n')) != NULL) { *pos = ' '; removed++; }
         #if OBD2_VERBOSE_LOGS ==2
-        ESP_LOGI(TAG, "    Line feeds enabled - removed %d LF characters", removed);
+        LOG_I(TAG, "    Line feeds enabled - removed %d LF characters", removed);
         #endif
     } else {
         #if OBD2_VERBOSE_LOGS ==2
-        ESP_LOGI(TAG, "    Line feeds disabled - no removal needed");
+        LOG_I(TAG, "    Line feeds disabled - no removal needed");
         #endif
     }
     #if OBD2_VERBOSE_LOGS ==2
-    ESP_LOGI(TAG, "    After LF processing: '%s'", g_working_buffer);
+    LOG_I(TAG, "    After LF processing: '%s'", g_working_buffer);
     #endif
 
     // Step 2: Remove prompt character
     #if OBD2_VERBOSE_LOGS ==2
-    ESP_LOGI(TAG, "  🔧 STEP 2: Prompt character removal");
+    LOG_I(TAG, "  🔧 STEP 2: Prompt character removal");
     #endif
 
     char *pos;
@@ -454,18 +467,18 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
         prompts_removed++; 
     }
     #if OBD2_VERBOSE_LOGS ==2
-    ESP_LOGI(TAG, "    Removed %d prompt characters", prompts_removed);
-    ESP_LOGI(TAG, "    After prompt removal: '%s'", g_working_buffer);
+    LOG_I(TAG, "    Removed %d prompt characters", prompts_removed);
+    LOG_I(TAG, "    After prompt removal: '%s'", g_working_buffer);
     #endif
 
     // Step 3: Remove echo if enabled
     #if OBD2_VERBOSE_LOGS ==2
-    ESP_LOGI(TAG, "  🔧 STEP 3: Echo removal processing");
+    LOG_I(TAG, "  🔧 STEP 3: Echo removal processing");
     #endif
 
     if (elm327_state.echo_enabled) {
         #if OBD2_VERBOSE_LOGS ==2
-        ESP_LOGI(TAG, "    Echo enabled - checking for echo patterns");
+        LOG_I(TAG, "    Echo enabled - checking for echo patterns");
         #endif
 
         // Check against all known PID requests
@@ -485,7 +498,7 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
                         size_t echo_len = strlen(spaced_request);
                         memmove(echo_pos, echo_pos + echo_len, strlen(echo_pos + echo_len) + 1);
                         #if OBD2_VERBOSE_LOGS ==2
-                        ESP_LOGI(TAG, "    ✅ Removed spaced echo: '%s'", spaced_request);
+                        LOG_I(TAG, "    ✅ Removed spaced echo: '%s'", spaced_request);
                         #endif
                         echo_found = true;
                         break;
@@ -499,7 +512,7 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
                 size_t echo_len = strlen(request);
                 memmove(echo_pos, echo_pos + echo_len, strlen(echo_pos + echo_len) + 1);
                 #if OBD2_VERBOSE_LOGS ==2
-                ESP_LOGI(TAG, "    ✅ Removed echo: '%s'", request);
+                LOG_I(TAG, "    ✅ Removed echo: '%s'", request);
                 #endif
                 echo_found = true;
                 break;
@@ -507,26 +520,26 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
         }
         #if OBD2_VERBOSE_LOGS == 2
         if (!echo_found) {
-            ESP_LOGI(TAG, "    No recognized echo pattern found");
+            LOG_I(TAG, "    No recognized echo pattern found");
         }
         #endif
 
     } else {
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "    Echo disabled - no echo removal");
+        LOG_I(TAG, "    Echo disabled - no echo removal");
         #endif
     }
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "    After echo removal: '%s'", g_working_buffer);
+    LOG_I(TAG, "    After echo removal: '%s'", g_working_buffer);
     #endif
     
     // Step 4: Handle spaces in response
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  🔧 STEP 4: Space processing");
+    LOG_I(TAG, "  🔧 STEP 4: Space processing");
     #endif
     if (elm327_state.spaces_enabled) {
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "    Spaces enabled - normalizing by removing spaces");
+        LOG_I(TAG, "    Spaces enabled - normalizing by removing spaces");
         #endif
         
         // Remove spaces to normalize - use static buffer to avoid stack allocation
@@ -544,27 +557,27 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
         no_spaces[write_pos] = '\0';
         strcpy(g_working_buffer, no_spaces);
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "    Removed %d spaces and converted to uppercase", spaces_removed);
+        LOG_I(TAG, "    Removed %d spaces and converted to uppercase", spaces_removed);
         #endif
     } else {
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "    Spaces disabled - just converting to uppercase");
+        LOG_I(TAG, "    Spaces disabled - just converting to uppercase");
         #endif
         for (int i = 0; g_working_buffer[i]; i++) {
             g_working_buffer[i] = toupper((unsigned char)g_working_buffer[i]);
         }
     }
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "    After space processing: '%s'", g_working_buffer);
+    LOG_I(TAG, "    After space processing: '%s'", g_working_buffer);
     #endif
     
     // Step 5: Handle CAN headers if enabled
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  🔧 STEP 5: CAN header processing");
+    LOG_I(TAG, "  🔧 STEP 5: CAN header processing");
     #endif
     if (elm327_state.headers_enabled) {
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "    Headers enabled - checking for CAN header removal");
+        LOG_I(TAG, "    Headers enabled - checking for CAN header removal");
         #endif
         
         if (strlen(g_working_buffer) >= 5) {
@@ -572,7 +585,7 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
             int parsed = sscanf(g_working_buffer, "%3X%2X", &can_id, &length);
             
             #if OBD2_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "    Header parse attempt: ID=0x%03X, Length=0x%02X, parsed=%d", 
+            LOG_I(TAG, "    Header parse attempt: ID=0x%03X, Length=0x%02X, parsed=%d", 
                      can_id, length, parsed);
             #endif
             
@@ -580,22 +593,22 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
                 
                 memmove(g_working_buffer, g_working_buffer + 5, strlen(g_working_buffer) - 5 + 1);
                 #if OBD2_VERBOSE_LOGS == 2
-                ESP_LOGI(TAG, "    ✅ Valid CAN header detected - removing 5 characters");
-                ESP_LOGI(TAG, "    After header removal: '%s'", g_working_buffer);
+                LOG_I(TAG, "    ✅ Valid CAN header detected - removing 5 characters");
+                LOG_I(TAG, "    After header removal: '%s'", g_working_buffer);
                 #endif
             } else {
                 #if OBD2_VERBOSE_LOGS == 2
-                ESP_LOGI(TAG, "    No valid CAN header pattern found");
+                LOG_I(TAG, "    No valid CAN header pattern found");
                 #endif
             }
         } else {
             #if OBD2_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "    Response too short for CAN header");
+            LOG_I(TAG, "    Response too short for CAN header");
             #endif
         }
     } else {
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "    Headers disabled - checking for unexpected headers");
+        LOG_I(TAG, "    Headers disabled - checking for unexpected headers");
         #endif
         
         if (strlen(g_working_buffer) >= 5) {
@@ -603,16 +616,16 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
             int parsed = sscanf(g_working_buffer, "%3X%2X", &can_id, &length);
             
             if (parsed == 2 && ((can_id >= 0x7E0 && can_id <= 0x7EF) || can_id == 0x7DF)) {
-                ESP_LOGW(TAG, "    ⚠️ UNEXPECTED CAN HEADER DETECTED!");
-                ESP_LOGW(TAG, "    Headers disabled but found: ID=0x%03X, Length=0x%02X", can_id, length);
-                ESP_LOGW(TAG, "    State tracking may be incorrect - forcing removal");
+                LOG_W(TAG, "    ⚠️ UNEXPECTED CAN HEADER DETECTED!");
+                LOG_W(TAG, "    Headers disabled but found: ID=0x%03X, Length=0x%02X", can_id, length);
+                LOG_W(TAG, "    State tracking may be incorrect - forcing removal");
                 memmove(g_working_buffer, g_working_buffer + 5, strlen(g_working_buffer) - 5 + 1);
                 #if OBD2_VERBOSE_LOGS == 2
-                ESP_LOGI(TAG, "    After forced header removal: '%s'", g_working_buffer);
+                LOG_I(TAG, "    After forced header removal: '%s'", g_working_buffer);
                 #endif
             } else {
                 #if OBD2_VERBOSE_LOGS == 2
-                ESP_LOGI(TAG, "    No headers found (as expected)");
+                LOG_I(TAG, "    No headers found (as expected)");
                 #endif
             }
         }
@@ -620,16 +633,16 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
     
     // Step 6: Extract PID and data
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  🔧 STEP 6: PID and data extraction");
-    ESP_LOGI(TAG, "    Final normalized response: '%s'", g_working_buffer);
-    ESP_LOGI(TAG, "    Response length: %zu", strlen(g_working_buffer));
+    LOG_I(TAG, "  🔧 STEP 6: PID and data extraction");
+    LOG_I(TAG, "    Final normalized response: '%s'", g_working_buffer);
+    LOG_I(TAG, "    Response length: %zu", strlen(g_working_buffer));
     #endif
     if (strlen(g_working_buffer) >= 4) {
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "    Checking for 41XX pattern...");
-        ESP_LOGI(TAG, "    First 4 chars: '%c%c%c%c'", 
+        LOG_I(TAG, "    Checking for 41XX pattern...");
+        LOG_I(TAG, "    First 4 chars: '%c%c%c%c'", 
                  g_working_buffer[0], g_working_buffer[1], g_working_buffer[2], g_working_buffer[3]);
-        ESP_LOGI(TAG, "    Is hex digit checks: %d %d %d %d",
+        LOG_I(TAG, "    Is hex digit checks: %d %d %d %d",
                  isxdigit((unsigned char)g_working_buffer[0]),
                  isxdigit((unsigned char)g_working_buffer[1]),
                  isxdigit((unsigned char)g_working_buffer[2]),
@@ -639,7 +652,7 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
         if (g_working_buffer[0] == '4' && g_working_buffer[1] == '1' &&
             isxdigit((unsigned char)g_working_buffer[2]) && isxdigit((unsigned char)g_working_buffer[3])) {
             #if OBD2_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "    ✅ Valid 41XX pattern found");
+            LOG_I(TAG, "    ✅ Valid 41XX pattern found");
             #endif
             
             // Extract PID code
@@ -647,7 +660,7 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
                 strncpy(pid_code, g_working_buffer, 4);
                 pid_code[4] = '\0';
                 #if OBD2_VERBOSE_LOGS == 2
-                ESP_LOGI(TAG, "    PID code extracted: '%s'", pid_code);
+                LOG_I(TAG, "    PID code extracted: '%s'", pid_code);
                 #endif
             }
             
@@ -658,28 +671,28 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
                 strncpy(data_part, g_working_buffer + 4, copy_len);
                 data_part[copy_len] = '\0';
                 #if OBD2_VERBOSE_LOGS == 2
-                ESP_LOGI(TAG, "    Data part extracted: '%s' (%zu bytes)", data_part, copy_len);
+                LOG_I(TAG, "    Data part extracted: '%s' (%zu bytes)", data_part, copy_len);
                 #endif
             } else {
-                ESP_LOGW(TAG, "    No data part available");
+                LOG_W(TAG, "    No data part available");
                 data_part[0] = '\0';
             }
             #if OBD2_VERBOSE_LOGS > 0
             #if OBD2_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "    ✅ EXTRACTION SUCCESSFUL");
+            LOG_I(TAG, "    ✅ EXTRACTION SUCCESSFUL");
             #endif
-            ESP_LOGI(TAG, "      PID: '%s'", pid_code);
-            ESP_LOGI(TAG, "      Data: '%s'", data_part);
+            LOG_I(TAG, "      PID: '%s'", pid_code);
+            LOG_I(TAG, "      Data: '%s'", data_part);
             #endif
         } else {
-            ESP_LOGE(TAG, "    ❌ NO VALID 41XX PATTERN FOUND");
-            ESP_LOGE(TAG, "    Response does not match OBD2 format");
+            LOG_E(TAG, "    ❌ NO VALID 41XX PATTERN FOUND");
+            LOG_E(TAG, "    Response does not match OBD2 format");
             pid_code[0] = '\0';
             data_part[0] = '\0';
         }
     } else {
-        ESP_LOGE(TAG, "    ❌ RESPONSE TOO SHORT");
-        ESP_LOGE(TAG, "    Minimum length for OBD2 response is 4 characters");
+        LOG_E(TAG, "    ❌ RESPONSE TOO SHORT");
+        LOG_E(TAG, "    Minimum length for OBD2 response is 4 characters");
         pid_code[0] = '\0';
         data_part[0] = '\0';
     }
@@ -687,18 +700,18 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
     uint32_t parse_end_time = esp_timer_get_time() / 1000;
     uint32_t parse_duration = parse_end_time - parse_start_time;
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  📊 PARSING COMPLETE");
-    ESP_LOGI(TAG, "    Parse duration: %lu ms", parse_duration);
-    ESP_LOGI(TAG, "    Success: %s", (strlen(pid_code) > 0) ? "YES" : "NO");
+    LOG_I(TAG, "  📊 PARSING COMPLETE");
+    LOG_I(TAG, "    Parse duration: %lu ms", parse_duration);
+    LOG_I(TAG, "    Success: %s", (strlen(pid_code) > 0) ? "YES" : "NO");
     #endif
 }
 
 esp_err_t obd2_init(obd2_response_cb_t callback) {
     uint32_t init_start_time = esp_timer_get_time() / 1000;
     #if OBD2_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "🚀 INITIALIZING OBD2 MODULE");
-    ESP_LOGI(TAG, "  Initialization start time: %lu ms", init_start_time);
-    ESP_LOGI(TAG, "  Callback function: %p", (void*)callback);
+    LOG_I(TAG, "🚀 INITIALIZING OBD2 MODULE");
+    LOG_I(TAG, "  Initialization start time: %lu ms", init_start_time);
+    LOG_I(TAG, "  Callback function: %p", (void*)callback);
     #endif
     response_callback = callback;
     
@@ -715,16 +728,16 @@ esp_err_t obd2_init(obd2_response_cb_t callback) {
     // Initialize parse statistics
     memset(&parse_stats, 0, sizeof(parse_stats));
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  📊 ELM327 state initialized:");
-    ESP_LOGI(TAG, "    Echo: %s", elm327_state.echo_enabled ? "ON" : "OFF");
-    ESP_LOGI(TAG, "    Line feeds: %s", elm327_state.linefeeds_enabled ? "ON" : "OFF");
-    ESP_LOGI(TAG, "    Spaces: %s", elm327_state.spaces_enabled ? "ON" : "OFF");
-    ESP_LOGI(TAG, "    Headers: %s", elm327_state.headers_enabled ? "OFF" : "OFF");
-    ESP_LOGI(TAG, "    Protocol: %d (auto)", elm327_state.protocol);
+    LOG_I(TAG, "  📊 ELM327 state initialized:");
+    LOG_I(TAG, "    Echo: %s", elm327_state.echo_enabled ? "ON" : "OFF");
+    LOG_I(TAG, "    Line feeds: %s", elm327_state.linefeeds_enabled ? "ON" : "OFF");
+    LOG_I(TAG, "    Spaces: %s", elm327_state.spaces_enabled ? "ON" : "OFF");
+    LOG_I(TAG, "    Headers: %s", elm327_state.headers_enabled ? "OFF" : "OFF");
+    LOG_I(TAG, "    Protocol: %d (auto)", elm327_state.protocol);
     
-    ESP_LOGI(TAG, "  📋 Available PIDs:");
+    LOG_I(TAG, "  📋 Available PIDs:");
     for (size_t i = 0; i < pid_table_size; i++) {
-        ESP_LOGI(TAG, "    %zu: %s (%s -> %s) [%s]", i, 
+        LOG_I(TAG, "    %zu: %s (%s -> %s) [%s]", i, 
                  pid_table[i].name, 
                  pid_table[i].request_pid, 
                  pid_table[i].response_pid, 
@@ -736,30 +749,30 @@ esp_err_t obd2_init(obd2_response_cb_t callback) {
     uint32_t init_end_time = esp_timer_get_time() / 1000;
     uint32_t init_duration = init_end_time - init_start_time;
     
-    ESP_LOGI(TAG, "✅ OBD2 MODULE INITIALIZATION COMPLETE");
-    ESP_LOGI(TAG, "  Initialization duration: %lu ms", init_duration);
-    ESP_LOGI(TAG, "  Total PIDs available: %zu", pid_table_size);
-    ESP_LOGI(TAG, "  State-aware parser enabled");
+    LOG_I(TAG, "✅ OBD2 MODULE INITIALIZATION COMPLETE");
+    LOG_I(TAG, "  Initialization duration: %lu ms", init_duration);
+    LOG_I(TAG, "  Total PIDs available: %zu", pid_table_size);
+    LOG_I(TAG, "  State-aware parser enabled");
     #endif
     return ESP_OK;
 }
 
 size_t obd2_get_pid_count(void) {
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📊 PID count requested: %zu", pid_table_size);
+    LOG_I(TAG, "📊 PID count requested: %zu", pid_table_size);
     #endif
     return pid_table_size;
 }
 
 pid_info_t* obd2_get_pid_info(size_t index) {
     if (index >= pid_table_size) {
-        ESP_LOGE(TAG, "❌ Invalid PID index: %zu (max: %zu)", 
+        LOG_E(TAG, "❌ Invalid PID index: %zu (max: %zu)", 
                  index, pid_table_size - 1);
         return NULL;
     }
     
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📋 Getting PID info %zu: %s", index, pid_table[index].name);
+    LOG_I(TAG, "📋 Getting PID info %zu: %s", index, pid_table[index].name);
     #endif
     
     return &pid_table[index];
@@ -768,23 +781,23 @@ pid_info_t* obd2_get_pid_info(size_t index) {
 esp_err_t obd2_send_pid_by_index(size_t index) {
     uint32_t request_time = esp_timer_get_time() / 1000;
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📤 SENDING PID BY INDEX");
-    ESP_LOGI(TAG, "  Index: %zu", index);
-    ESP_LOGI(TAG, "  Request time: %lu ms", request_time);
+    LOG_I(TAG, "📤 SENDING PID BY INDEX");
+    LOG_I(TAG, "  Index: %zu", index);
+    LOG_I(TAG, "  Request time: %lu ms", request_time);
     #endif
     
     if (index >= pid_table_size) {
-        ESP_LOGE(TAG, "❌ Invalid PID index: %zu (max: %zu)", index, pid_table_size - 1);
+        LOG_E(TAG, "❌ Invalid PID index: %zu (max: %zu)", index, pid_table_size - 1);
         return ESP_ERR_INVALID_ARG;
     }
     
     pid_info_t *pid_info = &pid_table[index];
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "  📋 PID details:");
-    ESP_LOGI(TAG, "    Name: %s", pid_info->name);
-    ESP_LOGI(TAG, "    Request: %s", pid_info->request_pid);
-    ESP_LOGI(TAG, "    Expected response: %s", pid_info->response_pid);
-    ESP_LOGI(TAG, "    Unit: %s", pid_info->unit);
+    LOG_I(TAG, "  📋 PID details:");
+    LOG_I(TAG, "    Name: %s", pid_info->name);
+    LOG_I(TAG, "    Request: %s", pid_info->request_pid);
+    LOG_I(TAG, "    Expected response: %s", pid_info->response_pid);
+    LOG_I(TAG, "    Unit: %s", pid_info->unit);
     #endif
     
     // =========================================================================
@@ -794,19 +807,19 @@ esp_err_t obd2_send_pid_by_index(size_t index) {
         const char* required_header = get_effective_header(pid_info);
         
         #if OBD2_VERBOSE_LOGS > 0
-        ESP_LOGI(TAG, "   🔄 HEADER CHANGE REQUIRED");
-        ESP_LOGI(TAG, "      From: %s", current_active_header);
-        ESP_LOGI(TAG, "      To: %s", required_header);
+        LOG_I(TAG, "   🔄 HEADER CHANGE REQUIRED");
+        LOG_I(TAG, "      From: %s", current_active_header);
+        LOG_I(TAG, "      To: %s", required_header);
         #endif
         
         esp_err_t header_result = send_header_change_command(required_header);
         if (header_result != ESP_OK) {
-            ESP_LOGE(TAG, "   ❌ Header change failed, aborting PID request");
+            LOG_E(TAG, "   ❌ Header change failed, aborting PID request");
             return header_result;
         }
     } else {
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "   ✅ Header already correct (%s), no change needed", 
+        LOG_I(TAG, "   ✅ Header already correct (%s), no change needed", 
                  current_active_header);
         #endif
     }
@@ -817,10 +830,10 @@ esp_err_t obd2_send_pid_by_index(size_t index) {
     
     if (result == ESP_OK) {
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "✅ PID request sent successfully");
+        LOG_I(TAG, "✅ PID request sent successfully");
         #endif
     } else {
-        ESP_LOGE(TAG, "❌ PID request failed: %s", esp_err_to_name(result));
+        LOG_E(TAG, "❌ PID request failed: %s", esp_err_to_name(result));
     }
     clear_obd2_static_buffers();
     return result;
@@ -832,39 +845,39 @@ static void set_current_support_pid(const char* pid_request) {
 
 esp_err_t obd2_send_pid(const char *pid) {
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📤 SENDING PID COMMAND");
-    ESP_LOGI(TAG, "  PID: %s", pid ? pid : "NULL");
+    LOG_I(TAG, "📤 SENDING PID COMMAND");
+    LOG_I(TAG, "  PID: %s", pid ? pid : "NULL");
     #endif
     
     if (!pid) {
-        ESP_LOGE(TAG, "❌ NULL PID provided");
+        LOG_E(TAG, "❌ NULL PID provided");
         return ESP_ERR_INVALID_ARG;
     }
     
     char cmd[16];
     snprintf(cmd, sizeof(cmd), "%s\r", pid);
     #if OBD2_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "  Full command: '%s'", cmd);
-    ESP_LOGI(TAG, "  Command length: %zu", strlen(cmd));
+    LOG_I(TAG, "  Full command: '%s'", cmd);
+    LOG_I(TAG, "  Command length: %zu", strlen(cmd));
     #endif
 
     if (pid && (strcmp(pid, "0100") == 0 || strcmp(pid, "0120") == 0 || 
                 strcmp(pid, "0140") == 0 || strcmp(pid, "0160") == 0)) {
         set_current_support_pid(pid);
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "📍 Tracking support PID request: %s", pid);
+        LOG_I(TAG, "📍 Tracking support PID request: %s", pid);
         #endif
     }
     
     esp_err_t ret = elm327_send_command(cmd, strlen(cmd));
     if (ret != ESP_OK) {
         #if OBD2_VERBOSE_LOGS > 0
-        ESP_LOGE(TAG, "❌ ELM327 send failed: %s", esp_err_to_name(ret));
+        LOG_E(TAG, "❌ ELM327 send failed: %s", esp_err_to_name(ret));
         #endif
         return ret;
     }
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "✅ PID command sent to ELM327");
+    LOG_I(TAG, "✅ PID command sent to ELM327");
     #endif
     return ESP_OK;
 }
@@ -872,24 +885,24 @@ esp_err_t obd2_send_pid(const char *pid) {
 void obd2_parse_response(const uint8_t *data, uint16_t len) {
     uint32_t parse_start_time = esp_timer_get_time() / 1000;
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "=== OBD2 RESPONSE PARSER START ===");
-    ESP_LOGI(TAG, "📥 Parse request time: %lu ms", parse_start_time);
-    ESP_LOGI(TAG, "📦 Response data length: %d bytes", len);
+    LOG_I(TAG, "=== OBD2 RESPONSE PARSER START ===");
+    LOG_I(TAG, "📥 Parse request time: %lu ms", parse_start_time);
+    LOG_I(TAG, "📦 Response data length: %d bytes", len);
     #endif
     
     parse_stats.total_responses++;
     parse_stats.last_response_time = parse_start_time;
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📊 Parser statistics:");
-    ESP_LOGI(TAG, "  Total responses: %d", parse_stats.total_responses);
-    ESP_LOGI(TAG, "  Successful parses: %d", parse_stats.successful_parses);
-    ESP_LOGI(TAG, "  Failed parses: %d", parse_stats.failed_parses);
-    ESP_LOGI(TAG, "  Unknown PIDs: %d", parse_stats.unknown_pids);
-    ESP_LOGI(TAG, "  Error responses: %d", parse_stats.error_responses);
+    LOG_I(TAG, "📊 Parser statistics:");
+    LOG_I(TAG, "  Total responses: %d", parse_stats.total_responses);
+    LOG_I(TAG, "  Successful parses: %d", parse_stats.successful_parses);
+    LOG_I(TAG, "  Failed parses: %d", parse_stats.failed_parses);
+    LOG_I(TAG, "  Unknown PIDs: %d", parse_stats.unknown_pids);
+    LOG_I(TAG, "  Error responses: %d", parse_stats.error_responses);
     
     if (parse_stats.total_responses > 1) {
         float success_rate = (100.0 * parse_stats.successful_parses) / parse_stats.total_responses;
-        ESP_LOGI(TAG, "  Overall success rate: %.1f%%", success_rate);
+        LOG_I(TAG, "  Overall success rate: %.1f%%", success_rate);
     }
     #endif
     // Log raw data
@@ -899,25 +912,25 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
     static char response[512];
     if (len >= sizeof(response)) {
         #if OBD2_VERBOSE_LOGS > 0
-        ESP_LOGW(TAG, "⚠️ Response too large, truncating from %d to %zu bytes", len, sizeof(response) - 1);
+        LOG_W(TAG, "⚠️ Response too large, truncating from %d to %zu bytes", len, sizeof(response) - 1);
         #endif
         len = sizeof(response) - 1;
     }
     memcpy(response, data, len);
     response[len] = '\0';
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📋 Response as string: '%s'", response);
-    ESP_LOGI(TAG, "🔧 Current ELM327 parser state:");
-    ESP_LOGI(TAG, "  Echo: %s", elm327_state.echo_enabled ? "ON" : "OFF");
-    ESP_LOGI(TAG, "  Line feeds: %s", elm327_state.linefeeds_enabled ? "ON" : "OFF");
-    ESP_LOGI(TAG, "  Spaces: %s", elm327_state.spaces_enabled ? "ON" : "OFF");
-    ESP_LOGI(TAG, "  Headers: %s", elm327_state.headers_enabled ? "ON" : "OFF");
-    ESP_LOGI(TAG, "  Protocol: %d", elm327_state.protocol);
-    ESP_LOGI(TAG, "  State initialized: %s", elm327_state.initialized ? "YES" : "NO");
+    LOG_I(TAG, "📋 Response as string: '%s'", response);
+    LOG_I(TAG, "🔧 Current ELM327 parser state:");
+    LOG_I(TAG, "  Echo: %s", elm327_state.echo_enabled ? "ON" : "OFF");
+    LOG_I(TAG, "  Line feeds: %s", elm327_state.linefeeds_enabled ? "ON" : "OFF");
+    LOG_I(TAG, "  Spaces: %s", elm327_state.spaces_enabled ? "ON" : "OFF");
+    LOG_I(TAG, "  Headers: %s", elm327_state.headers_enabled ? "ON" : "OFF");
+    LOG_I(TAG, "  Protocol: %d", elm327_state.protocol);
+    LOG_I(TAG, "  State initialized: %s", elm327_state.initialized ? "YES" : "NO");
     #endif
     // Pre-check for error responses
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔍 Checking for error responses...");
+    LOG_I(TAG, "🔍 Checking for error responses...");
     #endif
     if (strstr(response, "NO DATA") || strstr(response, "ERROR") || 
         strstr(response, "UNABLE TO CONNECT") || strstr(response, "BUS INIT") ||
@@ -925,9 +938,9 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
         
         parse_stats.error_responses++;
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGW(TAG, "❌ ERROR RESPONSE DETECTED");
-        ESP_LOGW(TAG, "  Error type: %s", response);
-        ESP_LOGW(TAG, "  Total error responses: %d", parse_stats.error_responses);
+        LOG_W(TAG, "❌ ERROR RESPONSE DETECTED");
+        LOG_W(TAG, "  Error type: %s", response);
+        LOG_W(TAG, "  Total error responses: %d", parse_stats.error_responses);
         #endif
         
         strncpy(parse_stats.last_failed_response, response, sizeof(parse_stats.last_failed_response) - 1);
@@ -935,7 +948,7 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
         
         if (response_callback) {
             #if OBD2_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "📤 Forwarding error to callback");
+            LOG_I(TAG, "📤 Forwarding error to callback");
             #endif
             response_callback(SIZE_MAX, "Error", response);
         }
@@ -944,21 +957,21 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
     
     // Pre-check for ELM327 info responses
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔍 Checking for ELM327 info responses...");
+    LOG_I(TAG, "🔍 Checking for ELM327 info responses...");
     #endif
     if (strstr(response, "ELM327") || strstr(response, "ELM 327") ||
         (strstr(response, "OK") && strlen(response) < 10) || 
         strlen(response) == 0) {
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "📋 ELM327 info response detected - ignoring");
-        ESP_LOGI(TAG, "  Response: '%s'", response);
+        LOG_I(TAG, "📋 ELM327 info response detected - ignoring");
+        LOG_I(TAG, "  Response: '%s'", response);
         #endif
         return;
     }
 
     // Parse using known state - use static globals to avoid stack allocation
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔄 Starting state-aware parsing...");
+    LOG_I(TAG, "🔄 Starting state-aware parsing...");
     #endif
     memset(g_pid_code, 0, sizeof(g_pid_code));
     memset(g_data_part, 0, sizeof(g_data_part));
@@ -968,9 +981,9 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
     if (strlen(g_pid_code) == 0) {
         parse_stats.failed_parses++;
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGW(TAG, "❌ PARSING FAILED");
-        ESP_LOGW(TAG, "  Could not extract PID from response");
-        ESP_LOGW(TAG, "  Total failed parses: %d", parse_stats.failed_parses);
+        LOG_W(TAG, "❌ PARSING FAILED");
+        LOG_W(TAG, "  Could not extract PID from response");
+        LOG_W(TAG, "  Total failed parses: %d", parse_stats.failed_parses);
         #endif
         
         strncpy(parse_stats.last_failed_response, response, sizeof(parse_stats.last_failed_response) - 1);
@@ -978,33 +991,33 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
         
         if (response_callback) {
             #if OBD2_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "📤 Forwarding parse error to callback");
+            LOG_I(TAG, "📤 Forwarding parse error to callback");
             #endif
             response_callback(SIZE_MAX, "Parse Error", response);
         }
         return;
     }
     #if OBD2_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "✅ PARSING SUCCESSFUL");
-    ESP_LOGI(TAG, "  Extracted PID: '%s'", g_pid_code);
-    ESP_LOGI(TAG, "  Extracted data: '%s'", g_data_part);
+    LOG_I(TAG, "✅ PARSING SUCCESSFUL");
+    LOG_I(TAG, "  Extracted PID: '%s'", g_pid_code);
+    LOG_I(TAG, "  Extracted data: '%s'", g_data_part);
     #endif
     // Match against known PIDs
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔍 Searching for matching PID...");
+    LOG_I(TAG, "🔍 Searching for matching PID...");
     #endif
     bool found = false;
     for (size_t i = 0; i < pid_table_size; i++) {
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGD(TAG, "  Checking PID %zu: %s vs %s", i, g_pid_code, pid_table[i].response_pid);
+        LOG_D(TAG, "  Checking PID %zu: %s vs %s", i, g_pid_code, pid_table[i].response_pid);
         #endif
         if (strcmp(g_pid_code, pid_table[i].response_pid) == 0) {
             #if OBD2_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "✅ PID MATCH FOUND");
-            ESP_LOGI(TAG, "  Index: %zu", i);
-            ESP_LOGI(TAG, "  Name: %s", pid_table[i].name);
-            ESP_LOGI(TAG, "  Expected PID: %s", pid_table[i].response_pid);
-            ESP_LOGI(TAG, "  Unit: %s", pid_table[i].unit);
+            LOG_I(TAG, "✅ PID MATCH FOUND");
+            LOG_I(TAG, "  Index: %zu", i);
+            LOG_I(TAG, "  Name: %s", pid_table[i].name);
+            LOG_I(TAG, "  Expected PID: %s", pid_table[i].response_pid);
+            LOG_I(TAG, "  Unit: %s", pid_table[i].unit);
             #endif
             
             // Update PID statistics
@@ -1012,7 +1025,7 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
             parse_stats.last_successful_pid[sizeof(parse_stats.last_successful_pid) - 1] = '\0';
             
             #if OBD2_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "🔧 Calling parsing function...");
+            LOG_I(TAG, "🔧 Calling parsing function...");
             #endif
             char parsed_value[64];
             if (pid_table[i].parse_fn) {
@@ -1026,19 +1039,19 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
             }
 
             char final_value[128];
-            snprintf(final_value, sizeof(final_value), "%s %s", parsed_value, pid_table[i].unit);
+            snprintf(final_value, sizeof(final_value), "%s", parsed_value);
             
             #if OBD2_VERBOSE_LOGS > 0
-            ESP_LOGI(TAG, "✅ VALUE PARSING COMPLETE");
-            ESP_LOGI(TAG, "  Parsed value: %s", parsed_value);
-            ESP_LOGI(TAG, "  Final value: %s", final_value);
+            LOG_I(TAG, "✅ VALUE PARSING COMPLETE");
+            LOG_I(TAG, "  Parsed value: %s", parsed_value);
+            LOG_I(TAG, "  Final value: %s", final_value);
             #endif
             
             parse_stats.successful_parses++;
             
             if (response_callback) {
                 #if OBD2_VERBOSE_LOGS == 2
-                ESP_LOGI(TAG, "📤 Forwarding result to callback");
+                LOG_I(TAG, "📤 Forwarding result to callback");
                 #endif
                 response_callback(i, pid_table[i].name, final_value);
             }
@@ -1051,10 +1064,10 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
     if (!found) {
         parse_stats.unknown_pids++;
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGW(TAG, "❌ UNKNOWN PID");
-        ESP_LOGW(TAG, "  PID: %s", g_pid_code);
-        ESP_LOGW(TAG, "  Data: %s", g_data_part);
-        ESP_LOGW(TAG, "  Total unknown PIDs: %d", parse_stats.unknown_pids);
+        LOG_W(TAG, "❌ UNKNOWN PID");
+        LOG_W(TAG, "  PID: %s", g_pid_code);
+        LOG_W(TAG, "  Data: %s", g_data_part);
+        LOG_W(TAG, "  Total unknown PIDs: %d", parse_stats.unknown_pids);
         #endif
         
         if (response_callback) {
@@ -1065,7 +1078,7 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
                 strncpy(safe_data, g_data_part, sizeof(safe_data) - 1);
                 safe_data[sizeof(safe_data) - 1] = '\0';
                 #if OBD2_VERBOSE_LOGS == 2
-                ESP_LOGW(TAG, "  Data truncated for display (original: %zu chars)", data_len);
+                LOG_W(TAG, "  Data truncated for display (original: %zu chars)", data_len);
                 #endif
             } else {
                 strcpy(safe_data, g_data_part);
@@ -1074,7 +1087,7 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
             char unknown_msg[256];  // Increased buffer size
             snprintf(unknown_msg, sizeof(unknown_msg), "%s: %s", g_pid_code, safe_data);
             #if OBD2_VERBOSE_LOGS == 2
-            ESP_LOGI(TAG, "📤 Forwarding unknown PID to callback: %s", unknown_msg);
+            LOG_I(TAG, "📤 Forwarding unknown PID to callback: %s", unknown_msg);
             #endif
             response_callback(SIZE_MAX, "Unknown PID", unknown_msg);
         }
@@ -1083,15 +1096,15 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
     uint32_t parse_end_time = esp_timer_get_time() / 1000;
     uint32_t parse_duration = parse_end_time - parse_start_time;
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📊 FINAL PARSING STATISTICS:");
-    ESP_LOGI(TAG, "  Parse duration: %lu ms", parse_duration);
-    ESP_LOGI(TAG, "  Result: %s", found ? "SUCCESS" : "UNKNOWN PID");
-    ESP_LOGI(TAG, "  Total responses processed: %d", parse_stats.total_responses);
-    ESP_LOGI(TAG, "  Overall success rate: %.1f%%", 
+    LOG_I(TAG, "📊 FINAL PARSING STATISTICS:");
+    LOG_I(TAG, "  Parse duration: %lu ms", parse_duration);
+    LOG_I(TAG, "  Result: %s", found ? "SUCCESS" : "UNKNOWN PID");
+    LOG_I(TAG, "  Total responses processed: %d", parse_stats.total_responses);
+    LOG_I(TAG, "  Overall success rate: %.1f%%", 
              (parse_stats.total_responses > 0) ? 
              (100.0 * parse_stats.successful_parses / parse_stats.total_responses) : 0.0);
     
-    ESP_LOGI(TAG, "=== OBD2 RESPONSE PARSER END ===");
+    LOG_I(TAG, "=== OBD2 RESPONSE PARSER END ===");
     #endif
 }
 
@@ -1106,7 +1119,7 @@ void clear_obd2_static_buffers(void) {
     memset(g_pid_code, 0, sizeof(g_pid_code));
     memset(g_data_part, 0, sizeof(g_data_part));
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGD(TAG, "🧹 Cleared OBD2 static buffers");
+    LOG_D(TAG, "🧹 Cleared OBD2 static buffers");
     #endif
 }
 
@@ -1148,13 +1161,13 @@ esp_err_t transform_pid_value(const char *hex_data,
 
 static void parse_supported_pids(const char *value, char *output, size_t output_size) {
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "🔍 PARSING PID SUPPORT BITMAP");
-    ESP_LOGI(TAG, "  Input value: '%s'", value ? value : "NULL");
+    LOG_I(TAG, "🔍 PARSING PID SUPPORT BITMAP");
+    LOG_I(TAG, "  Input value: '%s'", value ? value : "NULL");
     #endif
     
     if (!value || strlen(value) < 8) {
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGW(TAG, "❌ Invalid PID support data");
+        LOG_W(TAG, "❌ Invalid PID support data");
         #endif
         snprintf(output, output_size, "Invalid data");
         return;
@@ -1164,7 +1177,7 @@ static void parse_supported_pids(const char *value, char *output, size_t output_
     unsigned int a, b, c, d;
     if (sscanf(value, "%2x%2x%2x%2x", &a, &b, &c, &d) != 4) {
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGW(TAG, "❌ Failed to parse PID support bitmap");
+        LOG_W(TAG, "❌ Failed to parse PID support bitmap");
         #endif
         snprintf(output, output_size, "Parse error");
         return;
@@ -1174,7 +1187,7 @@ static void parse_supported_pids(const char *value, char *output, size_t output_
     uint32_t bitmap = (a << 24) | (b << 16) | (c << 8) | d;
     int total_count = __builtin_popcount(bitmap);
     #if OBD2_VERBOSE_LOGS == 2
-    ESP_LOGI(TAG, "📊 PID Support bitmap: %08lX (%d PIDs supported)", 
+    LOG_I(TAG, "📊 PID Support bitmap: %08lX (%d PIDs supported)", 
              (unsigned long)bitmap, total_count);
     #endif   
     
@@ -1188,7 +1201,7 @@ static void parse_supported_pids(const char *value, char *output, size_t output_
         else if (strcmp(current_support_pid_request, "0160") == 0) base_pid = 0x61;
         
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "🎯 Determined PID range %02X-%02X from request %s", 
+        LOG_I(TAG, "🎯 Determined PID range %02X-%02X from request %s", 
                  base_pid, base_pid + 0x1F, current_support_pid_request);
         #endif
     }
@@ -1214,7 +1227,7 @@ static void parse_supported_pids(const char *value, char *output, size_t output_
                         if (!pid_table[i].is_supported) {  // Only log new discoveries
                             pid_table[i].is_supported = true;
                             marked_count++;
-                            ESP_LOGI(TAG, "✅ PID %02X (%s) marked as SUPPORTED", 
+                            LOG_I(TAG, "✅ PID %02X (%s) marked as SUPPORTED", 
                                      pid_num, pid_table[i].name);
                         }
                         break;
@@ -1223,14 +1236,14 @@ static void parse_supported_pids(const char *value, char *output, size_t output_
             }
         }
         #if OBD2_VERBOSE_LOGS > 0
-        ESP_LOGI(TAG, "📈 PID Discovery Summary:");
-        ESP_LOGI(TAG, "   Range: %02X-%02X", base_pid, base_pid + 0x1F);
-        ESP_LOGI(TAG, "   Total bits set: %d", total_count);
-        ESP_LOGI(TAG, "   PIDs marked in table: %d", marked_count);
+        LOG_I(TAG, "📈 PID Discovery Summary:");
+        LOG_I(TAG, "   Range: %02X-%02X", base_pid, base_pid + 0x1F);
+        LOG_I(TAG, "   Total bits set: %d", total_count);
+        LOG_I(TAG, "   PIDs marked in table: %d", marked_count);
         #endif
     } else {
         #if OBD2_VERBOSE_LOGS > 0
-        ESP_LOGW(TAG, "⚠️ Could not determine PID range for bitmap");
+        LOG_W(TAG, "⚠️ Could not determine PID range for bitmap");
         #endif
     }
     
@@ -1387,7 +1400,7 @@ static void parse_freeze_frame_dtc(const char *value, char *output, size_t outpu
 
 const char* obd2_get_pid_response(size_t index) {
     if (index >= pid_table_size) {
-        ESP_LOGE(TAG, "❌ Invalid PID index for response: %zu (max: %zu)", 
+        LOG_E(TAG, "❌ Invalid PID index for response: %zu (max: %zu)", 
                  index, pid_table_size - 1);
         return NULL;
     }
@@ -1396,7 +1409,7 @@ const char* obd2_get_pid_response(size_t index) {
 
 bool obd2_is_pid_supported(size_t index) {
     if (index >= pid_table_size) {
-        ESP_LOGE(TAG, "❌ Invalid PID index for support check: %zu (max: %zu)", 
+        LOG_E(TAG, "❌ Invalid PID index for support check: %zu (max: %zu)", 
                  index, pid_table_size - 1);
         return false;
     }
@@ -1405,7 +1418,7 @@ bool obd2_is_pid_supported(size_t index) {
 
 bool obd2_is_pid_custom(size_t index) {
     if (index >= pid_table_size) {
-        ESP_LOGE(TAG, "❌ Invalid PID index for custom check: %zu (max: %zu)", 
+        LOG_E(TAG, "❌ Invalid PID index for custom check: %zu (max: %zu)", 
                  index, pid_table_size - 1);
         return false;
     }
@@ -1431,7 +1444,7 @@ bool obd2_is_pid_custom(size_t index) {
 
 size_t obd2_find_pid_by_request(const char* request_pid) {
     if (!request_pid) {
-        ESP_LOGE(TAG, "❌ Request PID is NULL");
+        LOG_E(TAG, "❌ Request PID is NULL");
         return SIZE_MAX;
     }
     
@@ -1441,7 +1454,7 @@ size_t obd2_find_pid_by_request(const char* request_pid) {
         }
     }
     
-    ESP_LOGW(TAG, "⚠️ PID not found by request: %s", request_pid);
+    LOG_W(TAG, "⚠️ PID not found by request: %s", request_pid);
     return SIZE_MAX;
 }
 
@@ -1456,7 +1469,7 @@ size_t obd2_get_supported_pid_count(void) {
 }
 
 esp_err_t obd2_clear_pid_support(void) {
-    ESP_LOGI(TAG, "🧹 Clearing all PID support flags");
+    LOG_I(TAG, "🧹 Clearing all PID support flags");
     size_t cleared_count = 0;
     
     for (size_t i = 0; i < pid_table_size; i++) {
@@ -1466,7 +1479,7 @@ esp_err_t obd2_clear_pid_support(void) {
         }
     }
     
-    ESP_LOGI(TAG, "✅ Cleared %zu PID support flags", cleared_count);
+    LOG_I(TAG, "✅ Cleared %zu PID support flags", cleared_count);
     return ESP_OK;
 }
 
@@ -1726,7 +1739,7 @@ static bool needs_header_change(const pid_info_t *pid_info) {
 
 static esp_err_t send_header_change_command(const char *new_header) {
     if (!new_header || strlen(new_header) == 0 || strlen(new_header) > 7) {
-        ESP_LOGE(TAG, "❌ Invalid header: %s", new_header ? new_header : "NULL");
+        LOG_E(TAG, "❌ Invalid header: %s", new_header ? new_header : "NULL");
         return ESP_ERR_INVALID_ARG;
     }
     
@@ -1734,10 +1747,10 @@ static esp_err_t send_header_change_command(const char *new_header) {
     snprintf(header_cmd, sizeof(header_cmd), "ATSH%s\r", new_header);
     
     #if OBD2_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "📡 HEADER CHANGE REQUEST");
-    ESP_LOGI(TAG, "   Current header: %s", current_active_header);
-    ESP_LOGI(TAG, "   New header: %s", new_header);
-    ESP_LOGI(TAG, "   Command: '%s'", header_cmd);
+    LOG_I(TAG, "📡 HEADER CHANGE REQUEST");
+    LOG_I(TAG, "   Current header: %s", current_active_header);
+    LOG_I(TAG, "   New header: %s", new_header);
+    LOG_I(TAG, "   Command: '%s'", header_cmd);
     #endif
     
     esp_err_t ret = elm327_send_command(header_cmd, strlen(header_cmd));
@@ -1747,7 +1760,7 @@ static esp_err_t send_header_change_command(const char *new_header) {
         last_header_change_time = esp_timer_get_time() / 1000;
         
         #if OBD2_VERBOSE_LOGS > 0
-        ESP_LOGI(TAG, "   ✅ Header change command sent, waiting for response...");
+        LOG_I(TAG, "   ✅ Header change command sent, waiting for response...");
         #endif
         
         // Wait for ELM327 to process the command
@@ -1762,10 +1775,10 @@ static esp_err_t send_header_change_command(const char *new_header) {
         header_change_pending = false;
         
         #if OBD2_VERBOSE_LOGS > 0
-        ESP_LOGI(TAG, "   ✅ Header updated to: %s", current_active_header);
+        LOG_I(TAG, "   ✅ Header updated to: %s", current_active_header);
         #endif
     } else {
-        ESP_LOGE(TAG, "   ❌ Failed to send header change: %s", esp_err_to_name(ret));
+        LOG_E(TAG, "   ❌ Failed to send header change: %s", esp_err_to_name(ret));
     }
     
     return ret;
@@ -1774,7 +1787,7 @@ static esp_err_t send_header_change_command(const char *new_header) {
 esp_err_t obd2_reset_header_to_default(void) {
     if (strcmp(current_active_header, DEFAULT_BROADCAST_HEADER) == 0) {
         #if OBD2_VERBOSE_LOGS == 2
-        ESP_LOGI(TAG, "📡 Header already at default (%s), no change needed", 
+        LOG_I(TAG, "📡 Header already at default (%s), no change needed", 
                  DEFAULT_BROADCAST_HEADER);
         #endif
         return ESP_OK;
@@ -1799,7 +1812,7 @@ void obd2_init_header_state(void) {
     last_header_change_time = 0;
     
     #if OBD2_VERBOSE_LOGS > 0
-    ESP_LOGI(TAG, "📡 Header state initialized to: %s", current_active_header);
+    LOG_I(TAG, "📡 Header state initialized to: %s", current_active_header);
     #endif
 }
 
@@ -1809,7 +1822,7 @@ void obd2_set_header_state(const char *header) {
         current_active_header[sizeof(current_active_header) - 1] = '\0';
         
         #if OBD2_VERBOSE_LOGS > 0
-        ESP_LOGI(TAG, "📡 Header state manually set to: %s", current_active_header);
+        LOG_I(TAG, "📡 Header state manually set to: %s", current_active_header);
         #endif
     }
 }

@@ -14,6 +14,19 @@ pid_display_type_t current_pid_display_type = PID_DISPLAY_NUMERIC;
 
 static const char *LVGL_TAG = "LVGL_UI";
 
+// Logging macros - errors always enabled, others controlled by LVGL_VERBOSE_LOGS
+#if LVGL_VERBOSE_LOGS
+    #define LOG_I(tag, format, ...) ESP_LOGI(tag, format, ##__VA_ARGS__)
+    #define LOG_W(tag, format, ...) ESP_LOGW(tag, format, ##__VA_ARGS__)
+    #define LOG_D(tag, format, ...) ESP_LOGD(tag, format, ##__VA_ARGS__)
+#else
+    #define LOG_I(tag, format, ...)
+    #define LOG_W(tag, format, ...)
+    #define LOG_D(tag, format, ...)
+#endif
+// Errors always enabled
+#define LOG_E(tag, format, ...) ESP_LOGE(tag, format, ##__VA_ARGS__)
+
 // Global screen objects
 static lv_obj_t *connection_screen = NULL;
 static lv_obj_t *no_device_screen = NULL;
@@ -92,15 +105,15 @@ static void create_web_qr_screen(void);
 static void web_cancel_button_event_cb(lv_event_t * e);
 
 void init_screen() {
-    ESP_LOGI(LVGL_TAG, "Initializing LVGL UI system");
+    LOG_I(LVGL_TAG, "Initializing LVGL UI system");
     
     if (screens_initialized) {
-        ESP_LOGI(LVGL_TAG, "Screens already initialized, skipping");
+        LOG_I(LVGL_TAG, "Screens already initialized, skipping");
         return;
     }
     
     // Create ALL screens once during initialization
-    ESP_LOGI(LVGL_TAG, "Creating all screens...");
+    LOG_I(LVGL_TAG, "Creating all screens...");
     
     create_connection_screen();
     create_no_device_screen();
@@ -119,12 +132,12 @@ void init_screen() {
     // Set initial status
     show_connection_info_screen(STATUS_SCANNING, NULL, "Starting up...");
     
-    ESP_LOGI(LVGL_TAG, "UI initialized - all screens created and ready");
+    LOG_I(LVGL_TAG, "UI initialized - all screens created and ready");
 }
 
 void transition_to_screen(screen_type_t screen_type) {
     if (current_screen_type == screen_type) {
-        ESP_LOGI(LVGL_TAG, "Already on screen type %d, skipping transition", screen_type);
+        LOG_I(LVGL_TAG, "Already on screen type %d, skipping transition", screen_type);
         return; // Already on this screen
     }
     
@@ -136,12 +149,12 @@ void transition_to_screen(screen_type_t screen_type) {
                           strstr(task_name, "host") != NULL);
     
     if (in_ble_context) {
-        ESP_LOGW(LVGL_TAG, "⚠️ Screen transition from BLE context (%s) to type %d", task_name, screen_type);
-        ESP_LOGW(LVGL_TAG, "   This could cause watchdog timeouts!");
+        LOG_W(LVGL_TAG, "⚠️ Screen transition from BLE context (%s) to type %d", task_name, screen_type);
+        LOG_W(LVGL_TAG, "   This could cause watchdog timeouts!");
         // Could defer this too, but for now just log the warning
     }
     
-    ESP_LOGI(LVGL_TAG, "Switching to screen type: %d", screen_type);
+    LOG_I(LVGL_TAG, "Switching to screen type: %d", screen_type);
     current_screen_type = screen_type;
     
     // Simply load the existing screen
@@ -169,7 +182,7 @@ void transition_to_screen(screen_type_t screen_type) {
             break;
     }
     
-    ESP_LOGI(LVGL_TAG, "Screen transition complete");
+    LOG_I(LVGL_TAG, "Screen transition complete");
 }
 
 static void create_connection_screen(void) {
@@ -337,7 +350,7 @@ static uint8_t calculate_gauge_tick_count(int32_t needle_min, int32_t needle_max
 }
 
 // PID update functions
-void update_pid_gauge(const char *pid_name, const char *value,
+void update_pid_gauge(const char *pid_name, const char *value, const char *unit,
                      float min_val, float max_val,
                      float label_scale, float needle_scale) {
     if (!gauge_title_label || !gauge_value_label || !gauge_scale || !gauge_needle) return;
@@ -346,7 +359,7 @@ void update_pid_gauge(const char *pid_name, const char *value,
       return;
 
     lv_label_set_text(gauge_title_label, pid_name);
-    lv_label_set_text(gauge_value_label, value);
+    lv_label_set_text_fmt(gauge_value_label, "%s %s", value, unit ? unit : "");
 
     // Parse actual value from display string
     float actual_value = atof(value);
@@ -413,7 +426,7 @@ static void create_pid_numeric_screen(void) {
     numeric_title_label = lv_label_create(pid_numeric_screen);
     lv_obj_set_style_text_color(numeric_title_label, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_text_font(numeric_title_label, &lv_font_montserrat_24, 0);
-    lv_obj_align(numeric_title_label, LV_ALIGN_TOP_MID, 0, 15);
+    lv_obj_align(numeric_title_label, LV_ALIGN_TOP_MID, 0, 25);
     lv_label_set_text(numeric_title_label, "PID Data");
 
     // Very large numeric value in center (no unit, fits 6 digits on screen)
@@ -427,8 +440,19 @@ static void create_pid_numeric_screen(void) {
     numeric_unit_label = lv_label_create(pid_numeric_screen);
     lv_obj_set_style_text_color(numeric_unit_label, lv_color_hex(0xAAAAAA), 0);
     lv_obj_set_style_text_font(numeric_unit_label, &lv_font_montserrat_48, 0);  // Larger unit
-    lv_obj_align(numeric_unit_label, LV_ALIGN_BOTTOM_MID, 0, -20);
+    lv_obj_align(numeric_unit_label, LV_ALIGN_BOTTOM_MID, 0, -40);
     lv_label_set_text(numeric_unit_label, "");
+}
+
+void update_pid_numeric(const char *pid_name, const char *value, const char *unit) {
+    if (!numeric_title_label || !numeric_value_label || !numeric_unit_label) return;
+
+    if (current_screen_type != SCREEN_PID_NUMERIC)   
+      return;
+    float actual_value = atof(value); 
+    lv_label_set_text(numeric_title_label, pid_name);
+    lv_label_set_text(numeric_value_label, value);
+    lv_label_set_text(numeric_unit_label, unit ? unit : "");
 }
 
 static void create_pid_bar_screen(void) {
@@ -499,7 +523,7 @@ void show_connection_info_screen(connection_status_t status, const char* device_
                               strstr(task_name, "host") != NULL);
         
         if (in_ble_context) {
-            ESP_LOGW(LVGL_TAG, "⚠️ Deferring connection screen transition from BLE context");
+            LOG_W(LVGL_TAG, "⚠️ Deferring connection screen transition from BLE context");
             // Could schedule deferred transition here, but for connection screen it's usually safe
         }
         
@@ -560,19 +584,7 @@ void show_pid_display_screen(pid_display_type_t display_type) {
     }
 }
 
-
-void update_pid_numeric(const char *pid_name, const char *value, const char *unit) {
-    if (!numeric_title_label || !numeric_value_label || !numeric_unit_label) return;
-
-    if (current_screen_type != SCREEN_PID_NUMERIC)   
-      return;
-    
-    lv_label_set_text(numeric_title_label, pid_name);
-    lv_label_set_text(numeric_value_label, value);
-    lv_label_set_text(numeric_unit_label, unit ? unit : "");
-}
-
-void update_pid_bar(const char *pid_name, const char *value,
+void update_pid_bar(const char *pid_name, const char *value, const char *unit,
                    float min_val, float max_val, float label_scale, float needle_scale) {
     if (!bar_title_label || !bar_value_label || !bar_widget || !bar_range_label) return;
 
@@ -580,7 +592,7 @@ void update_pid_bar(const char *pid_name, const char *value,
       return;
 
     lv_label_set_text(bar_title_label, pid_name);
-    lv_label_set_text_fmt(bar_value_label, "%s", value);
+    lv_label_set_text_fmt(bar_value_label, "%s %s", value, unit ? unit : "");
 
     // Display range using label_scale for proper scaling
     float scaled_min = min_val * label_scale;
@@ -610,20 +622,20 @@ void lvgl_ui_update_pid(const char *pid_name, const char *value,
                         float label_scale, float needle_scale) {
     switch (current_pid_display_type) {
         case PID_DISPLAY_GAUGE:
-            update_pid_gauge(pid_name, value, min_val, max_val, label_scale, needle_scale);
+            update_pid_gauge(pid_name, value, unit, min_val, max_val, label_scale, needle_scale);
             break;
         case PID_DISPLAY_NUMERIC:
             update_pid_numeric(pid_name, value, unit);
             break;
         case PID_DISPLAY_BAR:
-            update_pid_bar(pid_name, value, min_val, max_val, label_scale, needle_scale);
+            update_pid_bar(pid_name, value, unit, min_val, max_val, label_scale, needle_scale);
             break;
     }
 }
 
 // Helper functions
 static const char* connection_status_to_string(connection_status_t status) {
-    ESP_LOGI(LVGL_TAG, "status: %d", status);
+    LOG_I(LVGL_TAG, "status: %d", status);
     switch (status) {
         case STATUS_SCANNING: return "Szukanie OBD2...";
         case STATUS_CONNECTING: return "Laczenie...";
@@ -641,7 +653,7 @@ static void create_wifi_qr_screen(void) {
         return;
     }
     
-    ESP_LOGI(LVGL_TAG, "Creating WiFi QR code screen");
+    LOG_I(LVGL_TAG, "Creating WiFi QR code screen");
     
     wifi_qr_screen = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(wifi_qr_screen, lv_color_hex(0x000000), 0);
@@ -678,12 +690,12 @@ static void create_wifi_qr_screen(void) {
     // Add button event
     lv_obj_add_event_cb(wifi_cancel_button, wifi_cancel_button_event_cb, LV_EVENT_CLICKED, NULL);
     
-    ESP_LOGI(LVGL_TAG, "WiFi QR screen created successfully");
+    LOG_I(LVGL_TAG, "WiFi QR screen created successfully");
 }
 
 // Cancel button event handler
 static void wifi_cancel_button_event_cb(lv_event_t * e) {
-    ESP_LOGI(LVGL_TAG, "WiFi QR cancel button pressed");
+    LOG_I(LVGL_TAG, "WiFi QR cancel button pressed");
     
     if (wifi_cancel_callback_func) {
         wifi_cancel_callback_func();
@@ -693,10 +705,10 @@ static void wifi_cancel_button_event_cb(lv_event_t * e) {
 // Public function to show WiFi QR screen
 void show_wifi_qr_screen(const char* ssid, const char* password, 
                                  const char* qr_content, void (*cancel_callback)(void)) {
-    ESP_LOGI(LVGL_TAG, "Showing WiFi QR screen");
-    ESP_LOGI(LVGL_TAG, "SSID: %s", ssid);
-    ESP_LOGI(LVGL_TAG, "Password: %s", password);
-    ESP_LOGI(LVGL_TAG, "QR Content: %s", qr_content);
+    LOG_I(LVGL_TAG, "Showing WiFi QR screen");
+    LOG_I(LVGL_TAG, "SSID: %s", ssid);
+    LOG_I(LVGL_TAG, "Password: %s", password);
+    LOG_I(LVGL_TAG, "QR Content: %s", qr_content);
     
     // Store cancel callback
     wifi_cancel_callback_func = cancel_callback;
@@ -716,7 +728,7 @@ static void create_web_qr_screen(void) {
         return;
     }
     
-    ESP_LOGI(LVGL_TAG, "Creating Web QR code screen");
+    LOG_I(LVGL_TAG, "Creating Web QR code screen");
     
     web_qr_screen = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(web_qr_screen, lv_color_hex(0x000000), 0);
@@ -754,12 +766,12 @@ static void create_web_qr_screen(void) {
     // Add button event
     lv_obj_add_event_cb(web_exit_button, web_cancel_button_event_cb, LV_EVENT_CLICKED, NULL);
     
-    ESP_LOGI(LVGL_TAG, "Web QR screen created successfully");
+    LOG_I(LVGL_TAG, "Web QR screen created successfully");
 }
 
 // Exit button event handler for web QR screen
 static void web_cancel_button_event_cb(lv_event_t * e) {
-    ESP_LOGI(LVGL_TAG, "Web QR exit button pressed");
+    LOG_I(LVGL_TAG, "Web QR exit button pressed");
     
     if (web_exit_callback_func) {
         web_exit_callback_func();
@@ -767,8 +779,8 @@ static void web_cancel_button_event_cb(lv_event_t * e) {
 }
 
 void show_web_qr_screen(const char* url, void (*exit_callback)(void)) {
-    ESP_LOGI(LVGL_TAG, "Showing Web QR screen");
-    ESP_LOGI(LVGL_TAG, "URL: %s", url);
+    LOG_I(LVGL_TAG, "Showing Web QR screen");
+    LOG_I(LVGL_TAG, "URL: %s", url);
     
     // Store exit callback
     web_exit_callback_func = exit_callback;
