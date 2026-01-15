@@ -2,7 +2,7 @@
 # Add these components to your existing CMakeLists.txt
 
 idf_component_register(
-    SRCS 
+    SRCS
         "main.c"
         "ble.c"
         "config.c"
@@ -10,6 +10,16 @@ idf_component_register(
         "elm327.c"
         "lvgl_ui.c"
         "web_server.c"
+        "lv_font_montserrat_96_numeric.c"
+        "lv_font_montserrat_12_pl.c"
+        "lv_font_montserrat_14_pl.c"
+        "lv_font_montserrat_16_pl.c"
+        "lv_font_montserrat_18_pl.c"
+        "lv_font_montserrat_20_pl.c"
+        "lv_font_montserrat_24_pl.c"
+        "lv_font_montserrat_28_pl.c"
+        "lv_font_montserrat_32_pl.c"
+        "lv_font_montserrat_48_pl.c"
     INCLUDE_DIRS 
         "."
         
@@ -44,6 +54,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     CONFIG_HTTPD_MAX_REQ_HDR_LEN=512       # HTTP header length
     CONFIG_HTTPD_MAX_URI_LEN=512           # HTTP URI length
     LVGL_CONFIG_UI_ENABLED=1               # Enable LVGL configuration UI
+    LV_LVGL_H_INCLUDE_SIMPLE               # Use simple LVGL include path
 )
 
 # Add compile flags for enhanced features

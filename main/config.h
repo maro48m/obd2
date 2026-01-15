@@ -128,6 +128,7 @@ esp_err_t config_delete_custom_pid(const char *pid_id);
 uint8_t config_get_active_pid_index(void);
 esp_err_t config_set_active_pid_index(uint8_t index);
 esp_err_t config_cycle_active_pid(bool forward);
+pid_display_type_t config_get_active_display_type(void);
 
 
 #ifdef __cplusplus

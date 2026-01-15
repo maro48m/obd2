@@ -1,0 +1,1 @@
+* dokończyć stronę bar, gauge i num - wszystkie muszą być spójne kolorystycznie

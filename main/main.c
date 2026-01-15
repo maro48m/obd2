@@ -81,6 +81,7 @@ static bool has_saved_device = false;
 #define SWIPE_THRESHOLD_VERTICAL 50    // Minimum vertical distance for swipe (pixels)
 #define SWIPE_THRESHOLD_HORIZONTAL 30  // Maximum horizontal drift allowed (pixels)
 #define SWIPE_MAX_DURATION_MS 1000
+#define SCREEN_OFF_TIMEOUT 60000        // 60 seconds
 
 static size_t initial_heap = 0;
 
@@ -811,7 +812,8 @@ void update_connection_status(const char *name,connection_status_t status) {
                 LOG_I(TAG, "❌ Status: ERROR");
                 ui_command_t error_cmd = {0};
                 error_cmd.cmd_type = UI_CMD_SHOW_NO_DEVICE_SCREEN;
-                strncpy(error_cmd.data.no_device.message, "Connection failed. Touch to retry.", 
+                error_cmd.data.no_device.reason = NO_DEVICE_REASON_NO_OBD;
+                strncpy(error_cmd.data.no_device.message, "Connection failed. Touch to retry.",
                        sizeof(error_cmd.data.no_device.message) - 1);
                 send_ui_command(&error_cmd);
                 break;
@@ -1064,7 +1066,7 @@ void display_task(void *arg) {
                         break;
                         
                     case UI_CMD_SHOW_NO_DEVICE_SCREEN:
-                        show_no_device_screen(cmd.data.no_device.message);
+                        show_no_device_screen(cmd.data.no_device.reason, cmd.data.no_device.message);
                         break;
                         
                     case UI_CMD_SHOW_CONNECTION_INFO:
@@ -1420,20 +1422,34 @@ static void stop_wifi_ap(void) {
     resume_ble_operations_after_wifi();
     const discovered_device_t* active_device = elm327_get_active_device();
     if (active_device && active_device->conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-        // Connection is still alive - go directly to PID display
-        LOG_I(TAG, "📱 Connection maintained, showing PID display");
-        
-        // Use your existing UI command system to switch to PID screen
-        ui_command_t cmd = {0};
-        cmd.cmd_type = UI_CMD_SHOW_PID_SCREEN;
-        cmd.data.pid_screen.mode = current_pid_display_type; // Use current display type
-        send_ui_command(&cmd);
-        
-        // Also update connection status to ensure display is proper
-        update_connection_status(active_device->name, STATUS_CONNECTED);
-        
+        // Connection is still alive - check if PIDs are configured
+        LOG_I(TAG, "📱 Connection maintained, checking PID configuration");
+
+        uint8_t pid_count = config_get_display_list_count();
+        if (pid_count == 0) {
+            // No PIDs configured - show "no config" screen
+            LOG_I(TAG, "⚠️ No PIDs configured, showing 'no config' screen");
+            ui_command_t no_config_cmd = {0};
+            no_config_cmd.cmd_type = UI_CMD_SHOW_NO_DEVICE_SCREEN;
+            no_config_cmd.data.no_device.reason = NO_DEVICE_REASON_NO_PIDS;
+            strncpy(no_config_cmd.data.no_device.message, "Brak skonfigurowanych PIDow",
+                   sizeof(no_config_cmd.data.no_device.message) - 1);
+            send_ui_command(&no_config_cmd);
+        } else {
+            // PIDs configured - get updated display type from config and show PID screen
+            LOG_I(TAG, "✅ PIDs configured (%d), loading display type from config", pid_count);
+            pid_display_type_t display_type = config_get_active_display_type();
+
+            ui_command_t cmd = {0};
+            cmd.cmd_type = UI_CMD_SHOW_PID_SCREEN;
+            cmd.data.pid_screen.mode = display_type; // Use display type from updated config
+            send_ui_command(&cmd);
+
+            // Update connection status to ensure display is proper
+            update_connection_status(active_device->name, STATUS_CONNECTED);
+        }
     } else {
-        // No connection - show scanning screen  
+        // No connection - show scanning screen
         LOG_I(TAG, "📱 No connection, showing scanning screen");
         send_ui_connection_update(STATUS_SCANNING, NULL, "Scanning for devices...");
     }

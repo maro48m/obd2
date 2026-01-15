@@ -6,6 +6,18 @@
 #include "types.h"
 #include "main.h"
 #include "ui_types.h"
+#include "config.h"
+
+// Declare Polish-enabled fonts
+LV_FONT_DECLARE(lv_font_montserrat_12_pl);
+LV_FONT_DECLARE(lv_font_montserrat_14_pl);
+LV_FONT_DECLARE(lv_font_montserrat_16_pl);
+LV_FONT_DECLARE(lv_font_montserrat_18_pl);
+LV_FONT_DECLARE(lv_font_montserrat_20_pl);
+LV_FONT_DECLARE(lv_font_montserrat_24_pl);
+LV_FONT_DECLARE(lv_font_montserrat_28_pl);
+LV_FONT_DECLARE(lv_font_montserrat_32_pl);
+LV_FONT_DECLARE(lv_font_montserrat_48_pl);
 
 
 // Current screen tracking
@@ -69,7 +81,9 @@ static lv_obj_t *numeric_unit_label = NULL;
 static lv_obj_t *bar_title_label = NULL;
 static lv_obj_t *bar_widget = NULL;
 static lv_obj_t *bar_value_label = NULL;
-static lv_obj_t *bar_range_label = NULL;
+static lv_obj_t *bar_unit_label = NULL;
+static lv_obj_t *bar_min_label = NULL;
+static lv_obj_t *bar_max_label = NULL;
 
 static lv_obj_t *wifi_qr_title_label = NULL;
 static lv_obj_t *wifi_qr_code = NULL;
@@ -131,8 +145,14 @@ void init_screen() {
 
     // Set initial status
     show_connection_info_screen(STATUS_SCANNING, NULL, "Starting up...");
-    
+
     LOG_I(LVGL_TAG, "UI initialized - all screens created and ready");
+
+    // Initialize display type from configuration
+    current_pid_display_type = config_get_active_display_type();
+    LOG_I(LVGL_TAG, "Current PID display type set to: %s",
+          current_pid_display_type == PID_DISPLAY_GAUGE ? "GAUGE" :
+          current_pid_display_type == PID_DISPLAY_NUMERIC ? "NUMERIC" : "BAR");
 }
 
 void transition_to_screen(screen_type_t screen_type) {
@@ -197,7 +217,7 @@ static void create_connection_screen(void) {
     lv_obj_t *title = lv_label_create(connection_screen);
     lv_label_set_text(title, "OBD2 Scanner");
     lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_24_pl, 0);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 40);
     
     // Spinner for activity indication
@@ -209,21 +229,21 @@ static void create_connection_screen(void) {
     // Status label
     connection_status_label = lv_label_create(connection_screen);
     lv_obj_set_style_text_color(connection_status_label, lv_color_hex(0x00A8FF), 0);
-    lv_obj_set_style_text_font(connection_status_label, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_font(connection_status_label, &lv_font_montserrat_18_pl, 0);
     lv_obj_align(connection_status_label, LV_ALIGN_CENTER, 0, 20);
     lv_label_set_text(connection_status_label, "Inicjalizacja...");
     
     // Device label
     connection_device_label = lv_label_create(connection_screen);
     lv_obj_set_style_text_color(connection_device_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(connection_device_label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(connection_device_label, &lv_font_montserrat_14_pl, 0);
     lv_obj_align(connection_device_label, LV_ALIGN_CENTER, 0, 50);
     lv_label_set_text(connection_device_label, "");
     
     // Details label
     connection_details_label = lv_label_create(connection_screen);
     lv_obj_set_style_text_color(connection_details_label, lv_color_hex(0xAAAAAA), 0);
-    lv_obj_set_style_text_font(connection_details_label, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(connection_details_label, &lv_font_montserrat_12_pl, 0);
     lv_obj_align(connection_details_label, LV_ALIGN_CENTER, 0, 80);
     lv_label_set_text(connection_details_label, "");
 }
@@ -240,20 +260,20 @@ static void create_no_device_screen(void) {
     lv_obj_t *error_icon = lv_label_create(no_device_screen);
     lv_label_set_text(error_icon, LV_SYMBOL_WARNING);
     lv_obj_set_style_text_color(error_icon, lv_color_hex(0xFF4444), 0);
-    lv_obj_set_style_text_font(error_icon, &lv_font_montserrat_48, 0);
+    lv_obj_set_style_text_font(error_icon, &lv_font_montserrat_48_pl, 0);
     lv_obj_align(error_icon, LV_ALIGN_CENTER, 0, -60);
     
     // Title
     no_device_title_label = lv_label_create(no_device_screen);
-    lv_label_set_text(no_device_title_label, "BRAK URZADZENIA");
+    lv_label_set_text(no_device_title_label, "BRAK URZĄDZENIA");
     lv_obj_set_style_text_color(no_device_title_label, lv_color_hex(0xFF4444), 0);
-    lv_obj_set_style_text_font(no_device_title_label, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(no_device_title_label, &lv_font_montserrat_20_pl, 0);
     lv_obj_align(no_device_title_label, LV_ALIGN_CENTER, 0, -10);
     
     // Message
     no_device_message_label = lv_label_create(no_device_screen);
     lv_obj_set_style_text_color(no_device_message_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(no_device_message_label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(no_device_message_label, &lv_font_montserrat_14_pl, 0);
     lv_obj_set_width(no_device_message_label, 280);
     lv_obj_set_style_text_align(no_device_message_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(no_device_message_label, LV_LABEL_LONG_WRAP);
@@ -261,9 +281,9 @@ static void create_no_device_screen(void) {
     
     // Retry instruction
     no_device_retry_label = lv_label_create(no_device_screen);
-    lv_label_set_text(no_device_retry_label, "Dotknij, aby skanowac ponownie");
+    lv_label_set_text(no_device_retry_label, "Dotknij, aby skanować ponownie");
     lv_obj_set_style_text_color(no_device_retry_label, lv_color_hex(0x00A8FF), 0);
-    lv_obj_set_style_text_font(no_device_retry_label, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_font(no_device_retry_label, &lv_font_montserrat_12_pl, 0);
     lv_obj_align(no_device_retry_label, LV_ALIGN_BOTTOM_MID, 0, -20);
 }
 
@@ -309,14 +329,14 @@ static void create_pid_gauge_screen(void) {
     // Title
     gauge_title_label = lv_label_create(pid_gauge_screen);
     lv_obj_set_style_text_color(gauge_title_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(gauge_title_label, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(gauge_title_label, &lv_font_montserrat_16_pl, 0);
     lv_obj_align(gauge_title_label, LV_ALIGN_CENTER, 0, -80);
     lv_label_set_text(gauge_title_label, "Dane PID");
 
     // Value label
     gauge_value_label = lv_label_create(pid_gauge_screen);
     lv_obj_set_style_text_color(gauge_value_label, lv_color_hex(0x00A8FF), 0);
-    lv_obj_set_style_text_font(gauge_value_label, &lv_font_montserrat_32, 0);
+    lv_obj_set_style_text_font(gauge_value_label, &lv_font_montserrat_32_pl, 0);
     lv_obj_align(gauge_value_label, LV_ALIGN_BOTTOM_MID, 0, -LCD_V_RES/4);
     lv_label_set_text(gauge_value_label, "-- --");
 }
@@ -425,22 +445,22 @@ static void create_pid_numeric_screen(void) {
     // PID name on top (white, medium size)
     numeric_title_label = lv_label_create(pid_numeric_screen);
     lv_obj_set_style_text_color(numeric_title_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(numeric_title_label, &lv_font_montserrat_24, 0);
-    lv_obj_align(numeric_title_label, LV_ALIGN_TOP_MID, 0, 25);
+    lv_obj_set_style_text_font(numeric_title_label, &lv_font_montserrat_24_pl, 0);
+    lv_obj_align(numeric_title_label, LV_ALIGN_TOP_MID, 0, 45);
     lv_label_set_text(numeric_title_label, "PID Data");
 
     // Very large numeric value in center (no unit, fits 6 digits on screen)
     numeric_value_label = lv_label_create(pid_numeric_screen);
-    lv_obj_set_style_text_color(numeric_value_label, lv_color_hex(0xFFFFFF), 0);  // White for better visibility
-    lv_obj_set_style_text_font(numeric_value_label, &lv_font_montserrat_48, 0);
-    lv_obj_align(numeric_value_label, LV_ALIGN_CENTER, 0, -10);
+    lv_obj_set_style_text_color(numeric_value_label, lv_color_hex(0xFA0000), 0);  // Cyan for consistency
+    lv_obj_set_style_text_font(numeric_value_label, &lv_font_montserrat_96_numeric, 0);
+    lv_obj_align(numeric_value_label, LV_ALIGN_CENTER, 0, 15);
     lv_label_set_text(numeric_value_label, "------");  // 6 digit placeholder
 
     // Unit label below value (large size, gray)
     numeric_unit_label = lv_label_create(pid_numeric_screen);
-    lv_obj_set_style_text_color(numeric_unit_label, lv_color_hex(0xAAAAAA), 0);
-    lv_obj_set_style_text_font(numeric_unit_label, &lv_font_montserrat_48, 0);  // Larger unit
-    lv_obj_align(numeric_unit_label, LV_ALIGN_BOTTOM_MID, 0, -40);
+    lv_obj_set_style_text_color(numeric_unit_label, lv_color_hex(0x00A8FF), 0);
+    lv_obj_set_style_text_font(numeric_unit_label, &lv_font_montserrat_48_pl, 0);  // Larger unit
+    lv_obj_align(numeric_unit_label, LV_ALIGN_BOTTOM_MID, 0, -50);
     lv_label_set_text(numeric_unit_label, "");
 }
 
@@ -463,51 +483,67 @@ static void create_pid_bar_screen(void) {
     pid_bar_screen = lv_obj_create(NULL);
     // Black background
     lv_obj_set_style_bg_color(pid_bar_screen, lv_color_hex(0x000000), 0);
+    
 
-    // Value label at top (large, white)
-    bar_value_label = lv_label_create(pid_bar_screen);
-    lv_obj_set_style_text_color(bar_value_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(bar_value_label, &lv_font_montserrat_48, 0);
-    lv_obj_align(bar_value_label, LV_ALIGN_TOP_MID, 0, 10);
-    lv_label_set_text(bar_value_label, "---");
-
-    // Vertical bar - FULL WIDTH, from bottom to top
+    // Full-screen bar - filling entire device
     bar_widget = lv_bar_create(pid_bar_screen);
-    lv_obj_set_size(bar_widget, LCD_H_RES, LCD_V_RES - 140);  // Full width, nearly full height
-    lv_obj_align(bar_widget, LV_ALIGN_BOTTOM_MID, 0, -70);  // Positioned from bottom
+    // Full device width and height
+    int bar_width = LCD_H_RES-1;       // Full device width
+    int bar_height = LCD_V_RES;      // Full device height
+    lv_obj_set_size(bar_widget, bar_width, bar_height);
+    lv_obj_align(bar_widget, LV_ALIGN_CENTER, 0, 0);  // Centered, filling entire screen
 
     // Background color (very dark gray/black)
-    lv_obj_set_style_bg_color(bar_widget, lv_color_hex(0x111111), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(bar_widget, lv_color_hex(0x000000), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(bar_widget, LV_OPA_COVER, LV_PART_MAIN);
 
-    // Indicator with gradient effect - RED like gauge needle (0xFA0000)
+    // Indicator with solid red color - same as gauge needle (0xFA0000)
     lv_obj_set_style_bg_color(bar_widget, lv_color_hex(0xFA0000), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_grad_color(bar_widget, lv_color_hex(0xCC0000), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_grad_dir(bar_widget, LV_GRAD_DIR_VER, LV_PART_INDICATOR);
 
     // No rounded corners for full-width bar
     lv_obj_set_style_radius(bar_widget, 0, LV_PART_MAIN);
     lv_obj_set_style_radius(bar_widget, 0, LV_PART_INDICATOR);
 
-    // Remove padding to ensure full width
+    // Remove all padding for full width
     lv_obj_set_style_pad_all(bar_widget, 0, LV_PART_MAIN);
 
-    lv_bar_set_range(bar_widget, 0, 100);
+    lv_bar_set_range(bar_widget, 0, 500);  // Higher resolution for smoother bar movement
     lv_bar_set_value(bar_widget, 0, LV_ANIM_OFF);
 
-    // PID title label at bottom (white)
+    // Value label - centered vertically and horizontally (large, cyan, no unit)
+    bar_value_label = lv_label_create(pid_bar_screen);
+    lv_obj_set_style_text_color(bar_value_label, lv_color_hex(0x00A8FF), 0);
+    lv_obj_set_style_text_font(bar_value_label, &lv_font_montserrat_48_pl, 0);
+    lv_obj_align(bar_value_label, LV_ALIGN_CENTER, 0, -5);
+    lv_label_set_text(bar_value_label, "---");
+
+    // Unit label below value (smaller, gray)
+    bar_unit_label = lv_label_create(pid_bar_screen);
+    lv_obj_set_style_text_color(bar_unit_label, lv_color_hex(0xAAAAAA), 0);
+    lv_obj_set_style_text_font(bar_unit_label, &lv_font_montserrat_20_pl, 0);
+    lv_obj_align(bar_unit_label, LV_ALIGN_CENTER, 0, 40);
+    lv_label_set_text(bar_unit_label, "");
+
+    // Max value label at top of bar (centered, gray)
+    bar_max_label = lv_label_create(pid_bar_screen);
+    lv_obj_set_style_text_color(bar_max_label, lv_color_hex(0xAAAAAA), 0);
+    lv_obj_set_style_text_font(bar_max_label, &lv_font_montserrat_18_pl, 0);
+    lv_obj_align(bar_max_label, LV_ALIGN_TOP_MID, 0, 20);  // Above bar
+    lv_label_set_text(bar_max_label, "100");
+
+    // Min value label at bottom of bar (centered, gray)
+    bar_min_label = lv_label_create(pid_bar_screen);
+    lv_obj_set_style_text_color(bar_min_label, lv_color_hex(0xAAAAAA), 0);
+    lv_obj_set_style_text_font(bar_min_label, &lv_font_montserrat_18_pl, 0);
+    lv_obj_align(bar_min_label, LV_ALIGN_BOTTOM_MID, 0, -20);  // Below bar
+    lv_label_set_text(bar_min_label, "0");
+
+    // PID title label at very bottom (white)
     bar_title_label = lv_label_create(pid_bar_screen);
     lv_obj_set_style_text_color(bar_title_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(bar_title_label, &lv_font_montserrat_20, 0);
-    lv_obj_align(bar_title_label, LV_ALIGN_BOTTOM_MID, 0, -40);
+    lv_obj_set_style_text_font(bar_title_label, &lv_font_montserrat_20_pl, 0);
+    lv_obj_align(bar_title_label, LV_ALIGN_CENTER, 0, -45);
     lv_label_set_text(bar_title_label, "PID Data");
-
-    // Range label at very bottom (gray, smaller)
-    bar_range_label = lv_label_create(pid_bar_screen);
-    lv_obj_set_style_text_color(bar_range_label, lv_color_hex(0xAAAAAA), 0);
-    lv_obj_set_style_text_font(bar_range_label, &lv_font_montserrat_14, 0);
-    lv_obj_align(bar_range_label, LV_ALIGN_BOTTOM_MID, 0, -15);
-    lv_label_set_text(bar_range_label, "0 - 100");
 
 }
 
@@ -552,19 +588,48 @@ void show_connection_info_screen(connection_status_t status, const char* device_
     }
 }
 
-void show_no_device_screen(const char* error_message) {
+void show_no_device_screen(no_device_reason_t reason, const char* error_message) {
     if (current_screen_type != SCREEN_NO_DEVICE) {
         transition_to_screen(SCREEN_NO_DEVICE);
     }
-    
-    if (no_device_message_label && error_message) {
-        lv_label_set_text(no_device_message_label, error_message);
+
+    // Update labels based on reason
+    if (reason == NO_DEVICE_REASON_NO_PIDS) {
+        // No PIDs configured case
+        if (no_device_title_label) {
+            lv_label_set_text(no_device_title_label, "BRAK KONFIGURACJI");
+        }
+        if (no_device_message_label) {
+            lv_label_set_text(no_device_message_label,
+                error_message ? error_message : "Brak skonfigurowanych PIDów");
+        }
+        if (no_device_retry_label) {
+            lv_label_set_text(no_device_retry_label, "Skonfiguruj PIDy przez interfejs WWW");
+        }
+    } else {
+        // No OBD2 device case (default)
+        if (no_device_title_label) {
+            lv_label_set_text(no_device_title_label, "BRAK URZĄDZENIA");
+        }
+        if (no_device_message_label) {
+            lv_label_set_text(no_device_message_label,
+                error_message ? error_message : "");
+        }
+        if (no_device_retry_label) {
+            lv_label_set_text(no_device_retry_label, "Dotknij, aby skanować ponownie");
+        }
     }
 }
 
 void show_pid_display_screen(pid_display_type_t display_type) {
+    LOG_I(LVGL_TAG, "Switching PID display type: %s → %s",
+          current_pid_display_type == PID_DISPLAY_GAUGE ? "GAUGE" :
+          current_pid_display_type == PID_DISPLAY_NUMERIC ? "NUMERIC" : "BAR",
+          display_type == PID_DISPLAY_GAUGE ? "GAUGE" :
+          display_type == PID_DISPLAY_NUMERIC ? "NUMERIC" : "BAR");
+
     current_pid_display_type = display_type;
-    
+
     switch (display_type) {
         case PID_DISPLAY_GAUGE:
             if (current_screen_type != SCREEN_PID_GAUGE) {
@@ -586,34 +651,38 @@ void show_pid_display_screen(pid_display_type_t display_type) {
 
 void update_pid_bar(const char *pid_name, const char *value, const char *unit,
                    float min_val, float max_val, float label_scale, float needle_scale) {
-    if (!bar_title_label || !bar_value_label || !bar_widget || !bar_range_label) return;
+    if (!bar_title_label || !bar_value_label || !bar_unit_label || !bar_widget || !bar_min_label || !bar_max_label) return;
 
     if (current_screen_type != SCREEN_PID_BAR)
       return;
 
     lv_label_set_text(bar_title_label, pid_name);
-    lv_label_set_text_fmt(bar_value_label, "%s %s", value, unit ? unit : "");
+    lv_label_set_text(bar_value_label, value);
+    lv_label_set_text(bar_unit_label, unit ? unit : "");
 
     // Display range using label_scale for proper scaling
     float scaled_min = min_val * label_scale;
     float scaled_max = max_val * label_scale;
 
-    // Format based on scale factor (similar to gauge labels)
+    // Format based on scale factor and update min/max labels separately
     if (label_scale < 0.01f) {
-        lv_label_set_text_fmt(bar_range_label, "%.1f - %.1f", scaled_min, scaled_max);
+        lv_label_set_text_fmt(bar_min_label, "%.1f", scaled_min);
+        lv_label_set_text_fmt(bar_max_label, "%.1f", scaled_max);
     } else if (label_scale < 0.1f) {
-        lv_label_set_text_fmt(bar_range_label, "%.1f - %.1f", scaled_min, scaled_max);
+        lv_label_set_text_fmt(bar_min_label, "%.1f", scaled_min);
+        lv_label_set_text_fmt(bar_max_label, "%.1f", scaled_max);
     } else {
-        lv_label_set_text_fmt(bar_range_label, "%.0f - %.0f", scaled_min, scaled_max);
+        lv_label_set_text_fmt(bar_min_label, "%.0f", scaled_min);
+        lv_label_set_text_fmt(bar_max_label, "%.0f", scaled_max);
     }
 
-    // Update bar progress (bars work with percentages, no scaling needed)
+    // Update bar progress with higher resolution (0-500 for smoother movement)
     float numeric_value = atof(value);
-    float percentage = ((numeric_value - min_val) / (max_val - min_val)) * 100.0f;
-    if (percentage < 0) percentage = 0;
-    if (percentage > 100) percentage = 100;
+    float bar_value = ((numeric_value - min_val) / (max_val - min_val)) * 500.0f;
+    if (bar_value < 0) bar_value = 0;
+    if (bar_value > 500) bar_value = 500;
 
-    lv_bar_set_value(bar_widget, (int32_t)percentage, LV_ANIM_ON);
+    lv_bar_set_value(bar_widget, (int32_t)bar_value, LV_ANIM_ON);
 }
 
 // Main PID update function with metadata
@@ -638,10 +707,10 @@ static const char* connection_status_to_string(connection_status_t status) {
     LOG_I(LVGL_TAG, "status: %d", status);
     switch (status) {
         case STATUS_SCANNING: return "Szukanie OBD2...";
-        case STATUS_CONNECTING: return "Laczenie...";
-        case STATUS_TESTING: return "Testowania...";
-        case STATUS_CONNECTED: return "Polaczone";
-        case STATUS_ERROR: return "Blad polaczenia";
+        case STATUS_CONNECTING: return "Łączenie...";
+        case STATUS_TESTING: return "Testowanie...";
+        case STATUS_CONNECTED: return "Połączone";
+        case STATUS_ERROR: return "Błąd połączenia";
         case STATUS_RECONNECTING: return "Ponowne łączenie...";
         default: return "Nieznany status";
     }
@@ -662,7 +731,7 @@ static void create_wifi_qr_screen(void) {
     wifi_qr_title_label = lv_label_create(wifi_qr_screen);
     lv_label_set_text(wifi_qr_title_label, "WIFI");
     lv_obj_set_style_text_color(wifi_qr_title_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(wifi_qr_title_label, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_font(wifi_qr_title_label, &lv_font_montserrat_28_pl, 0);
     lv_obj_align(wifi_qr_title_label, LV_ALIGN_TOP_MID, 0, 40);
     
     // QR Code widget
@@ -683,7 +752,7 @@ static void create_wifi_qr_screen(void) {
     
     lv_obj_t *cancel_label = lv_label_create(wifi_cancel_button);
     lv_label_set_text(cancel_label, "Anuluj");
-    lv_obj_set_style_text_font(cancel_label, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(cancel_label, &lv_font_montserrat_20_pl, 0);
     lv_obj_set_style_text_color(cancel_label, lv_color_hex(0xFFFFFF), 0);
     lv_obj_center(cancel_label);
     
@@ -737,7 +806,7 @@ static void create_web_qr_screen(void) {
     web_qr_title_label = lv_label_create(web_qr_screen);
     lv_label_set_text(web_qr_title_label, "WWW");
     lv_obj_set_style_text_color(web_qr_title_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(web_qr_title_label, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_font(web_qr_title_label, &lv_font_montserrat_28_pl, 0);
     lv_obj_align(web_qr_title_label, LV_ALIGN_TOP_MID, 0, 40);
     
     // QR Code widget
@@ -759,7 +828,7 @@ static void create_web_qr_screen(void) {
     
     lv_obj_t *exit_label = lv_label_create(web_exit_button);
     lv_label_set_text(exit_label, "Anuluj");
-    lv_obj_set_style_text_font(exit_label, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(exit_label, &lv_font_montserrat_20_pl, 0);
     lv_obj_set_style_text_color(exit_label, lv_color_hex(0xFFFFFF), 0);
     lv_obj_center(exit_label);
     

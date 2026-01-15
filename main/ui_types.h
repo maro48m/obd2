@@ -24,6 +24,12 @@ typedef enum {
     SCREEN_WEB_QR
 } screen_type_t;
 
+// No device screen reasons
+typedef enum {
+    NO_DEVICE_REASON_NO_OBD,      // No OBD2 device found
+    NO_DEVICE_REASON_NO_PIDS      // No PIDs configured
+} no_device_reason_t;
+
 
 // =============================================================================
 // TOUCH AND INPUT STRUCTURES
@@ -105,6 +111,7 @@ typedef struct {
             float needle_scale_factor;  // For needle positioning (e.g., 0.1 = x10)
         } pid_value;
         struct {
+            no_device_reason_t reason;
             char message[128];
         } no_device;
         struct {
@@ -116,11 +123,6 @@ typedef struct {
 // =============================================================================
 // UI CONFIGURATION CONSTANTS
 // =============================================================================
-
-#define SCREEN_OFF_TIMEOUT 60000        // 60 seconds
-#define LONG_PRESS_THRESHOLD_MS 3000    // 3 seconds for long press
-#define LVGL_TICK_RATE_MS 20
-#define MIN_HEAP_THRESHOLD 100000       // 100KB
 
 #ifdef __cplusplus
 }

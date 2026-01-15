@@ -5,6 +5,9 @@
 #include "types.h"           // Include common types
 #include "ui_types.h"        // Include UI-specific types
 
+// Custom large numeric font declarations
+LV_FONT_DECLARE(lv_font_montserrat_96_numeric);
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -34,7 +37,7 @@ void lvgl_ui_update_pid(const char *pid_name, const char *value,
 // =============================================================================
 
 void show_connection_info_screen(connection_status_t status, const char* device_name, const char* details);
-void show_no_device_screen(const char* error_message);
+void show_no_device_screen(no_device_reason_t reason, const char* error_message);
 void show_pid_display_screen(pid_display_type_t display_type);
 void show_settings_screen(void);
 void show_wifi_qr_screen(const char* ssid, const char* password, 

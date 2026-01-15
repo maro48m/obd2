@@ -1344,16 +1344,41 @@ esp_err_t config_cycle_active_pid(bool forward) {
         }
     }
     
-    LOG_I(TAG, "🔄 PID cycle: %d -> %d (%s)", old_index, g_config_manager.active_pid_index, 
+    LOG_I(TAG, "🔄 PID cycle: %d -> %d (%s)", old_index, g_config_manager.active_pid_index,
              forward ? "forward" : "backward");
-    
+
     // Get PID info for logging
     const pid_display_config_t *display_config = &g_config_manager.display_list[g_config_manager.active_pid_index];
     pid_info_t *pid_info = obd2_get_pid_info(display_config->pid_table_index);
     if (pid_info) {
         LOG_I(TAG, "📊 Now showing: %s (%s)", pid_info->name, pid_info->request_pid);
     }
-    
+
     // Save to persistent storage
     return config_save();
+}
+
+pid_display_type_t config_get_active_display_type(void) {
+    if (!g_config_manager.initialized) {
+        ESP_LOGW(TAG, "⚠️ Config not initialized, defaulting to NUMERIC display");
+        return PID_DISPLAY_NUMERIC;
+    }
+
+    if (g_config_manager.display_list_count == 0) {
+        ESP_LOGI(TAG, "ℹ️ No PIDs configured, defaulting to NUMERIC display");
+        return PID_DISPLAY_NUMERIC;
+    }
+
+    uint8_t active_index = g_config_manager.active_pid_index;
+    if (active_index >= g_config_manager.display_list_count) {
+        ESP_LOGW(TAG, "⚠️ Active PID index %d out of bounds (count: %d), defaulting to NUMERIC",
+                 active_index, g_config_manager.display_list_count);
+        return PID_DISPLAY_NUMERIC;
+    }
+
+    pid_display_type_t type = g_config_manager.display_list[active_index].display_type;
+    ESP_LOGI(TAG, "📺 Active PID display type: %s",
+             type == PID_DISPLAY_GAUGE ? "GAUGE" :
+             type == PID_DISPLAY_NUMERIC ? "NUMERIC" : "BAR");
+    return type;
 }
