@@ -207,7 +207,8 @@ typedef struct {
     const char *response_pid; 
     const char *unit;
     const char *header;        // For manufacturer PIDs
-    uint8_t data_bytes;        // 1 or 2
+    uint8_t data_bytes;        // 1, 2, or 4
+    uint8_t start_byte;        // Byte offset to start reading from (0 = first byte)
     float pre_offset;          // Applied before scaling
     float scale;
     float post_offset;         // Applied after scaling

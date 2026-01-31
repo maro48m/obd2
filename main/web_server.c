@@ -43,34 +43,6 @@ static esp_err_t api_save_current_device_handler(httpd_req_t *req);
 static esp_err_t api_clear_current_device_handler(httpd_req_t *req);
 static esp_err_t api_clear_all_config_handler(httpd_req_t *req);
 
-esp_err_t clear_device_configuration(void);
-
-
-/**
- * @brief Clear device configuration (enhanced version)
- * 
- * Clears both the device configuration and web PID configurations,
- * providing a complete reset of the system.
- * 
- * @return ESP_OK on success, error code on failure
- */
-esp_err_t clear_device_configuration(void) {
-    LOG_I(TAG, "🗑️ CLEARING COMPLETE DEVICE CONFIGURATION");
-   
-    // Clear device configuration using existing function
-    esp_err_t ret = config_clear();
-    if (ret == ESP_OK) {
-        LOG_I(TAG, "✅ Device configuration cleared successfully");
-        LOG_I(TAG, "   All stored device and PID configurations removed");
-        LOG_I(TAG, "   Next startup will perform fresh discovery");
-        
-    } else {
-        LOG_E(TAG, "❌ Failed to clear device configuration: %s", esp_err_to_name(ret));
-    }
-    
-    return ret;
-}
-
 // =============================================================================
 // HTTP REQUEST HANDLERS
 // =============================================================================
@@ -2407,8 +2379,8 @@ static esp_err_t api_save_current_device_handler(httpd_req_t *req) {
  */
 static esp_err_t api_clear_current_device_handler(httpd_req_t *req) {
     LOG_I(TAG, "📡 API request: clear current device");
-    
-    esp_err_t ret = config_clear();  // Call existing function
+
+    esp_err_t ret = config_clear_device_only();  // Clear device only, preserve PIDs
     
     cJSON *response = cJSON_CreateObject();
     if (ret == ESP_OK) {
@@ -2440,11 +2412,11 @@ static esp_err_t api_clear_current_device_handler(httpd_req_t *req) {
  */
 static esp_err_t api_clear_all_config_handler(httpd_req_t *req) {
     LOG_I(TAG, "📡 API request: clear all configuration");
-    
+
     cJSON *response = cJSON_CreateObject();
-    
-    // Use our enhanced clear function
-    esp_err_t ret = clear_device_configuration();
+
+    // Clear everything (device + PIDs)
+    esp_err_t ret = config_clear();
     
     if (ret == ESP_OK) {
         cJSON_AddBoolToObject(response, "success", true);

@@ -297,7 +297,7 @@ static void create_pid_gauge_screen(void) {
     
     // Scale (gauge) widget - LVGL v9
     gauge_scale = lv_scale_create(pid_gauge_screen);
-    lv_obj_set_size(gauge_scale, LCD_H_RES, LCD_V_RES);
+    lv_obj_set_size(gauge_scale, LCD_H_RES-2, LCD_V_RES-2);
     lv_obj_align(gauge_scale, LV_ALIGN_CENTER, 0, 0);
     
     // Configure scale properties
@@ -310,7 +310,7 @@ static void create_pid_gauge_screen(void) {
     
     // Style the scale - using correct LVGL v9 parts
     lv_obj_set_style_arc_color(gauge_scale, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_arc_width(gauge_scale, 8, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(gauge_scale, 4, LV_PART_MAIN);
     lv_obj_set_style_text_color(gauge_scale, lv_color_hex(0xFFFFFF), LV_PART_ITEMS);
     
     // Create a needle indicator

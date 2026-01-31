@@ -6,7 +6,17 @@
       "Bash(python:*)",
       "Bash(timeout /t 3)",
       "Bash(cmd /c \"idf.py build 2>&1 | findstr /i /c:\"\"error\"\" /c:\"\"warning\"\" /c:\"\"Project build complete\"\"\")",
-      "Bash(lv_font_conv:*)"
+      "Bash(lv_font_conv:*)",
+      "Bash(idf.py build:*)",
+      "WebFetch(domain:en.wikipedia.org)",
+      "WebFetch(domain:www.csselectronics.com)",
+      "WebFetch(domain:x-engineer.org)",
+      "WebFetch(domain:www.dashlogic.com)",
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:www.kiaownersclub.co.uk)",
+      "WebFetch(domain:stingerforum.org)",
+      "WebFetch(domain:n-cars.net)",
+      "WebFetch(domain:www.scangauge.com)"
     ],
     "deny": [],
     "ask": []

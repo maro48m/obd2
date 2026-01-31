@@ -192,25 +192,48 @@ esp_err_t save_current_device_to_config(void) {
 
 esp_err_t config_clear(void) {
     LOG_I(TAG, "🗑️ CLEARING CONFIGURATION");
-    
+
     if (!g_config_manager.initialized) {
         LOG_E(TAG, "❌ Configuration not initialized");
         return ESP_ERR_INVALID_STATE;
     }
-    
+
     // Delete config file
     if (unlink(g_config_manager.config_file_path) != 0) {
         LOG_W(TAG, "⚠️ Could not delete config file (may not exist)");
     } else {
         LOG_I(TAG, "  🗑️ Config file deleted");
     }
-    
+
     // Reset to default configuration
     init_default_config(&g_config_manager.device);
-    
+
     LOG_I(TAG, "✅ Configuration cleared successfully");
-    
+
     return ESP_OK;
+}
+
+esp_err_t config_clear_device_only(void) {
+    LOG_I(TAG, "🗑️ CLEARING DEVICE CONFIGURATION (preserving PIDs)");
+
+    if (!g_config_manager.initialized) {
+        LOG_E(TAG, "❌ Configuration not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    // Reset only device configuration to defaults
+    init_default_config(&g_config_manager.device);
+
+    // Save to file - this preserves PID configuration
+    esp_err_t ret = config_save();
+
+    if (ret == ESP_OK) {
+        LOG_I(TAG, "✅ Device configuration cleared (PIDs preserved)");
+    } else {
+        LOG_E(TAG, "❌ Failed to save after clearing device");
+    }
+
+    return ret;
 }
 
 const device_config_t* config_get_device(void) {

@@ -45,13 +45,23 @@ esp_err_t config_save(void);
 
 /**
  * @brief Clear configuration and delete file
- * 
+ *
  * Clears the current configuration in memory and deletes the config file
  * from SPIFFS. Configuration will be reset to default empty state.
- * 
+ *
  * @return ESP_OK on success, error code on failure
  */
 esp_err_t config_clear(void);
+
+/**
+ * @brief Clear only device configuration, preserving PIDs
+ *
+ * Clears only the device connection settings (name, address, UUIDs etc.)
+ * while preserving all PID configuration (display list, custom PIDs).
+ *
+ * @return ESP_OK on success, error code on failure
+ */
+esp_err_t config_clear_device_only(void);
 
 // =============================================================================
 // CONFIGURATION ACCESS FUNCTIONS
