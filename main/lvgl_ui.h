@@ -40,6 +40,14 @@ void show_wifi_qr_screen(const char* ssid, const char* password,
 void show_web_qr_screen(const char* url, void (*exit_callback)(void));
 
 // =============================================================================
+// DEMO MODE SCREEN FUNCTIONS
+// =============================================================================
+
+void show_demo_screen(void);
+void update_demo_screen(const char *pid_name, const char *value, const char *unit,
+                        size_t current_pid, size_t total_pids, uint8_t request_num);
+
+// =============================================================================
 // PID UPDATE FUNCTIONS FOR SPECIFIC DISPLAY TYPES
 // =============================================================================
 

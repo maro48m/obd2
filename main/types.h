@@ -15,11 +15,14 @@ extern "C" {
 // COMMON CONFIGURATION CONSTANTS
 // =============================================================================
 
-#define OBD2_VERBOSE_LOGS 0
+#define OBD2_VERBOSE_LOGS 1
 #define ELM327_VERBOSE_LOGS 0
-#define BLE_VERBOSE_LOGS 0
+#define BLE_VERBOSE_LOGS 1
 #define LVGL_VERBOSE_LOGS 0
-#define MAIN_VERBOSE_LOGS 0
+#define MAIN_VERBOSE_LOGS 1
+#define CONFIG_VERBOSE_LOGS 0
+#define WEB_SERVER_VERBOSE_LOGS 0
+#define LOGGER_VERBOSE_LOGS 0
 
 #define MAX_DEVICE_NAME_LEN 64
 #define MAX_DEVICE_ADDR_LEN 18  // "XX:XX:XX:XX:XX:XX"
@@ -71,7 +74,8 @@ typedef enum {
     STATUS_CONNECTING, 
     STATUS_TESTING,
     STATUS_CONNECTED,
-    STATUS_ERROR
+    STATUS_ERROR,
+    STATUS_RECONNECTING
 } connection_status_t;
 
 // BLE connection states
@@ -128,6 +132,11 @@ typedef struct {
     
     bool has_elm327_service;
     uint8_t service_count;
+
+    char service_uuid[64];           // NEW: Store service UUID
+    char write_char_uuid[64];        // NEW: Store write characteristic UUID  
+    char notify_char_uuid[64];       // NEW: Store notify/response characteristic UUID
+    char read_char_uuid[64];         // NEW: Store read characteristic UUID
     
     // Working communication pair (discovered through testing)
     uint16_t working_write_handle;
@@ -138,7 +147,6 @@ typedef struct {
     int current_write_test;
     bool retry_with_crlf;           // Track if we need to retry with \r\n
     int last_command_format;        // 0 = \r, 1 = \r\n
-    bool detection_complete;
     bool initialized;               // Track if device has been initialized
 } discovered_device_t;
 
@@ -200,7 +208,8 @@ typedef struct {
     const char *response_pid; 
     const char *unit;
     const char *header;        // For manufacturer PIDs
-    uint8_t data_bytes;        // 1 or 2
+    uint8_t data_bytes;        // 1, 2, or 4
+    uint8_t start_byte;        // Byte offset to start reading from (0 = first byte)
     float pre_offset;          // Applied before scaling
     float scale;
     float post_offset;         // Applied after scaling
@@ -209,8 +218,9 @@ typedef struct {
     bool is_supported;
 
     float min_value;              // NEW: Minimum expected value (for gauges/bars)
-    float max_value;              // NEW: Maximum expected value (for gauges/bars)  
-    float label_scale_factor;
+    float max_value;              // NEW: Maximum expected value (for gauges/bars)
+    float label_scale_factor;     // For gauge tick labels (e.g., 0.001 = x1000)
+    float needle_scale_factor;    // For needle positioning (e.g., 0.1 = x10) - must produce integers
 } pid_info_t;
 
 // =============================================================================
@@ -221,6 +231,28 @@ typedef enum {
     PID_DISPLAY_NUMERIC,
     PID_DISPLAY_BAR
 } pid_display_type_t;
+
+// =============================================================================
+// DEMO MODE STRUCTURES
+// =============================================================================
+
+typedef enum {
+    DEMO_MODE_DISABLED,
+    DEMO_MODE_ACTIVE
+} demo_mode_state_t;
+
+typedef struct {
+    demo_mode_state_t state;
+    size_t current_pid_index;      // 0 to pid_table_size
+    uint8_t request_count;         // 0-3 requests sent for current PID
+    uint8_t response_count;        // 0-3 responses received for current PID
+    uint32_t last_request_time;    // For timeout tracking
+    bool waiting_for_response;
+} demo_mode_t;
+
+#define DEMO_REQUESTS_PER_PID      3
+#define DEMO_RESPONSE_TIMEOUT_MS   5000
+#define DEMO_INTER_REQUEST_MS      1000
 
 typedef struct {
     uint16_t pid_table_index;               // Index in the main PID table
@@ -269,7 +301,7 @@ typedef struct {
 // =============================================================================
 
 // OBD2 response callback
-typedef void (*obd2_response_cb_t)(const char *pid_name, const char *value);
+typedef void (*obd2_response_cb_t)(size_t pid_index, const char *pid_name, const char *value);
 
 
 

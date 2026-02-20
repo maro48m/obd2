@@ -12,6 +12,7 @@
 #include "obd2.h"
 #include "main.h"
 #include "types.h"
+#include "logger.h"
 
 #define TAG "ELM327"
 #define COMMAND_QUEUE_SIZE 10
@@ -174,6 +175,10 @@ static void process_complete_response(const char* response) {
                 break;
                 
             case ELM327_STATE_READY:
+                // Store raw response for logging before it's processed
+                if (logger_is_enabled()) {
+                    logger_set_pending_raw(response);
+                }
                 handle_operational_response(cleaned_response);
                 break;
                 

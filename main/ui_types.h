@@ -21,8 +21,15 @@ typedef enum {
     SCREEN_PID_NUMERIC,
     SCREEN_PID_BAR,
     SCREEN_WIFI_QR,
-    SCREEN_WEB_QR
+    SCREEN_WEB_QR,
+    SCREEN_DEMO_MODE
 } screen_type_t;
+
+// No device screen reasons
+typedef enum {
+    NO_DEVICE_REASON_NO_OBD,      // No OBD2 device found
+    NO_DEVICE_REASON_NO_PIDS      // No PIDs configured
+} no_device_reason_t;
 
 
 // =============================================================================
@@ -36,6 +43,14 @@ typedef struct {
     uint32_t last_touch_time;
     bool long_press_triggered;
     bool config_operation_pending;
+    bool demo_mode_pending;         // 5 second long press for demo mode
+
+    // Swipe detection fields
+    int16_t press_start_x;
+    int16_t press_start_y;
+    int16_t last_x;
+    int16_t last_y;
+    bool swipe_detected;
 } touch_state_t;
 
 // Debug state tracking for LCD display
@@ -91,8 +106,14 @@ typedef struct {
         struct {
             char name[32];
             char value[32];
+            char unit[16];              // "rpm", "°C", "%", etc.
+            float min_value;            // For gauge/bar range
+            float max_value;            // For gauge/bar range
+            float label_scale_factor;   // For gauge label scaling (e.g., 0.001 = x1000)
+            float needle_scale_factor;  // For needle positioning (e.g., 0.1 = x10)
         } pid_value;
         struct {
+            no_device_reason_t reason;
             char message[128];
         } no_device;
         struct {
@@ -104,11 +125,6 @@ typedef struct {
 // =============================================================================
 // UI CONFIGURATION CONSTANTS
 // =============================================================================
-
-#define SCREEN_OFF_TIMEOUT 60000        // 60 seconds
-#define LONG_PRESS_THRESHOLD_MS 3000    // 3 seconds for long press
-#define LVGL_TICK_RATE_MS 20
-#define MIN_HEAP_THRESHOLD 100000       // 100KB
 
 #ifdef __cplusplus
 }
