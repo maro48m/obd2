@@ -172,12 +172,6 @@ const discovered_device_t* elm327_get_active_device(void);
 const discovered_device_t* elm327_get_temp_device(void);
 device_config_t create_config_from_device(const discovered_device_t* device);
 void elm327_cleanup_device_buffers_for_handle(uint16_t conn_handle);
-void elm327_setup_operational_device(uint16_t conn_handle,
-                                   uint16_t write_handle,
-                                   uint16_t notify_handle, 
-                                   uint16_t read_handle,
-                                   int command_format,
-                                   const discovered_device_t* device);
 #ifdef __cplusplus
 }
 #endif

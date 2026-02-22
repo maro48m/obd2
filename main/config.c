@@ -13,6 +13,20 @@
 #include "elm327.h"
 
 #define TAG "CONFIG"
+
+// Logging macros - errors always enabled, others controlled by CONFIG_VERBOSE_LOGS
+#if CONFIG_VERBOSE_LOGS
+    #define LOG_I(tag, format, ...) ESP_LOGI(tag, format, ##__VA_ARGS__)
+    #define LOG_W(tag, format, ...) ESP_LOGW(tag, format, ##__VA_ARGS__)
+    #define LOG_D(tag, format, ...) ESP_LOGD(tag, format, ##__VA_ARGS__)
+#else
+    #define LOG_I(tag, format, ...)
+    #define LOG_W(tag, format, ...)
+    #define LOG_D(tag, format, ...)
+#endif
+// Errors always enabled
+#define LOG_E(tag, format, ...) ESP_LOGE(tag, format, ##__VA_ARGS__)
+
 #define CONFIG_FILE_PATH "/spiffs/device_config.json"
 #define CONFIG_SPIFFS_PARTITION_LABEL "storage"
 #define CONFIG_MAX_FILE_SIZE 2048
@@ -36,17 +50,17 @@ static bool is_valid_uuid(const char* uuid);
 static esp_err_t load_pid_config_from_json(const cJSON* pid_config, config_manager_t* config);
 
 esp_err_t config_init(void) {
-    ESP_LOGI(TAG, "🔧 INITIALIZING CONFIGURATION SYSTEM");
+    LOG_I(TAG, "🔧 INITIALIZING CONFIGURATION SYSTEM");
     
     if (g_config_manager.initialized) {
-        ESP_LOGW(TAG, "⚠️ Configuration already initialized");
+        LOG_W(TAG, "⚠️ Configuration already initialized");
         return ESP_OK;
     }
     
     // Ensure SPIFFS is mounted
     esp_err_t ret = ensure_spiffs_mounted();
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "❌ Failed to mount SPIFFS: %s", esp_err_to_name(ret));
+        LOG_E(TAG, "❌ Failed to mount SPIFFS: %s", esp_err_to_name(ret));
         return ret;
     }
     
@@ -55,91 +69,94 @@ esp_err_t config_init(void) {
     
     g_config_manager.initialized = true;
     
-    ESP_LOGI(TAG, "✅ Configuration system initialized successfully");
-    ESP_LOGI(TAG, "  📂 Config file path: %s", g_config_manager.config_file_path);
+    LOG_I(TAG, "✅ Configuration system initialized successfully");
+    LOG_I(TAG, "  📂 Config file path: %s", g_config_manager.config_file_path);
     
     return ESP_OK;
 }
 
 esp_err_t config_load(void) {
-    ESP_LOGI(TAG, "📖 LOADING CONFIGURATION FROM STORAGE");
+    LOG_I(TAG, "📖 LOADING CONFIGURATION FROM STORAGE");
     
     if (!g_config_manager.initialized) {
-        ESP_LOGE(TAG, "❌ Configuration not initialized");
+        LOG_E(TAG, "❌ Configuration not initialized");
         return ESP_ERR_INVALID_STATE;
     }
     
     // Check if config file exists
     struct stat st;
     if (stat(g_config_manager.config_file_path, &st) != 0) {
-        ESP_LOGW(TAG, "📄 No existing config file found - using defaults");
+        LOG_W(TAG, "📄 No existing config file found - using defaults");
         init_default_config(&g_config_manager.device);
         return ESP_ERR_NOT_FOUND;
     }
     
-    ESP_LOGI(TAG, "  📄 Config file exists (%ld bytes)", st.st_size);
+    LOG_I(TAG, "  📄 Config file exists (%ld bytes)", st.st_size);
     
     // Read configuration from file
     esp_err_t ret = read_config_from_file(&g_config_manager.device);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "❌ Failed to read config file - using defaults");
+        LOG_E(TAG, "❌ Failed to read config file - using defaults");
         init_default_config(&g_config_manager.device);
         return ret;
     }
     
-    ESP_LOGI(TAG, "✅ Configuration loaded successfully");
+    LOG_I(TAG, "✅ Configuration loaded successfully");
     config_print_current();
     
     return ESP_OK;
 }
 
 esp_err_t config_save(void) {
-    ESP_LOGI(TAG, "💾 SAVING CONFIGURATION TO STORAGE");
+    LOG_I(TAG, "💾 SAVING CONFIGURATION TO PERSISTENT STORAGE");
     
     if (!g_config_manager.initialized) {
-        ESP_LOGE(TAG, "❌ Configuration not initialized");
+        LOG_E(TAG, "❌ Configuration not initialized");
         return ESP_ERR_INVALID_STATE;
     }
     
-    // Update timestamp
-    g_config_manager.device.last_updated = esp_timer_get_time() / 1000;
+    LOG_I(TAG, "📊 Configuration to save:");
+    LOG_I(TAG, "   Device: %s (%s)", g_config_manager.device.device_name, 
+             g_config_manager.device.device_address);
+    LOG_I(TAG, "   Display PIDs: %d", g_config_manager.display_list_count);
+    LOG_I(TAG, "   Custom PIDs: %d", g_config_manager.custom_pids_count);
+    LOG_I(TAG, "   Active index: %d", g_config_manager.active_pid_index);
     
+    // Write complete configuration (device + PIDs)
     esp_err_t ret = write_config_to_file(&g_config_manager.device);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "❌ Failed to save configuration: %s", esp_err_to_name(ret));
-        return ret;
+    
+    if (ret == ESP_OK) {
+        LOG_I(TAG, "✅ CONFIGURATION SAVED SUCCESSFULLY");
+        LOG_I(TAG, "   File: %s", g_config_manager.config_file_path);
+        LOG_I(TAG, "   Size: %zu bytes", config_get_file_size());
+    } else {
+        LOG_E(TAG, "❌ Failed to save configuration: %s", esp_err_to_name(ret));
     }
     
-    ESP_LOGI(TAG, "✅ Configuration saved successfully");
-    return ESP_OK;
+    return ret;
 }
 
-void save_current_device_to_config(void) {
-    ESP_LOGI(TAG, "💾 SAVING CURRENT ACTIVE DEVICE TO CONFIG");
-    
-    const discovered_device_t* active_device = elm327_get_temp_device();
+esp_err_t save_current_device_to_config(void) {
+    LOG_I(TAG, "💾 SAVING CURRENT ACTIVE DEVICE TO CONFIG");
 
-    
+    const discovered_device_t* active_device = elm327_get_active_device();
+
+
     if (!active_device) {
-        ESP_LOGE(TAG, "❌ No active device available");
-        return;
-    }
-    
-    if (!active_device->detection_complete) {
-        ESP_LOGE(TAG, "❌ Active device detection not complete");
-        return;
+        LOG_E(TAG, "❌ No active device available");
+        return ESP_ERR_INVALID_STATE;
     }
 
     if (!active_device->is_elm327) {
-        ESP_LOGW(TAG, "⚠️ No validated ELM327 device to save");
-        return;
+        LOG_E(TAG, "❌ Device is not a validated ELM327 adapter");
+        return ESP_ERR_NOT_SUPPORTED;
     }
 
 
     
-    ESP_LOGI(TAG, "✅ Saving real device configuration:");
-    ESP_LOGI(TAG, "   Device: %s", active_device->name);
-    ESP_LOGI(TAG, "   Write: %d, Notify: %d, Read: %d", 
+    LOG_I(TAG, "✅ Saving real device configuration:");
+    LOG_I(TAG, "   Device: %s", active_device->name);
+    LOG_I(TAG, "   Write: %d, Notify: %d, Read: %d", 
              active_device->working_write_handle,
              active_device->working_notify_handle, 
              active_device->working_read_handle);
@@ -147,54 +164,81 @@ void save_current_device_to_config(void) {
     // Create config from active device (using existing function)
     device_config_t real_config = create_config_from_device(active_device);
     
-    ESP_LOGI(TAG, "📋 Generated configuration:");
-    ESP_LOGI(TAG, "   Service: %s", real_config.service_uuid);
-    ESP_LOGI(TAG, "   Write Char: %s", real_config.write_char_uuid);
-    ESP_LOGI(TAG, "   Response Char: %s", real_config.response_char_uuid);
-    ESP_LOGI(TAG, "   Response Method: %s", config_response_method_to_string(real_config.response_method));
+    LOG_I(TAG, "📋 Generated configuration:");
+    LOG_I(TAG, "   Service: %s", real_config.service_uuid);
+    LOG_I(TAG, "   Write Char: %s", real_config.write_char_uuid);
+    LOG_I(TAG, "   Response Char: %s", real_config.response_char_uuid);
+    LOG_I(TAG, "   Response Method: %s", config_response_method_to_string(real_config.response_method));
     
     // Save to persistent storage
     esp_err_t ret = config_set_device(&real_config);
-    if (ret == ESP_OK) {
-        ret = config_save();
+    if (ret != ESP_OK) {
+        LOG_E(TAG, "❌ Failed to set device config: %s", esp_err_to_name(ret));
+        return ret;
     }
-    
-    if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "✅ REAL DEVICE CONFIG SAVED SUCCESSFULLY");
-        ESP_LOGI(TAG, "   💾 Exact working characteristics saved to flash");
-        ESP_LOGI(TAG, "   ⚡ Next boot will connect directly - no discovery needed");
 
-    } else {
-        ESP_LOGE(TAG, "❌ Failed to save: %s", esp_err_to_name(ret));
+    ret = config_save();
+    if (ret != ESP_OK) {
+        LOG_E(TAG, "❌ Failed to save: %s", esp_err_to_name(ret));
+        return ret;
     }
+
+    LOG_I(TAG, "✅ REAL DEVICE CONFIG SAVED SUCCESSFULLY");
+    LOG_I(TAG, "   💾 Exact working characteristics saved to flash");
+    LOG_I(TAG, "   ⚡ Next boot will connect directly - no discovery needed");
+
+    return ESP_OK;
 }
 
 esp_err_t config_clear(void) {
-    ESP_LOGI(TAG, "🗑️ CLEARING CONFIGURATION");
-    
+    LOG_I(TAG, "🗑️ CLEARING CONFIGURATION");
+
     if (!g_config_manager.initialized) {
-        ESP_LOGE(TAG, "❌ Configuration not initialized");
+        LOG_E(TAG, "❌ Configuration not initialized");
         return ESP_ERR_INVALID_STATE;
     }
-    
+
     // Delete config file
     if (unlink(g_config_manager.config_file_path) != 0) {
-        ESP_LOGW(TAG, "⚠️ Could not delete config file (may not exist)");
+        LOG_W(TAG, "⚠️ Could not delete config file (may not exist)");
     } else {
-        ESP_LOGI(TAG, "  🗑️ Config file deleted");
+        LOG_I(TAG, "  🗑️ Config file deleted");
     }
-    
+
     // Reset to default configuration
     init_default_config(&g_config_manager.device);
-    
-    ESP_LOGI(TAG, "✅ Configuration cleared successfully");
-    
+
+    LOG_I(TAG, "✅ Configuration cleared successfully");
+
     return ESP_OK;
+}
+
+esp_err_t config_clear_device_only(void) {
+    LOG_I(TAG, "🗑️ CLEARING DEVICE CONFIGURATION (preserving PIDs)");
+
+    if (!g_config_manager.initialized) {
+        LOG_E(TAG, "❌ Configuration not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    // Reset only device configuration to defaults
+    init_default_config(&g_config_manager.device);
+
+    // Save to file - this preserves PID configuration
+    esp_err_t ret = config_save();
+
+    if (ret == ESP_OK) {
+        LOG_I(TAG, "✅ Device configuration cleared (PIDs preserved)");
+    } else {
+        LOG_E(TAG, "❌ Failed to save after clearing device");
+    }
+
+    return ret;
 }
 
 const device_config_t* config_get_device(void) {
     if (!g_config_manager.initialized) {
-        ESP_LOGE(TAG, "❌ Configuration not initialized");
+        LOG_E(TAG, "❌ Configuration not initialized");
         return NULL;
     }
     
@@ -203,22 +247,22 @@ const device_config_t* config_get_device(void) {
 
 esp_err_t config_set_device(const device_config_t* device_config) {
     if (!g_config_manager.initialized) {
-        ESP_LOGE(TAG, "❌ Configuration not initialized");
+        LOG_E(TAG, "❌ Configuration not initialized");
         return ESP_ERR_INVALID_STATE;
     }
     
     if (!device_config) {
-        ESP_LOGE(TAG, "❌ Device config is NULL");
+        LOG_E(TAG, "❌ Device config is NULL");
         return ESP_ERR_INVALID_ARG;
     }
     
-    ESP_LOGI(TAG, "📝 Setting device configuration");
+    LOG_I(TAG, "📝 Setting device configuration");
     
     // Copy configuration
     memcpy(&g_config_manager.device, device_config, sizeof(device_config_t));
     
-    ESP_LOGI(TAG, "✅ Device configuration updated in memory");
-    ESP_LOGI(TAG, "  📱 Device: %s (%s)", 
+    LOG_I(TAG, "✅ Device configuration updated in memory");
+    LOG_I(TAG, "  📱 Device: %s (%s)", 
              g_config_manager.device.device_name,
              g_config_manager.device.device_address);
     
@@ -233,17 +277,17 @@ esp_err_t config_update_discovered_device(const char* device_name,
                                          config_response_method_t response_method) {
     
     if (!g_config_manager.initialized) {
-        ESP_LOGE(TAG, "❌ Configuration not initialized");
+        LOG_E(TAG, "❌ Configuration not initialized");
         return ESP_ERR_INVALID_STATE;
     }
     
-    ESP_LOGI(TAG, "🔧 UPDATING CONFIGURATION WITH DISCOVERED DEVICE");
-    ESP_LOGI(TAG, "  📱 Device Name: %s", device_name ? device_name : "NULL");
-    ESP_LOGI(TAG, "  📍 Device Address: %s", device_address ? device_address : "NULL");
-    ESP_LOGI(TAG, "  🔧 Service UUID: %s", service_uuid ? service_uuid : "NULL");
-    ESP_LOGI(TAG, "  ✍️ Write Char UUID: %s", write_char_uuid ? write_char_uuid : "NULL");
-    ESP_LOGI(TAG, "  📨 Response Char UUID: %s", response_char_uuid ? response_char_uuid : "NULL");
-    ESP_LOGI(TAG, "  📡 Response Method: %s", config_response_method_to_string(response_method));
+    LOG_I(TAG, "🔧 UPDATING CONFIGURATION WITH DISCOVERED DEVICE");
+    LOG_I(TAG, "  📱 Device Name: %s", device_name ? device_name : "NULL");
+    LOG_I(TAG, "  📍 Device Address: %s", device_address ? device_address : "NULL");
+    LOG_I(TAG, "  🔧 Service UUID: %s", service_uuid ? service_uuid : "NULL");
+    LOG_I(TAG, "  ✍️ Write Char UUID: %s", write_char_uuid ? write_char_uuid : "NULL");
+    LOG_I(TAG, "  📨 Response Char UUID: %s", response_char_uuid ? response_char_uuid : "NULL");
+    LOG_I(TAG, "  📡 Response Method: %s", config_response_method_to_string(response_method));
     
     device_config_t* config = &g_config_manager.device;
     
@@ -279,7 +323,7 @@ esp_err_t config_update_discovered_device(const char* device_name,
     // Validate the updated configuration
     config->valid = validate_device_config(config);
     
-    ESP_LOGI(TAG, "  ✅ Configuration updated (valid: %s)", config->valid ? "YES" : "NO");
+    LOG_I(TAG, "  ✅ Configuration updated (valid: %s)", config->valid ? "YES" : "NO");
     
     return ESP_OK;
 }
@@ -302,21 +346,21 @@ size_t config_get_file_size(void) {
 
 void config_print_current(void) {
     if (!g_config_manager.initialized) {
-        ESP_LOGW(TAG, "Configuration not initialized");
+        LOG_W(TAG, "Configuration not initialized");
         return;
     }
     
     const device_config_t* config = &g_config_manager.device;
     
-    ESP_LOGI(TAG, "📋 CURRENT CONFIGURATION:");
-    ESP_LOGI(TAG, "  ✅ Valid: %s", config->valid ? "YES" : "NO");
-    ESP_LOGI(TAG, "  📱 Device Name: '%s'", config->device_name);
-    ESP_LOGI(TAG, "  📍 Device Address: '%s'", config->device_address);
-    ESP_LOGI(TAG, "  🔧 Service UUID: '%s'", config->service_uuid);
-    ESP_LOGI(TAG, "  ✍️ Write Char UUID: '%s'", config->write_char_uuid);
-    ESP_LOGI(TAG, "  📨 Response Char UUID: '%s'", config->response_char_uuid);
-    ESP_LOGI(TAG, "  📡 Response Method: %s", config_response_method_to_string(config->response_method));
-    ESP_LOGI(TAG, "  🕐 Last Updated: %lu ms", config->last_updated);
+    LOG_I(TAG, "📋 CURRENT CONFIGURATION:");
+    LOG_I(TAG, "  ✅ Valid: %s", config->valid ? "YES" : "NO");
+    LOG_I(TAG, "  📱 Device Name: '%s'", config->device_name);
+    LOG_I(TAG, "  📍 Device Address: '%s'", config->device_address);
+    LOG_I(TAG, "  🔧 Service UUID: '%s'", config->service_uuid);
+    LOG_I(TAG, "  ✍️ Write Char UUID: '%s'", config->write_char_uuid);
+    LOG_I(TAG, "  📨 Response Char UUID: '%s'", config->response_char_uuid);
+    LOG_I(TAG, "  📡 Response Method: %s", config_response_method_to_string(config->response_method));
+    LOG_I(TAG, "  🕐 Last Updated: %lu ms", config->last_updated);
 }
 
 const char* config_response_method_to_string(config_response_method_t method) {
@@ -345,7 +389,7 @@ config_response_method_t config_response_method_from_string(const char* method_s
 // Private function implementations
 
 static esp_err_t ensure_spiffs_mounted(void) {
-    ESP_LOGI(TAG, "📂 Ensuring SPIFFS is mounted");
+    LOG_I(TAG, "📂 Ensuring SPIFFS is mounted");
     
     esp_vfs_spiffs_conf_t conf = {
         .base_path = "/spiffs",
@@ -358,11 +402,11 @@ static esp_err_t ensure_spiffs_mounted(void) {
     
     if (ret != ESP_OK) {
         if (ret == ESP_FAIL) {
-            ESP_LOGE(TAG, "❌ Failed to mount or format filesystem");
+            LOG_E(TAG, "❌ Failed to mount or format filesystem");
         } else if (ret == ESP_ERR_NOT_FOUND) {
-            ESP_LOGE(TAG, "❌ Failed to find SPIFFS partition");
+            LOG_E(TAG, "❌ Failed to find SPIFFS partition");
         } else {
-            ESP_LOGE(TAG, "❌ Failed to initialize SPIFFS (%s)", esp_err_to_name(ret));
+            LOG_E(TAG, "❌ Failed to initialize SPIFFS (%s)", esp_err_to_name(ret));
         }
         return ret;
     }
@@ -370,23 +414,23 @@ static esp_err_t ensure_spiffs_mounted(void) {
     size_t total = 0, used = 0;
     ret = esp_spiffs_info(NULL, &total, &used);
     if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "⚠️ Could not get SPIFFS partition information (%s)", esp_err_to_name(ret));
-        ESP_LOGI(TAG, "✅ SPIFFS mounted successfully (size info unavailable)");
+        LOG_W(TAG, "⚠️ Could not get SPIFFS partition information (%s)", esp_err_to_name(ret));
+        LOG_I(TAG, "✅ SPIFFS mounted successfully (size info unavailable)");
     } else {
-        ESP_LOGI(TAG, "✅ SPIFFS mounted successfully");
-        ESP_LOGI(TAG, "📊 SPIFFS: %d KB total, %d KB used", total / 1024, used / 1024);
+        LOG_I(TAG, "✅ SPIFFS mounted successfully");
+        LOG_I(TAG, "📊 SPIFFS: %d KB total, %d KB used", total / 1024, used / 1024);
     }
     
     return ESP_OK;
 }
 
 static esp_err_t write_config_to_file(const device_config_t* config) {
-    ESP_LOGI(TAG, "📝 Writing configuration to file");
+    LOG_I(TAG, "📝 Writing configuration to file");
     
     // Convert to JSON
     cJSON* json = device_config_to_json(config);
     if (!json) {
-        ESP_LOGE(TAG, "❌ Failed to create JSON object");
+        LOG_E(TAG, "❌ Failed to create JSON object");
         return ESP_ERR_NO_MEM;
     }
     
@@ -395,16 +439,16 @@ static esp_err_t write_config_to_file(const device_config_t* config) {
     cJSON_Delete(json);
     
     if (!json_string) {
-        ESP_LOGE(TAG, "❌ Failed to serialize JSON");
+        LOG_E(TAG, "❌ Failed to serialize JSON");
         return ESP_ERR_NO_MEM;
     }
     
-    ESP_LOGI(TAG, "  📄 JSON size: %zu bytes", strlen(json_string));
+    LOG_I(TAG, "  📄 JSON size: %zu bytes", strlen(json_string));
     
     // Write to file
     FILE* file = fopen(g_config_manager.config_file_path, "w");
     if (!file) {
-        ESP_LOGE(TAG, "❌ Failed to open config file for writing");
+        LOG_E(TAG, "❌ Failed to open config file for writing");
         free(json_string);
         return ESP_ERR_NOT_FOUND;
     }
@@ -414,21 +458,21 @@ static esp_err_t write_config_to_file(const device_config_t* config) {
     free(json_string);
     
     if (written == 0) {
-        ESP_LOGE(TAG, "❌ Failed to write to config file");
+        LOG_E(TAG, "❌ Failed to write to config file");
         return ESP_ERR_INVALID_SIZE;
     }
     
-    ESP_LOGI(TAG, "✅ Configuration written successfully (%zu bytes)", written);
+    LOG_I(TAG, "✅ Configuration written successfully (%zu bytes)", written);
     
     return ESP_OK;
 }
 
 static esp_err_t read_config_from_file(device_config_t* config) {
-    ESP_LOGI(TAG, "📖 Reading configuration from file");
+    LOG_I(TAG, "📖 Reading configuration from file");
     
     FILE* file = fopen(g_config_manager.config_file_path, "r");
     if (!file) {
-        ESP_LOGE(TAG, "❌ Failed to open config file for reading");
+        LOG_E(TAG, "❌ Failed to open config file for reading");
         return ESP_ERR_NOT_FOUND;
     }
     
@@ -438,7 +482,7 @@ static esp_err_t read_config_from_file(device_config_t* config) {
     fseek(file, 0, SEEK_SET);
     
     if (file_size <= 0 || file_size > CONFIG_MAX_FILE_SIZE) {
-        ESP_LOGE(TAG, "❌ Invalid file size: %ld bytes", file_size);
+        LOG_E(TAG, "❌ Invalid file size: %ld bytes", file_size);
         fclose(file);
         return ESP_ERR_INVALID_SIZE;
     }
@@ -446,7 +490,7 @@ static esp_err_t read_config_from_file(device_config_t* config) {
     // Read file content
     char* buffer = malloc(file_size + 1);
     if (!buffer) {
-        ESP_LOGE(TAG, "❌ Failed to allocate memory for file content");
+        LOG_E(TAG, "❌ Failed to allocate memory for file content");
         fclose(file);
         return ESP_ERR_NO_MEM;
     }
@@ -455,17 +499,17 @@ static esp_err_t read_config_from_file(device_config_t* config) {
     fclose(file);
     
     if (read_size != file_size) {
-        ESP_LOGE(TAG, "❌ Failed to read complete file");
+        LOG_E(TAG, "❌ Failed to read complete file");
         free(buffer);
         return ESP_ERR_INVALID_SIZE;
     }
     
     buffer[file_size] = '\0';
-    ESP_LOGI(TAG, "  📄 Read %zu bytes from config file", read_size);
+    LOG_I(TAG, "  📄 Read %zu bytes from config file", read_size);
     
     // ADD THIS DEBUG SECTION HERE:
-    ESP_LOGI(TAG, "🔍 DEBUG: Complete JSON configuration content:");
-    ESP_LOGI(TAG, "┌─────────────────────────────────────────────────────────┐");
+    LOG_I(TAG, "🔍 DEBUG: Complete JSON configuration content:");
+    LOG_I(TAG, "┌─────────────────────────────────────────────────────────┐");
     // Print JSON content line by line to handle long configs properly
     char* line_start = buffer;
     char* line_end;
@@ -473,7 +517,7 @@ static esp_err_t read_config_from_file(device_config_t* config) {
     
     while ((line_end = strchr(line_start, '\n')) != NULL) {
         *line_end = '\0';  // Temporarily terminate the line
-        ESP_LOGI(TAG, "│ %02d: %s", line_number, line_start);
+        LOG_I(TAG, "│ %02d: %s", line_number, line_start);
         *line_end = '\n';  // Restore the newline
         line_start = line_end + 1;
         line_number++;
@@ -481,18 +525,18 @@ static esp_err_t read_config_from_file(device_config_t* config) {
     
     // Print the last line if it doesn't end with a newline
     if (*line_start != '\0') {
-        ESP_LOGI(TAG, "│ %02d: %s", line_number, line_start);
+        LOG_I(TAG, "│ %02d: %s", line_number, line_start);
     }
     
-    ESP_LOGI(TAG, "└─────────────────────────────────────────────────────────┘");
-    ESP_LOGI(TAG, "🔍 DEBUG: End of JSON configuration content");
+    LOG_I(TAG, "└─────────────────────────────────────────────────────────┘");
+    LOG_I(TAG, "🔍 DEBUG: End of JSON configuration content");
     
     // Parse JSON
     cJSON* json = cJSON_Parse(buffer);
     free(buffer);
     
     if (!json) {
-        ESP_LOGE(TAG, "❌ Failed to parse JSON: %s", cJSON_GetErrorPtr());
+        LOG_E(TAG, "❌ Failed to parse JSON: %s", cJSON_GetErrorPtr());
         return ESP_ERR_INVALID_ARG;
     }
     
@@ -501,29 +545,98 @@ static esp_err_t read_config_from_file(device_config_t* config) {
     cJSON_Delete(json);
     
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "❌ Failed to parse device configuration");
+        LOG_E(TAG, "❌ Failed to parse device configuration");
         return ret;
     }
     
-    ESP_LOGI(TAG, "✅ Configuration read successfully");
+    LOG_I(TAG, "✅ Configuration read successfully");
     
     return ESP_OK;
 }
 
 static cJSON* device_config_to_json(const device_config_t* config) {
+    LOG_I(TAG, "🔄 Converting configuration to JSON (with PID config)");
+    
     cJSON* json = cJSON_CreateObject();
     if (!json) {
+        LOG_E(TAG, "❌ Failed to create JSON object");
         return NULL;
     }
     
+    // Device configuration
     cJSON_AddBoolToObject(json, "valid", config->valid);
     cJSON_AddStringToObject(json, "device_name", config->device_name);
     cJSON_AddStringToObject(json, "device_address", config->device_address);
     cJSON_AddStringToObject(json, "service_uuid", config->service_uuid);
     cJSON_AddStringToObject(json, "write_char_uuid", config->write_char_uuid);
     cJSON_AddStringToObject(json, "response_char_uuid", config->response_char_uuid);
-    cJSON_AddStringToObject(json, "response_method", config_response_method_to_string(config->response_method));
+    cJSON_AddStringToObject(json, "response_method", 
+                            config_response_method_to_string(config->response_method));
     cJSON_AddNumberToObject(json, "last_updated", config->last_updated);
+    
+    // ADD PID CONFIGURATION HERE
+    cJSON* pid_config = cJSON_CreateObject();
+    if (pid_config) {
+        // Add display list
+        cJSON* display_list_array = cJSON_CreateArray();
+        if (display_list_array) {
+            for (int i = 0; i < g_config_manager.display_list_count; i++) {
+                cJSON* display_item = cJSON_CreateObject();
+                if (display_item) {
+                    const pid_display_config_t* display = &g_config_manager.display_list[i];
+                    cJSON_AddNumberToObject(display_item, "pid_index", display->pid_table_index);
+                    
+                    const char* display_type_str = 
+                        display->display_type == PID_DISPLAY_GAUGE ? "gauge" :
+                        display->display_type == PID_DISPLAY_NUMERIC ? "numeric" : "bar";
+                    cJSON_AddStringToObject(display_item, "display_type", display_type_str);
+                    
+                    cJSON_AddNumberToObject(display_item, "update_interval", display->update_interval_ms);
+                    cJSON_AddItemToArray(display_list_array, display_item);
+                }
+            }
+            cJSON_AddItemToObject(pid_config, "display_list", display_list_array);
+        }
+        
+        // Add custom PIDs
+        cJSON* custom_pids_array = cJSON_CreateArray();
+        if (custom_pids_array) {
+            for (int i = 0; i < g_config_manager.custom_pids_count; i++) {
+                cJSON* custom_item = cJSON_CreateObject();
+                if (custom_item) {
+                    const pid_info_t* custom = &g_config_manager.custom_pids[i];
+                    cJSON_AddStringToObject(custom_item, "name", custom->name);
+                    cJSON_AddStringToObject(custom_item, "request_pid", custom->request_pid);
+                    cJSON_AddStringToObject(custom_item, "response_pid", custom->response_pid);
+                    cJSON_AddStringToObject(custom_item, "unit", custom->unit);
+                    cJSON_AddStringToObject(custom_item, "header", custom->header);
+                    cJSON_AddNumberToObject(custom_item, "data_bytes", custom->data_bytes);
+                    cJSON_AddNumberToObject(custom_item, "pre_offset", custom->pre_offset);
+                    cJSON_AddNumberToObject(custom_item, "scale", custom->scale);
+                    cJSON_AddNumberToObject(custom_item, "post_offset", custom->post_offset);
+                    cJSON_AddNumberToObject(custom_item, "decimal_places", custom->decimal_places);
+                    cJSON_AddNumberToObject(custom_item, "min_value", custom->min_value);
+                    cJSON_AddNumberToObject(custom_item, "max_value", custom->max_value);
+                    cJSON_AddNumberToObject(custom_item, "label_scale_factor", custom->label_scale_factor);
+                    cJSON_AddNumberToObject(custom_item, "needle_scale_factor", custom->needle_scale_factor);
+                    cJSON_AddBoolToObject(custom_item, "is_supported", custom->is_supported);
+                    cJSON_AddItemToArray(custom_pids_array, custom_item);
+                }
+            }
+            cJSON_AddItemToObject(pid_config, "custom_pids", custom_pids_array);
+        }
+        
+        // Add active PID index
+        cJSON_AddNumberToObject(pid_config, "active_pid_index", g_config_manager.active_pid_index);
+        
+        // Add PID config to main JSON
+        cJSON_AddItemToObject(json, "pid_config", pid_config);
+        
+        LOG_I(TAG, "✅ PID configuration added to JSON");
+        LOG_I(TAG, "   Display list: %d PIDs", g_config_manager.display_list_count);
+        LOG_I(TAG, "   Custom PIDs: %d", g_config_manager.custom_pids_count);
+        LOG_I(TAG, "   Active index: %d", g_config_manager.active_pid_index);
+    }
     
     return json;
 }
@@ -589,10 +702,10 @@ static esp_err_t device_config_from_json(const cJSON* json, device_config_t* con
 
     const cJSON* pid_config_node = cJSON_GetObjectItem(json, "pid_config");
     if (pid_config_node && cJSON_IsObject(pid_config_node)) {
-        ESP_LOGI(TAG, "📊 Found PID configuration in file");
+        LOG_I(TAG, "📊 Found PID configuration in file");
         load_pid_config_from_json(pid_config_node, &g_config_manager);
     } else {
-        ESP_LOGI(TAG, "📄 No PID configuration in file (will be created by web config)");
+        LOG_I(TAG, "📄 No PID configuration in file (will be created by web config)");
         // Initialize with empty PID config
         memset(&g_config_manager.display_list, 0, sizeof(g_config_manager.display_list));
         g_config_manager.display_list_count = 0;
@@ -618,27 +731,52 @@ static void init_default_config(device_config_t* config) {
 
 static bool validate_device_config(const device_config_t* config) {
     if (!config) {
+        LOG_E(TAG, "❌ Validation failed: config is NULL");
         return false;
     }
-    
+
     // Check if all required fields are present
-    if (strlen(config->device_name) == 0 ||
-        strlen(config->device_address) == 0 ||
-        strlen(config->service_uuid) == 0 ||
-        strlen(config->write_char_uuid) == 0 ||
-        strlen(config->response_char_uuid) == 0) {
+    if (strlen(config->device_name) == 0) {
+        LOG_E(TAG, "❌ Validation failed: device_name is empty");
         return false;
     }
-    
+    if (strlen(config->device_address) == 0) {
+        LOG_E(TAG, "❌ Validation failed: device_address is empty");
+        return false;
+    }
+    if (strlen(config->service_uuid) == 0) {
+        LOG_E(TAG, "❌ Validation failed: service_uuid is empty");
+        return false;
+    }
+    if (strlen(config->write_char_uuid) == 0) {
+        LOG_E(TAG, "❌ Validation failed: write_char_uuid is empty");
+        return false;
+    }
+    if (strlen(config->response_char_uuid) == 0) {
+        LOG_E(TAG, "❌ Validation failed: response_char_uuid is empty");
+        return false;
+    }
+
     // Validate MAC address format
     if (!is_valid_mac_address(config->device_address)) {
+        LOG_E(TAG, "❌ Validation failed: invalid MAC address format: '%s'", config->device_address);
         return false;
     }
-    
+
     // Validate UUID formats (basic check)
-    if (!is_valid_uuid(config->service_uuid) ||
-        !is_valid_uuid(config->write_char_uuid) ||
-        !is_valid_uuid(config->response_char_uuid)) {
+    if (!is_valid_uuid(config->service_uuid)) {
+        LOG_E(TAG, "❌ Validation failed: invalid service_uuid format: '%s' (len=%zu)",
+              config->service_uuid, strlen(config->service_uuid));
+        return false;
+    }
+    if (!is_valid_uuid(config->write_char_uuid)) {
+        LOG_E(TAG, "❌ Validation failed: invalid write_char_uuid format: '%s' (len=%zu)",
+              config->write_char_uuid, strlen(config->write_char_uuid));
+        return false;
+    }
+    if (!is_valid_uuid(config->response_char_uuid)) {
+        LOG_E(TAG, "❌ Validation failed: invalid response_char_uuid format: '%s' (len=%zu)",
+              config->response_char_uuid, strlen(config->response_char_uuid));
         return false;
     }
     
@@ -774,6 +912,11 @@ static esp_err_t load_pid_config_from_json(const cJSON* pid_config, config_manag
                 if ((field = cJSON_GetObjectItem(pid_item, "scale_factor")) && cJSON_IsNumber(field)) {
                     custom->label_scale_factor = field->valuedouble;
                 }
+                if ((field = cJSON_GetObjectItem(pid_item, "needle_scale_factor")) && cJSON_IsNumber(field)) {
+                    custom->needle_scale_factor = field->valuedouble;
+                } else {
+                    custom->needle_scale_factor = 1.0;  // Default if not specified
+                }
                 // Set other fields with defaults
                 custom->data_bytes = 2;
                 custom->scale = 1.0;
@@ -792,7 +935,7 @@ static esp_err_t load_pid_config_from_json(const cJSON* pid_config, config_manag
 
 uint8_t config_get_display_list_count(void) {
     if (!g_config_manager.initialized) {
-        ESP_LOGW(TAG, "⚠️ Configuration not initialized - returning 0 display count");
+        LOG_W(TAG, "⚠️ Configuration not initialized - returning 0 display count");
         return 0;
     }
     return g_config_manager.display_list_count;
@@ -800,28 +943,28 @@ uint8_t config_get_display_list_count(void) {
 
 const pid_display_config_t* config_get_display_list(void) {
     if (!g_config_manager.initialized) {
-        ESP_LOGW(TAG, "⚠️ Configuration not initialized - returning NULL display list");
+        LOG_W(TAG, "⚠️ Configuration not initialized - returning NULL display list");
         return NULL;
     }
     return g_config_manager.display_list;
 }
 
 esp_err_t config_save_displayed_pids(cJSON *displayed_pids_array) {
-    ESP_LOGI(TAG, "💾 Saving displayed PIDs configuration");
+    LOG_I(TAG, "💾 Saving displayed PIDs configuration");
     
     if (!g_config_manager.initialized) {
-        ESP_LOGE(TAG, "❌ Configuration not initialized");
+        LOG_E(TAG, "❌ Configuration not initialized");
         return ESP_ERR_INVALID_STATE;
     }
     
     if (!displayed_pids_array || !cJSON_IsArray(displayed_pids_array)) {
-        ESP_LOGE(TAG, "❌ Invalid displayed PIDs array");
+        LOG_E(TAG, "❌ Invalid displayed PIDs array");
         return ESP_ERR_INVALID_ARG;
     }
     
     int array_size = cJSON_GetArraySize(displayed_pids_array);
     if (array_size > MAX_PID_LIST_SIZE) {
-        ESP_LOGW(TAG, "⚠️ Too many PIDs (%d), limiting to %d", array_size, MAX_PID_LIST_SIZE);
+        LOG_W(TAG, "⚠️ Too many PIDs (%d), limiting to %d", array_size, MAX_PID_LIST_SIZE);
         array_size = MAX_PID_LIST_SIZE;
     }
     
@@ -833,7 +976,7 @@ esp_err_t config_save_displayed_pids(cJSON *displayed_pids_array) {
     for (int i = 0; i < array_size; i++) {
         cJSON *pid_item = cJSON_GetArrayItem(displayed_pids_array, i);
         if (!pid_item || !cJSON_IsObject(pid_item)) {
-            ESP_LOGW(TAG, "⚠️ Skipping invalid PID item at index %d", i);
+            LOG_W(TAG, "⚠️ Skipping invalid PID item at index %d", i);
             continue;
         }
         
@@ -842,14 +985,14 @@ esp_err_t config_save_displayed_pids(cJSON *displayed_pids_array) {
         
         if (!pid_number || !cJSON_IsString(pid_number) || 
             !display_type || !cJSON_IsString(display_type)) {
-            ESP_LOGW(TAG, "⚠️ Missing required fields in PID item %d", i);
+            LOG_W(TAG, "⚠️ Missing required fields in PID item %d", i);
             continue;
         }
         
         // Find PID index in OBD2 table
         size_t pid_index = obd2_find_pid_by_request(pid_number->valuestring);
         if (pid_index == SIZE_MAX) {
-            ESP_LOGW(TAG, "⚠️ PID not found: %s", pid_number->valuestring);
+            LOG_W(TAG, "⚠️ PID not found: %s", pid_number->valuestring);
             continue;
         }
         
@@ -861,11 +1004,11 @@ esp_err_t config_save_displayed_pids(cJSON *displayed_pids_array) {
         
         g_config_manager.display_list_count++;
         
-        ESP_LOGI(TAG, "✅ Added PID to display list: %s (%s)", 
+        LOG_I(TAG, "✅ Added PID to display list: %s (%s)", 
                  pid_number->valuestring, display_type->valuestring);
     }
     
-    ESP_LOGI(TAG, "📊 Display PIDs configuration updated: %d PIDs", 
+    LOG_I(TAG, "📊 Display PIDs configuration updated: %d PIDs", 
              g_config_manager.display_list_count);
     
     // Save to persistent storage
@@ -877,7 +1020,7 @@ esp_err_t config_save_displayed_pids(cJSON *displayed_pids_array) {
  */
 esp_err_t config_add_custom_pid(cJSON *custom_pid_data) {
     if (!custom_pid_data || g_config_manager.custom_pids_count >= MAX_CUSTOM_PIDS) {
-        ESP_LOGE(TAG, "❌ Maximum custom PIDs reached (%d)", MAX_CUSTOM_PIDS);
+        LOG_E(TAG, "❌ Maximum custom PIDs reached (%d)", MAX_CUSTOM_PIDS);
         return ESP_ERR_NO_MEM;
     }
     
@@ -898,7 +1041,7 @@ esp_err_t config_add_custom_pid(cJSON *custom_pid_data) {
     
     // Validate required fields
     if (!pid_code || !cJSON_IsString(pid_code) || !name || !cJSON_IsString(name)) {
-        ESP_LOGE(TAG, "❌ Missing required fields (pidCode, name)");
+        LOG_E(TAG, "❌ Missing required fields (pidCode, name)");
         return ESP_ERR_INVALID_ARG;
     }
     
@@ -906,7 +1049,7 @@ esp_err_t config_add_custom_pid(cJSON *custom_pid_data) {
     const char *pid_code_str = pid_code->valuestring;
     for (int i = 0; i < g_config_manager.custom_pids_count; i++) {
         if (strcmp(g_config_manager.custom_pids[i].request_pid, pid_code_str) == 0) {
-            ESP_LOGE(TAG, "❌ Custom PID already exists: %s", pid_code_str);
+            LOG_E(TAG, "❌ Custom PID already exists: %s", pid_code_str);
             return ESP_ERR_INVALID_ARG;
         }
     }
@@ -962,22 +1105,22 @@ esp_err_t config_add_custom_pid(cJSON *custom_pid_data) {
     
     // Validation checks
     if (new_pid->data_bytes < 1 || new_pid->data_bytes > 4) {
-        ESP_LOGW(TAG, "⚠️ Invalid data_bytes %d, defaulting to 2", new_pid->data_bytes);
+        LOG_W(TAG, "⚠️ Invalid data_bytes %d, defaulting to 2", new_pid->data_bytes);
         new_pid->data_bytes = 2;
     }
     
     if (new_pid->decimal_places > 3) {
-        ESP_LOGW(TAG, "⚠️ Invalid decimal_places %d, limiting to 3", new_pid->decimal_places);
+        LOG_W(TAG, "⚠️ Invalid decimal_places %d, limiting to 3", new_pid->decimal_places);
         new_pid->decimal_places = 3;
     }
     
     if (new_pid->scale <= 0) {
-        ESP_LOGW(TAG, "⚠️ Invalid scale %.3f, defaulting to 1.0", new_pid->scale);
+        LOG_W(TAG, "⚠️ Invalid scale %.3f, defaulting to 1.0", new_pid->scale);
         new_pid->scale = 1.0;
     }
     
     if (new_pid->label_scale_factor <= 0) {
-        ESP_LOGW(TAG, "⚠️ Invalid label scale %.3f, defaulting to 1.0", new_pid->label_scale_factor);
+        LOG_W(TAG, "⚠️ Invalid label scale %.3f, defaulting to 1.0", new_pid->label_scale_factor);
         new_pid->label_scale_factor = 1.0;
     }
     
@@ -987,10 +1130,10 @@ esp_err_t config_add_custom_pid(cJSON *custom_pid_data) {
     // Increment count and save
     g_config_manager.custom_pids_count++;
     
-    ESP_LOGI(TAG, "✅ Added custom PID: %s (%s)", new_pid->request_pid, new_pid->name);
-    ESP_LOGI(TAG, "   📊 Processing: ((raw + %.2f) × %.3f + %.2f) × %.3f", 
+    LOG_I(TAG, "✅ Added custom PID: %s (%s)", new_pid->request_pid, new_pid->name);
+    LOG_I(TAG, "   📊 Processing: ((raw + %.2f) × %.3f + %.2f) × %.3f", 
              new_pid->pre_offset, new_pid->scale, new_pid->post_offset, new_pid->label_scale_factor);
-    ESP_LOGI(TAG, "   📏 Range: %.1f - %.1f %s, %d decimals", 
+    LOG_I(TAG, "   📏 Range: %.1f - %.1f %s, %d decimals", 
              new_pid->min_value, new_pid->max_value, new_pid->unit, new_pid->decimal_places);
     
     // Save configuration
@@ -1001,15 +1144,15 @@ esp_err_t config_add_custom_pid(cJSON *custom_pid_data) {
  * @brief Delete custom PID by ID
  */
 esp_err_t config_delete_custom_pid(const char *pid_id) {
-    ESP_LOGI(TAG, "🗑️ Deleting custom PID: %s", pid_id);
+    LOG_I(TAG, "🗑️ Deleting custom PID: %s", pid_id);
     
     if (!g_config_manager.initialized) {
-        ESP_LOGE(TAG, "❌ Configuration not initialized");
+        LOG_E(TAG, "❌ Configuration not initialized");
         return ESP_ERR_INVALID_STATE;
     }
     
     if (!pid_id) {
-        ESP_LOGE(TAG, "❌ PID ID is NULL");
+        LOG_E(TAG, "❌ PID ID is NULL");
         return ESP_ERR_INVALID_ARG;
     }
     
@@ -1023,11 +1166,11 @@ esp_err_t config_delete_custom_pid(const char *pid_id) {
     }
     
     if (found_index == -1) {
-        ESP_LOGE(TAG, "❌ Custom PID not found: %s", pid_id);
+        LOG_E(TAG, "❌ Custom PID not found: %s", pid_id);
         return ESP_ERR_NOT_FOUND;
     }
     
-    ESP_LOGI(TAG, "Found custom PID at index %d: %s", 
+    LOG_I(TAG, "Found custom PID at index %d: %s", 
              found_index, g_config_manager.custom_pids[found_index].name);
     
     // Remove from display list if it's there
@@ -1036,7 +1179,7 @@ esp_err_t config_delete_custom_pid(const char *pid_id) {
         pid_info_t *pid_info = obd2_get_pid_info(pid_index);
         
         if (pid_info && strcmp(pid_info->request_pid, pid_id) == 0) {
-            ESP_LOGI(TAG, "Removing PID from display list at index %d", i);
+            LOG_I(TAG, "Removing PID from display list at index %d", i);
             
             // Shift remaining items down
             for (int j = i; j < g_config_manager.display_list_count - 1; j++) {
@@ -1056,8 +1199,8 @@ esp_err_t config_delete_custom_pid(const char *pid_id) {
     // Clear the last slot
     memset(&g_config_manager.custom_pids[g_config_manager.custom_pids_count], 0, sizeof(pid_info_t));
     
-    ESP_LOGI(TAG, "✅ Custom PID deleted successfully");
-    ESP_LOGI(TAG, "   Remaining custom PIDs: %d", g_config_manager.custom_pids_count);
+    LOG_I(TAG, "✅ Custom PID deleted successfully");
+    LOG_I(TAG, "   Remaining custom PIDs: %d", g_config_manager.custom_pids_count);
     
     // Save to persistent storage
     return config_save();
@@ -1067,7 +1210,7 @@ esp_err_t config_update_custom_pid(cJSON *update_data) {
     // Extract original PID code to find the PID to update
     cJSON *original_pid_code = cJSON_GetObjectItem(update_data, "originalPidCode");
     if (!original_pid_code || !cJSON_IsString(original_pid_code)) {
-        ESP_LOGE(TAG, "❌ Missing originalPidCode");
+        LOG_E(TAG, "❌ Missing originalPidCode");
         return ESP_ERR_INVALID_ARG;
     }
     
@@ -1081,7 +1224,7 @@ esp_err_t config_update_custom_pid(cJSON *update_data) {
     }
     
     if (pid_index == -1) {
-        ESP_LOGE(TAG, "❌ Custom PID not found: %s", original_pid_code->valuestring);
+        LOG_E(TAG, "❌ Custom PID not found: %s", original_pid_code->valuestring);
         return ESP_ERR_NOT_FOUND;
     }
     
@@ -1102,7 +1245,7 @@ esp_err_t config_update_custom_pid(cJSON *update_data) {
     
     // Validate required fields
     if (!pid_code || !cJSON_IsString(pid_code) || !name || !cJSON_IsString(name)) {
-        ESP_LOGE(TAG, "❌ Missing required fields (pidCode, name)");
+        LOG_E(TAG, "❌ Missing required fields (pidCode, name)");
         return ESP_ERR_INVALID_ARG;
     }
     
@@ -1110,7 +1253,7 @@ esp_err_t config_update_custom_pid(cJSON *update_data) {
     const char *new_pid_code = pid_code->valuestring;
     for (int i = 0; i < g_config_manager.custom_pids_count; i++) {
         if (i != pid_index && strcmp(g_config_manager.custom_pids[i].request_pid, new_pid_code) == 0) {
-            ESP_LOGE(TAG, "❌ PID code already exists: %s", new_pid_code);
+            LOG_E(TAG, "❌ PID code already exists: %s", new_pid_code);
             return ESP_ERR_INVALID_ARG;
         }
     }
@@ -1154,8 +1297,111 @@ esp_err_t config_update_custom_pid(cJSON *update_data) {
     
     pid->is_supported = true;
     
-    ESP_LOGI(TAG, "✅ Updated custom PID: %s (%s)", pid->request_pid, pid->name);
+    LOG_I(TAG, "✅ Updated custom PID: %s (%s)", pid->request_pid, pid->name);
     
     // Save configuration
     return config_save();
+}
+
+uint8_t config_get_active_pid_index(void) {
+    if (!g_config_manager.initialized) {
+        LOG_W(TAG, "⚠️ Configuration not initialized - returning index 0");
+        return 0;
+    }
+    
+    // Ensure index is within bounds
+    if (g_config_manager.active_pid_index >= g_config_manager.display_list_count) {
+        LOG_W(TAG, "⚠️ Active PID index %d out of range (count: %d), resetting to 0",
+                 g_config_manager.active_pid_index, g_config_manager.display_list_count);
+        g_config_manager.active_pid_index = 0;
+    }
+    
+    return g_config_manager.active_pid_index;
+}
+
+esp_err_t config_set_active_pid_index(uint8_t index) {
+    if (!g_config_manager.initialized) {
+        LOG_E(TAG, "❌ Configuration not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    if (g_config_manager.display_list_count == 0) {
+        LOG_W(TAG, "⚠️ No PIDs in display list, cannot set active index");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    if (index >= g_config_manager.display_list_count) {
+        LOG_E(TAG, "❌ Index %d out of range (count: %d)", index, g_config_manager.display_list_count);
+        return ESP_ERR_INVALID_ARG;
+    }
+    
+    LOG_I(TAG, "🔄 Setting active PID index: %d -> %d", g_config_manager.active_pid_index, index);
+    g_config_manager.active_pid_index = index;
+    
+    // Save to persistent storage
+    return config_save();
+}
+
+esp_err_t config_cycle_active_pid(bool forward) {
+    if (!g_config_manager.initialized) {
+        LOG_E(TAG, "❌ Configuration not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    if (g_config_manager.display_list_count == 0) {
+        LOG_W(TAG, "⚠️ No PIDs in display list, cannot cycle");
+        return ESP_ERR_INVALID_STATE;
+    }
+    
+    uint8_t old_index = g_config_manager.active_pid_index;
+    
+    if (forward) {
+        // Cycle forward (next PID)
+        g_config_manager.active_pid_index = (g_config_manager.active_pid_index + 1) % g_config_manager.display_list_count;
+    } else {
+        // Cycle backward (previous PID)
+        if (g_config_manager.active_pid_index == 0) {
+            g_config_manager.active_pid_index = g_config_manager.display_list_count - 1;
+        } else {
+            g_config_manager.active_pid_index--;
+        }
+    }
+    
+    LOG_I(TAG, "🔄 PID cycle: %d -> %d (%s)", old_index, g_config_manager.active_pid_index,
+             forward ? "forward" : "backward");
+
+    // Get PID info for logging
+    const pid_display_config_t *display_config = &g_config_manager.display_list[g_config_manager.active_pid_index];
+    pid_info_t *pid_info = obd2_get_pid_info(display_config->pid_table_index);
+    if (pid_info) {
+        LOG_I(TAG, "📊 Now showing: %s (%s)", pid_info->name, pid_info->request_pid);
+    }
+
+    // Save to persistent storage
+    return config_save();
+}
+
+pid_display_type_t config_get_active_display_type(void) {
+    if (!g_config_manager.initialized) {
+        ESP_LOGW(TAG, "⚠️ Config not initialized, defaulting to NUMERIC display");
+        return PID_DISPLAY_NUMERIC;
+    }
+
+    if (g_config_manager.display_list_count == 0) {
+        ESP_LOGI(TAG, "ℹ️ No PIDs configured, defaulting to NUMERIC display");
+        return PID_DISPLAY_NUMERIC;
+    }
+
+    uint8_t active_index = g_config_manager.active_pid_index;
+    if (active_index >= g_config_manager.display_list_count) {
+        ESP_LOGW(TAG, "⚠️ Active PID index %d out of bounds (count: %d), defaulting to NUMERIC",
+                 active_index, g_config_manager.display_list_count);
+        return PID_DISPLAY_NUMERIC;
+    }
+
+    pid_display_type_t type = g_config_manager.display_list[active_index].display_type;
+    ESP_LOGI(TAG, "📺 Active PID display type: %s",
+             type == PID_DISPLAY_GAUGE ? "GAUGE" :
+             type == PID_DISPLAY_NUMERIC ? "NUMERIC" : "BAR");
+    return type;
 }

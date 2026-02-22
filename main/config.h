@@ -45,13 +45,23 @@ esp_err_t config_save(void);
 
 /**
  * @brief Clear configuration and delete file
- * 
+ *
  * Clears the current configuration in memory and deletes the config file
  * from SPIFFS. Configuration will be reset to default empty state.
- * 
+ *
  * @return ESP_OK on success, error code on failure
  */
 esp_err_t config_clear(void);
+
+/**
+ * @brief Clear only device configuration, preserving PIDs
+ *
+ * Clears only the device connection settings (name, address, UUIDs etc.)
+ * while preserving all PID configuration (display list, custom PIDs).
+ *
+ * @return ESP_OK on success, error code on failure
+ */
+esp_err_t config_clear_device_only(void);
 
 // =============================================================================
 // CONFIGURATION ACCESS FUNCTIONS
@@ -97,41 +107,26 @@ esp_err_t config_update_discovered_device(const char* device_name,
                                           const char* response_uuid,
                                           config_response_method_t response_method);
 
-/**
- * @brief Check if device configuration is valid
- * 
- * @return true if configuration is valid, false otherwise
- */
 bool config_is_device_valid(void);
-void save_current_device_to_config(void);
+
+/**
+ * @brief Save currently active ELM327 device to persistent configuration
+ *
+ * Validates and saves the active device discovered through ELM327 detection
+ * to persistent storage. The device must be validated as ELM327.
+ *
+ * @return ESP_OK on success
+ * @return ESP_ERR_INVALID_STATE if no active device is available
+ * @return ESP_ERR_NOT_SUPPORTED if device is not a validated ELM327
+ * @return Other esp_err_t codes from config_set_device() or config_save()
+ */
+esp_err_t save_current_device_to_config(void);
 
 // =============================================================================
 // UTILITY FUNCTIONS
 // =============================================================================
-
-/**
- * @brief Get configuration file size
- * 
- * Returns the size of the configuration file in bytes.
- * 
- * @return File size in bytes, 0 if file doesn't exist
- */
 size_t config_get_file_size(void);
-
-/**
- * @brief Print current configuration to console
- * 
- * Debug function to print current configuration state to ESP_LOGI.
- * Useful for debugging and verification.
- */
 void config_print_current(void);
-
-/**
- * @brief Convert response method enum to string
- * 
- * @param method Response method enum value
- * @return String representation ("READ" or "NOTIFY")
- */
 const char* config_response_method_to_string(config_response_method_t method);
 config_response_method_t config_response_method_from_string(const char* method_str);
 uint8_t config_get_display_list_count(void);
@@ -140,6 +135,10 @@ esp_err_t config_save_displayed_pids(cJSON *displayed_pids_array);
 esp_err_t config_add_custom_pid(cJSON *custom_pid_data);
 esp_err_t config_update_custom_pid(cJSON *update_data);
 esp_err_t config_delete_custom_pid(const char *pid_id);
+uint8_t config_get_active_pid_index(void);
+esp_err_t config_set_active_pid_index(uint8_t index);
+esp_err_t config_cycle_active_pid(bool forward);
+pid_display_type_t config_get_active_display_type(void);
 
 
 #ifdef __cplusplus

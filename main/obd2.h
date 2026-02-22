@@ -74,13 +74,14 @@ void obd2_parse_response(const uint8_t *data, uint16_t len);
  */
 void obd2_track_elm327_command(const char *command);
 void clear_obd2_static_buffers(void);
-esp_err_t transform_pid_value(const char *hex_data, 
+esp_err_t transform_pid_value(const char *hex_data,
                               uint8_t data_bytes,
+                              uint8_t start_byte,
                               float pre_offset,
-                              float scale, 
+                              float scale,
                               float post_offset,
                               uint8_t decimal_places,
-                              char *output, 
+                              char *output,
                               size_t output_size);
 
 esp_err_t discover_supported_pids(void);
@@ -91,6 +92,12 @@ bool obd2_is_pid_supported(size_t index);
 bool obd2_is_pid_custom(size_t index);
 size_t obd2_find_pid_by_request(const char* request_pid);
 size_t obd2_get_supported_pid_count(void);
+
+esp_err_t obd2_reset_header_to_default(void);
+const char* obd2_get_current_header(void);
+bool obd2_is_header_change_pending(void);
+void obd2_init_header_state(void);
+void obd2_set_header_state(const char *header);
 #ifdef __cplusplus
 }
 #endif

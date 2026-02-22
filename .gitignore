@@ -3,3 +3,5 @@ managed_components
 log.*.txt
 .idea
 /main/*.bak
+/NUL
+/nul

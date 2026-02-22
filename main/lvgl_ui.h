@@ -5,6 +5,9 @@
 #include "types.h"           // Include common types
 #include "ui_types.h"        // Include UI-specific types
 
+// Custom large numeric font declarations
+LV_FONT_DECLARE(lv_font_montserrat_96_numeric);
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -25,14 +28,16 @@ extern pid_display_type_t current_pid_display_type;
 // =============================================================================
 
 void init_screen();
-void lvgl_ui_update_pid(const char *pid_name, const char *value);
+void lvgl_ui_update_pid(const char *pid_name, const char *value,
+                        const char *unit, float min_val, float max_val,
+                        float label_scale, float needle_scale);
 
 // =============================================================================
 // SCREEN MANAGEMENT FUNCTIONS
 // =============================================================================
 
 void show_connection_info_screen(connection_status_t status, const char* device_name, const char* details);
-void show_no_device_screen(const char* error_message);
+void show_no_device_screen(no_device_reason_t reason, const char* error_message);
 void show_pid_display_screen(pid_display_type_t display_type);
 void show_settings_screen(void);
 void show_wifi_qr_screen(const char* ssid, const char* password, 
@@ -51,9 +56,11 @@ void update_demo_screen(const char *pid_name, const char *value, const char *uni
 // PID UPDATE FUNCTIONS FOR SPECIFIC DISPLAY TYPES
 // =============================================================================
 
-void update_pid_gauge(const char *pid_name, const char *value, float min_val, float max_val);
+void update_pid_gauge(const char *pid_name, const char *value, const char *unit,
+                     float min_val, float max_val, float label_scale, float needle_scale);
 void update_pid_numeric(const char *pid_name, const char *value, const char *unit);
-void update_pid_bar(const char *pid_name, const char *value, float min_val, float max_val);
+void update_pid_bar(const char *pid_name, const char *value, const char *unit,
+                   float min_val, float max_val, float label_scale, float needle_scale);
 
 // =============================================================================
 // SCREEN TRANSITION FUNCTIONS
