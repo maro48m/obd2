@@ -1,0 +1,189 @@
+# OBD2 Gauge – ESP32-S3 + ELM327 BLE
+
+Projekt wyświetlacza OBD2 na ESP32-S3 z okrągłym ekranem ST77916 (360×360), komunikacją BLE z adapterem ELM327 i interfejsem web do konfiguracji.
+
+## Hardware
+
+| Element | Szczegóły |
+|---------|-----------|
+| MCU | ESP32-S3 (240 MHz, dual-core) |
+| Wyświetlacz | ST77916 360×360, SPI (8-bit GPIO bus) |
+| Dotyk | CST816S, I2C (GPIO 8=SDA, 7=SCL) |
+| BLE | Wbudowany (NimBLE, tylko central) |
+| Flash | SPIFFS 4 MB (config + logi) |
+| Wariant C3 | GC9A01 240×240 (kompilacja przez `USE_GC9A01`) |
+
+## Struktura plików
+
+```
+main/
+  main.c          – Rdzeń aplikacji: taski, ekrany, WiFi AP, demo mode
+  ble.c           – Stos NimBLE: skanowanie, GATT discovery, połączenie
+  elm327.c        – Protokół ELM327: smart detection, state machine
+  obd2.c          – Tabela 176 PIDów, parsowanie odpowiedzi
+  lvgl_ui.c/.h    – Ekrany LVGL: gauge, numeric, bar, demo, QR
+  config.c/.h     – Zapis konfiguracji SPIFFS (JSON)
+  web_server.c    – HTTP API + mobilny interfejs www
+  logger.c/.h     – Logowanie CSV do SPIFFS
+  types.h         – Definicje typów
+  ui_types.h      – Typy UI (ekrany, komendy, touch)
+  lv_font_*.c     – Polskie fonty Montserrat 12-48px + numeryczne 80/96px
+```
+
+## Budowanie
+
+```bash
+idf.py set-target esp32s3
+idf.py build
+idf.py flash monitor
+```
+
+ESP32-C3:
+```bash
+idf.py set-target esp32c3
+idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.c3.defaults" build
+```
+
+## Architektura
+
+### Taski FreeRTOS
+| Task | Rdzeń | Priorytet | Stack |
+|------|-------|-----------|-------|
+| `display_task` | Core 1 | 10 | 12 KB |
+| `obd2_task` | Core 0 | 5 | 8 KB |
+| NimBLE host | Core 0 | 4 | 20 KB |
+
+### Komunikacja między taskami
+- **UI queue** – `ui_cmd_queue` (10 wpisów `ui_command_t`): komendy od OBD2/BLE do display_task
+- **BLE callbacks** – wywoływane z kontekstu NimBLE, nie blokować
+
+### State machine BLE (`ble_state_t`)
+```
+SCANNING → CONNECTING → DISCOVERING_SERVICES → TESTING_ELM327 → CONNECTED
+```
+
+### State machine ELM327 (`elm327_state_t`)
+```
+DISCONNECTED → SMART_DETECTING → TESTING → INITIALIZING → READY
+```
+Smart detection testuje wszystkie kombinacje characteristic (write/notify/read) z terminatorami `\r` i `\r\n`.
+
+## Konfiguracja (SPIFFS `/spiffs/device_config.json`)
+- Zapamiętane urządzenie BLE: nazwa, adres MAC, UUID serwisu i charakterystyk, metoda odpowiedzi (notify/read)
+- Lista wyświetlanych PIDów: indeks, typ wyświetlania (gauge/numeric/bar), interwał ms
+- Maks. 5 PIDów na liście wyświetlania, 20 własnych PIDów
+
+## Sterowanie dotykiem
+- **Swipe pionowy** – przełączanie między PIDami na liście
+- **Long press 3s** – WiFi AP toggle (zapis/czyszczenie urządzenia)
+- **Long press 5s** – Demo mode toggle (wymaga połączenia z ELM327)
+
+## WiFi AP
+- Włączany długim przytrzymaniem (3s)
+- Losowe SSID/hasło, WPA2
+- IP: 192.168.4.1
+- Wyświetla QR kod z adresem URL
+
+## Web API
+
+| Endpoint | Opis |
+|----------|------|
+| `GET /` | Interfejs konfiguracyjny (mobile) |
+| `GET /api/config/status` | Stan konfiguracji |
+| `GET /api/pids/supported` | Wszystkie PIDy OBD2 (176 szt.) |
+| `GET /api/pids/displayed` | Aktualnie wyświetlane PIDy |
+| `POST /api/config/save` | Zapisz konfigurację urządzenia |
+| `POST /api/pids/save` | Zapisz listę PIDów |
+| `POST /api/device/clear` | Rozłącz i zapomnij urządzenie |
+| `GET /api/logs/download` | Pobierz CSV z logami |
+| `POST /api/logs/enable` | Włącz/wyłącz logowanie |
+| `POST /api/logs/clear` | Wyczyść logi |
+
+## Logger
+- Plik: `/spiffs/obd2_log.csv`
+- Format: `Timestamp,PID,Value,RawResponse`
+- Bufor 4 KB, flush co 30 s
+- Maks. 256 KB (auto-rotate)
+- Raw response przechwytywany w `elm327.c` przed parsowaniem
+
+## Emulator (oddzielny projekt)
+- Lokalizacja: `D:\projekty\mpy_rozne\main.py`
+- MicroPython na ESP32 z BLE
+- Obsługuje **wszystkie 176 PIDów** z tabeli firmware (Mode 01, 21, 22)
+- Symulowane dane: RPM/prędkość sinusoidalnie, temp z rozgrzewką, napięcie
+- Serwis BLE: FFF0/FFF1/FFF2/FFF3 (identyczne UUID jak prawdziwy ELM327)
+
+---
+
+## Co pozostało do zrobienia
+
+### Wysoki priorytet
+
+- [ ] **Re-enable RSSI filtering** (`ble.c:2253`)
+  Filtrowanie siły sygnału jest wyłączone komentarzem `// TEMPORARILY DISABLE RSSI CHECK FOR DEBUGGING`. Urządzenie łączy się z każdym adapterem bez względu na odległość. Należy przywrócić próg RSSI (np. -80 dBm) po zakończeniu testów z emulatorem.
+
+- [ ] **Tryb demo bez połączenia z ELM327**
+  Aktualnie demo mode wymaga aktywnego połączenia BLE. Warto umożliwić tryb demonstracyjny offline (symulowane wartości) do prezentacji urządzenia bez adaptera.
+
+- [ ] **Odczyt DTC (Diagnostic Trouble Codes)**
+  Tabela PIDów zawiera wpisy dla `0101` (Monitor Status) i `0102` (Freeze Frame DTC) z `parse_fn`, ale brak jest ekranu wyświetlającego błędy i ich nazwy. Należy dodać:
+  - Ekran listy kodów błędów
+  - Dekodowanie trybu 03 (request DTC list)
+  - Możliwość kasowania kodów (tryb 04)
+
+- [ ] **Konfigurowalny timeout odpowiedzi OBD2**
+  `RESPONSE_TIMEOUT_MS = 1000` jest hardkodowany w `types.h`. Różne samochody i protokoły mogą wymagać innych timeoutów. Dodać do web UI jako opcję konfiguracji.
+
+### Średni priorytet
+
+- [ ] **Obsługa wielu urządzeń / lista ulubionych**
+  Aktualnie zapamiętywane jest tylko jedno urządzenie. Przydałaby się lista kilku zapamiętanych adapterów (np. auto/domowy).
+
+- [ ] **Własne PIDy przez web UI**
+  Endpoint `POST /api/pids/add` istnieje w `web_server.c` ale jest oznaczony jako placeholder. Należy zaimplementować formularz w interfejsie www do dodawania niestandardowych PIDów (Mode 21/22).
+
+- [ ] **Ekran statystyk połączenia**
+  Dane debug (`debug_info_t`) są zbierane (czasy odpowiedzi, liczba sukcesów/błędów), ale brak ekranu UI do ich wyświetlenia. Przydatny do diagnostyki jakości połączenia BLE.
+
+- [ ] **Automatyczna rotacja logów**
+  Logger ma limit 256 KB i `auto-rotate`, ale mechanizm rotacji powinien być przetestowany i zweryfikowany – czy stary plik jest kasowany czy nadpisywany od początku.
+
+- [ ] **Zapis timestampów w loggerze**
+  Aktualnie logger zapisuje czas od uruchomienia (uptime). Bez RTC nie ma realnego czasu. Można dodać synchronizację NTP przez WiFi AP (po połączeniu z siecią) albo zapis tylko uptime z wyraźną adnotacją.
+
+- [ ] **Persistence trybu wyświetlania (gauge/numeric/bar)**
+  Typ wyświetlania dla każdego PIDu jest zapisywany w konfiguracji, ale po zmianie swipe'em nie jest automatycznie zapisywany. Dodać auto-save po zmianie lub przycisk „zapisz bieżący układ".
+
+### Niski priorytet / Ulepszenia UX
+
+- [ ] **Feedback wizualny przy zapisie konfiguracji**
+  Po wysłaniu POST do web API brak informacji zwrotnej na wyświetlaczu urządzenia (np. „Konfiguracja zapisana").
+
+- [ ] **Animacja przełączania PIDów**
+  Swipe pionowy natychmiast przełącza ekran. Prosta animacja slide-in/slide-out poprawiłaby UX.
+
+- [ ] **Wyświetlanie nazwy urządzenia na ekranie połączenia**
+  Ekran `SCREEN_CONNECTION_INFO` pokazuje status, ale po połączeniu można wyświetlić nazwę i adres MAC adaptera.
+
+- [ ] **Obsługa protokołów CAN (11-bit vs 29-bit)**
+  Firmware wysyła `ATSP0` (auto-detect). Dodać opcję ręcznego wyboru protokołu przez web UI (ATSP4=ISO 15765, ATSP6=CAN 500k itp.).
+
+- [ ] **Tryb ciemny / jasny ekran**
+  Aktualnie schemat kolorów jest hardkodowany w `lvgl_ui.c`. Dodać opcję zmiany jasności lub schematu kolorów.
+
+- [ ] **Dźwięk/wibracja przy alarmach**
+  Sprzęt ma piny I2S (GPIO 18/16/17) i pin mute (48). Można dodać dźwiękowy sygnał przy przekroczeniu zakresu wartości.
+
+### Kod / Techniczny dług
+
+- [ ] **Usunąć debug logging z config.c:511**
+  `config.c` wypisuje pełny JSON konfiguracji do logów przy każdym załadowaniu. Zamienić na `#if CONFIG_VERBOSE_LOGS`.
+
+- [ ] **Wyjaśnić/usunąć komentarze o callback stub** (`ble.c:1779, 1888`)
+  Komentarze „MODIFIED on_ble_sync" są mylące – albo usunąć komentarze albo dodać wyjaśnienie co zostało zmienione i dlaczego.
+
+- [ ] **Testy integracyjne z emulatorem**
+  Uruchomić firmware Demo Mode i przeiterowac przez wszystkie 176 PIDów z emulatorze, zweryfikować które parsują poprawnie, które zwracają `NO DATA`.
+
+- [ ] **OTA (Over-The-Air update)**
+  Partycja factory zajmuje 8 MB. Można dodać drugą partycję OTA i mechanizm aktualizacji przez web UI (upload .bin).

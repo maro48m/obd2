@@ -74,5 +74,6 @@
     "esp_nimble_hci.h": "c"
   },
   "idf.gitPathWin": "C:\\Users\\Marek\\.espressif\\tools\\idf-git\\2.39.2\\cmd\\git.exe",
-  "idf.pythonInstallPath": "C:\\Users\\Marek\\.espressif\\tools\\idf-python\\3.11.2\\python.exe"
+  "idf.pythonInstallPath": "C:\\Users\\Marek\\.espressif\\tools\\idf-python\\3.11.2\\python.exe",
+  "idf.currentSetup": "C:\\Users\\Marek\\esp\\v5.4.1\\esp-idf"
 }

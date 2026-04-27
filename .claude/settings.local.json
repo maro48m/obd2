@@ -16,7 +16,8 @@
       "WebFetch(domain:www.kiaownersclub.co.uk)",
       "WebFetch(domain:stingerforum.org)",
       "WebFetch(domain:n-cars.net)",
-      "WebFetch(domain:www.scangauge.com)"
+      "WebFetch(domain:www.scangauge.com)",
+      "Bash(wc:*)"
     ],
     "deny": [],
     "ask": []
