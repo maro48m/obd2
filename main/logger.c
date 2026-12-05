@@ -275,6 +275,13 @@ esp_err_t logger_log_pid(const char* pid_name, const char* parsed_value,
         if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
             return ESP_ERR_TIMEOUT;
         }
+        // logger_flush() can time out on its own mutex and leave the buffer
+        // full; re-check so we never memcpy past the end of s_buffer.
+        if (s_buffer_used + len >= LOGGER_BUFFER_SIZE - 1) {
+            xSemaphoreGive(s_mutex);
+            LOG_W(TAG, "Log buffer still full after flush, dropping entry");
+            return ESP_ERR_NO_MEM;
+        }
     }
 
     // Add to buffer

@@ -130,7 +130,18 @@ void config_print_current(void);
 const char* config_response_method_to_string(config_response_method_t method);
 config_response_method_t config_response_method_from_string(const char* method_str);
 uint8_t config_get_display_list_count(void);
-const pid_display_config_t* config_get_display_list(void);
+
+/**
+ * @brief Copy the PID display list into a caller-owned buffer
+ *
+ * Returns a snapshot rather than a pointer into the live configuration: the
+ * HTTP server task rewrites that list while obd2_task and display_task read it.
+ *
+ * @param out          Destination buffer, at least out_capacity entries
+ * @param out_capacity Entries the buffer can hold (MAX_PID_LIST_SIZE is enough)
+ * @return Number of entries written
+ */
+uint8_t config_get_display_list_snapshot(pid_display_config_t *out, uint8_t out_capacity);
 esp_err_t config_save_displayed_pids(cJSON *displayed_pids_array);
 esp_err_t config_add_custom_pid(cJSON *custom_pid_data);
 esp_err_t config_update_custom_pid(cJSON *update_data);

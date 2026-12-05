@@ -60,6 +60,5 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
 
 # Add compile flags for enhanced features
 target_compile_options(${COMPONENT_LIB} PRIVATE
-    -Wno-format-truncation    # Suppress format truncation warnings
     -Wno-unused-function      # Suppress unused function warnings for debug code
 )

@@ -66,8 +66,10 @@ Reguły przy dodawaniu (`config_add_custom_pid`):
 - wymagane `pidCode` i `name`; kod nie może dublować PID-u własnego ani wbudowanego,
 - `dataBytes` spoza 1–4 → 2; `decimalPlaces` > 3 → 3; `scale` ≤ 0 → 1; `labelScaleFactor` ≤ 0 → 1,
 - `is_supported = true`,
-- brak `responsePid` → przyjmowany jest **kod żądania** (np. `2180`). Taka odpowiedź nigdy nie zostanie
-  dopasowana przez parser (odpowiedź zaczyna się od `61…`), więc w praktyce `responsePid` trzeba podać.
+- brak `responsePid` → kod odpowiedzi jest wyliczany z żądania: bajt trybu + 0x40
+  (`2180` → `6180`, `22E001` → `62E001`; `derive_response_pid()`). To samo przy edycji
+  (`config_update_custom_pid`). Przy wczytywaniu konfiguracji wpisy z pustym `response_pid` albo równym
+  kodowi żądania (zapisane przez starsze firmware) są naprawiane w ten sam sposób.
 
 ### 1.4. API modułu (wybór)
 

@@ -25,32 +25,75 @@ esp_err_t obd2_init(obd2_response_cb_t callback);
 // =============================================================================
 
 /**
- * @brief Get the total number of available PIDs
- * 
+ * @brief Get the total number of available PIDs (built-in plus custom)
+ *
  * @return Number of PIDs available
  */
 size_t obd2_get_pid_count(void);
 
+/**
+ * @brief Get the number of built-in PIDs
+ *
+ * Indices below this value address the built-in table; indices from here up to
+ * obd2_get_pid_count() address user-defined PIDs.
+ */
+size_t obd2_get_builtin_pid_count(void);
+
+/**
+ * @brief Register the user-defined PIDs with the OBD2 module
+ *
+ * Appends the given entries after the built-in table so they can be requested
+ * and parsed like any other PID. Replaces any previously registered set.
+ *
+ * The entries' string fields are referenced, not copied, so the caller must
+ * keep them alive (config.c owns them for the lifetime of the run) and must
+ * call this again after any move that invalidates those pointers.
+ *
+ * @param entries Custom PID definitions, may be NULL when count is 0
+ * @param count   Number of entries, at most MAX_CUSTOM_PIDS
+ * @return ESP_OK on success
+ */
+esp_err_t obd2_set_custom_pids(const custom_pid_entry_t *entries, size_t count);
+
 pid_info_t* obd2_get_pid_info(size_t index);
+
+// =============================================================================
+// REQUEST SCHEDULER - one ELM327 command in flight
+// =============================================================================
+
 /**
- * @brief Send PID request by index
- * 
+ * @brief Request a PID value by index
+ *
+ * Non-blocking. When the PID needs a different CAN header, "ATSH<header>" is
+ * sent first and the PID only after the adapter answers "OK". While a request
+ * is in progress the index is stored as the next one to send; a newer call
+ * replaces it, so only the latest request is kept.
+ *
  * @param index PID index (0 to obd2_get_pid_count()-1)
- * @return ESP_OK on success, error code on failure
+ * @return ESP_OK when sent or queued as next, ESP_ERR_INVALID_ARG for a bad
+ *         index or header, ESP_ERR_INVALID_STATE when the ELM327 is not ready,
+ *         or the send error
  */
-esp_err_t obd2_send_pid_by_index(size_t index);
-
-// =============================================================================
-// DIRECT PID FUNCTIONS (Legacy)
-// =============================================================================
+esp_err_t obd2_request_pid(size_t index);
 
 /**
- * @brief Send a PID request directly
- * 
- * @param pid PID request string (e.g., "010C")
- * @return ESP_OK on success, error code on failure
+ * @brief Called by elm327.c when the command in flight got its reply (READY state)
+ *
+ * @param response Reply with the prompt and trailing CR/LF removed; may be empty
  */
-esp_err_t obd2_send_pid(const char *pid);
+void obd2_on_command_complete(const char *response);
+
+/**
+ * @brief Called by elm327.c when the command in flight got no reply in time
+ */
+void obd2_on_command_timeout(void);
+
+/**
+ * @brief Drop any request in progress and reset the tracked CAN header
+ *
+ * Called on disconnect and when the ELM327 initialization (ATZ) completes.
+ */
+void obd2_on_link_reset(void);
 
 /**
  * @brief Parse OBD2 response data
@@ -85,7 +128,21 @@ esp_err_t transform_pid_value(const char *hex_data,
                               size_t output_size);
 
 esp_err_t discover_supported_pids(void);
-esp_err_t parse_pid_support_response(const char *response_pid, const char *hex_data);                              
+
+/**
+ * @brief Decode a "PIDs supported" answer and mark the PIDs in the table
+ *
+ * Used for the 0100/0120/0140/0160 queries sent during ELM327 initialization.
+ * Only updates is_supported - it does not invoke the response callback, so
+ * the UI and logger are not touched.
+ *
+ * @param request_pid The query that was sent ("0100", "0120", ...)
+ * @param response    Raw adapter response (may contain "SEARCHING...", CR/LF, '>')
+ * @return ESP_OK when a bitmap was decoded, ESP_ERR_NOT_FOUND when the response
+ *         holds no answer for this range (e.g. NO DATA), ESP_ERR_INVALID_ARG for
+ *         a request that is not a "PIDs supported" query
+ */
+esp_err_t obd2_process_support_response(const char *request_pid, const char *response);
 
 const char* obd2_get_pid_response(size_t index);
 bool obd2_is_pid_supported(size_t index);
@@ -93,11 +150,8 @@ bool obd2_is_pid_custom(size_t index);
 size_t obd2_find_pid_by_request(const char* request_pid);
 size_t obd2_get_supported_pid_count(void);
 
-esp_err_t obd2_reset_header_to_default(void);
 const char* obd2_get_current_header(void);
-bool obd2_is_header_change_pending(void);
 void obd2_init_header_state(void);
-void obd2_set_header_state(const char *header);
 #ifdef __cplusplus
 }
 #endif

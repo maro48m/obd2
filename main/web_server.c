@@ -51,6 +51,125 @@ static esp_err_t api_logs_enable_handler(httpd_req_t *req);
 static esp_err_t api_logs_clear_handler(httpd_req_t *req);
 
 // =============================================================================
+// REQUEST HELPERS
+// =============================================================================
+
+/**
+ * @brief Reject state-changing requests that did not target the device directly.
+ *
+ * The AP serves its UI from 192.168.4.1 using relative paths, so a legitimate
+ * request always carries that Host. A cross-site request forged by a page the
+ * user has open elsewhere carries the attacker's Host instead. This is the
+ * actual CSRF guard - CORS headers never were one, because a simple POST
+ * reaches the handler regardless of them.
+ *
+ * @return ESP_OK when the request may proceed (error already sent otherwise)
+ */
+static esp_err_t verify_request_origin(httpd_req_t *req) {
+    char host[64];
+
+    if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) {
+        LOG_W(TAG, "⚠️ Rejected request without Host header");
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Missing Host header");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    // Accept "192.168.4.1" and "192.168.4.1:80"
+    size_t ip_len = strlen(DEFAULT_AP_IP);
+    bool host_ok = (strncmp(host, DEFAULT_AP_IP, ip_len) == 0) &&
+                   (host[ip_len] == '\0' || host[ip_len] == ':');
+
+    if (!host_ok) {
+        LOG_W(TAG, "⚠️ Rejected request with unexpected Host: %s", host);
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Invalid Host header");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    return ESP_OK;
+}
+
+/**
+ * @brief Read a complete request body into a newly allocated buffer.
+ *
+ * httpd_req_recv() returns at most one TCP segment, so a single call can
+ * truncate the body. This loops until content_len bytes have been read.
+ * On failure the HTTP error response has already been sent.
+ *
+ * @param req       Request to read from
+ * @param max_len   Largest body accepted
+ * @param out_body  Receives a NUL-terminated buffer the caller must free()
+ * @return ESP_OK on success
+ */
+static esp_err_t recv_request_body(httpd_req_t *req, size_t max_len, char **out_body) {
+    *out_body = NULL;
+
+    size_t content_len = req->content_len;
+    if (content_len == 0 || content_len > max_len) {
+        LOG_E(TAG, "❌ Invalid content length: %zu (max: %zu)", content_len, max_len);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid content length");
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    char *content = malloc(content_len + 1);
+    if (!content) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
+        return ESP_ERR_NO_MEM;
+    }
+
+    size_t total_received = 0;
+    while (total_received < content_len) {
+        int received = httpd_req_recv(req, content + total_received,
+                                      content_len - total_received);
+        if (received == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;  // recv_wait_timeout already bounds how long this can last
+        }
+        if (received <= 0) {
+            LOG_E(TAG, "❌ Body receive failed after %zu of %zu bytes",
+                  total_received, content_len);
+            free(content);
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Failed to receive data");
+            return ESP_ERR_INVALID_STATE;
+        }
+        total_received += (size_t)received;
+    }
+
+    content[total_received] = '\0';
+    LOG_I(TAG, "📥 Received request body (%zu bytes)", total_received);
+
+    *out_body = content;
+    return ESP_OK;
+}
+
+/**
+ * @brief Read and parse a JSON object body in one step.
+ *
+ * On failure the HTTP error response has already been sent.
+ *
+ * @param out_json Receives a cJSON object the caller must cJSON_Delete()
+ */
+static esp_err_t recv_json_object_body(httpd_req_t *req, size_t max_len, cJSON **out_json) {
+    *out_json = NULL;
+
+    char *content = NULL;
+    esp_err_t ret = recv_request_body(req, max_len, &content);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+
+    cJSON *json = cJSON_Parse(content);
+    free(content);
+
+    if (!json || !cJSON_IsObject(json)) {
+        if (json) cJSON_Delete(json);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON format");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    *out_json = json;
+    return ESP_OK;
+}
+
+// =============================================================================
 // HTTP REQUEST HANDLERS
 // =============================================================================
 
@@ -1418,7 +1537,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `</div>`;\n"
 "\n"
 "const enabledCount = this.state.displayedPids.length;\n"
-"const totalCount = this.state.allPids.filter(p => p.isSupported !== false).length;\n"
+"const totalCount = this.state.allPids.length;\n"
 "\n"
 "html += `<div class=\"quick-stats\">`;\n"
 "html += `<div class=\"stat-card\">`;\n"
@@ -1572,10 +1691,10 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "\n"
 "renderMobileAddPids() {\n"
 "const displayedPidNumbers = this.state.displayedPids.map(p => p.pidNumber);\n"
+"// Every PID stays selectable: isSupported only becomes true once the vehicle\n"
+"// has answered that PID, which cannot happen before it is on the display list\n"
 "const availableToAdd = this.state.allPids.filter(p => {\n"
-"const notDisplayed = !displayedPidNumbers.includes(p.requestPid);\n"
-"const isSupported = p.isSupported !== false;\n"
-"return notDisplayed && isSupported;\n"
+"return !displayedPidNumbers.includes(p.requestPid);\n"
 "});\n"
 "\n"
 "let html = `<div class=\"mobile-add-pids\">`;\n"
@@ -1589,7 +1708,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `<div class=\"pids-grid\">`;\n"
 "availableToAdd.forEach(pid => {\n"
 "html += `<div class=\"add-pid-card\" onclick=\"configApp.addPid('${pid.requestPid}')\">`;\n"
-"html += `<div class=\"add-pid-code\">${pid.requestPid}</div>`;\n"
+"html += `<div class=\"add-pid-code\">${pid.requestPid}${pid.isSupported ? ' ✓' : ''}</div>`;\n"
 "html += `<div class=\"add-pid-name\">${pid.name || 'Unknown'}</div>`;\n"
 "html += `<div class=\"add-pid-unit\">${pid.unit || ''}</div>`;\n"
 "html += `</div>`;\n"
@@ -1599,7 +1718,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `<div class=\"no-more-pids\">`;\n"
 "html += `<div class=\"empty-icon\">📊</div>`;\n"
 "html += `<h3>All Available PIDs Added!</h3>`;\n"
-"html += `<p>You've added all supported PIDs to your display list.</p>`;\n"
+"html += `<p>You've added every PID from the table to your display list.</p>`;\n"
 "html += `</div>`;\n"
 "}\n"
 "\n"
@@ -2419,7 +2538,6 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "</html>";
     
     httpd_resp_set_type(req, "text/html");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     return httpd_resp_send(req, html_content, HTTPD_RESP_USE_STRLEN);
 }
 
@@ -2428,39 +2546,18 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
  */
 static esp_err_t api_save_config_handler(httpd_req_t *req) {
     LOG_I(TAG, "📡 API request: save configuration");
-    
-    size_t recv_size = req->content_len;
-    if (recv_size == 0 || recv_size > 16384) {
-        LOG_E(TAG, "❌ Invalid content length: %zu", recv_size);
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid content length");
-        return ESP_ERR_INVALID_SIZE;
+
+    esp_err_t origin_ret = verify_request_origin(req);
+    if (origin_ret != ESP_OK) {
+        return origin_ret;
     }
-    
-    char *content = malloc(recv_size + 1);
-    if (!content) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
-        return ESP_ERR_NO_MEM;
+
+    cJSON *json = NULL;
+    esp_err_t recv_ret = recv_json_object_body(req, 16384, &json);
+    if (recv_ret != ESP_OK) {
+        return recv_ret;
     }
-    
-    int received = httpd_req_recv(req, content, recv_size);
-    if (received <= 0) {
-        free(content);
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Failed to receive data");
-        return ESP_ERR_INVALID_STATE;
-    }
-    
-    content[received] = '\0';
-    LOG_I(TAG, "📥 Received configuration data (%d bytes)", received);
-    
-    cJSON *json = cJSON_Parse(content);
-    free(content);
-    
-    if (!json || !cJSON_IsObject(json)) {  // Fixed: expect object, not array
-        if (json) cJSON_Delete(json);
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON format");
-        return ESP_ERR_INVALID_STATE;
-    }
-    
+
     // Extract displayedPids array from the object
     cJSON *displayed_pids = cJSON_GetObjectItem(json, "displayedPids");
     if (!displayed_pids || !cJSON_IsArray(displayed_pids)) {
@@ -2493,7 +2590,6 @@ static esp_err_t api_save_config_handler(httpd_req_t *req) {
     }
     
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     esp_err_t send_ret = httpd_resp_send(req, json_string, strlen(json_string));
     
     free(json_string);
@@ -2505,6 +2601,11 @@ static esp_err_t api_save_config_handler(httpd_req_t *req) {
  */
 static esp_err_t api_save_current_device_handler(httpd_req_t *req) {
     LOG_I(TAG, "📡 API request: save current device");
+
+    esp_err_t origin_ret = verify_request_origin(req);
+    if (origin_ret != ESP_OK) {
+        return origin_ret;
+    }
 
     // Capture return value and check for errors
     esp_err_t save_result = save_current_device_to_config();
@@ -2547,7 +2648,6 @@ static esp_err_t api_save_current_device_handler(httpd_req_t *req) {
     }
 
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
 
     // Set appropriate HTTP status code for errors
     if (save_result != ESP_OK) {
@@ -2565,6 +2665,11 @@ static esp_err_t api_save_current_device_handler(httpd_req_t *req) {
  */
 static esp_err_t api_clear_current_device_handler(httpd_req_t *req) {
     LOG_I(TAG, "📡 API request: clear current device");
+
+    esp_err_t origin_ret = verify_request_origin(req);
+    if (origin_ret != ESP_OK) {
+        return origin_ret;
+    }
 
     esp_err_t ret = config_clear_device_only();  // Clear device only, preserve PIDs
     
@@ -2586,7 +2691,6 @@ static esp_err_t api_clear_current_device_handler(httpd_req_t *req) {
     }
     
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     esp_err_t send_ret = httpd_resp_send(req, json_string, strlen(json_string));
     
     free(json_string);
@@ -2598,6 +2702,11 @@ static esp_err_t api_clear_current_device_handler(httpd_req_t *req) {
  */
 static esp_err_t api_clear_all_config_handler(httpd_req_t *req) {
     LOG_I(TAG, "📡 API request: clear all configuration");
+
+    esp_err_t origin_ret = verify_request_origin(req);
+    if (origin_ret != ESP_OK) {
+        return origin_ret;
+    }
 
     cJSON *response = cJSON_CreateObject();
 
@@ -2623,7 +2732,6 @@ static esp_err_t api_clear_all_config_handler(httpd_req_t *req) {
     }
     
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     esp_err_t send_ret = httpd_resp_send(req, json_string, strlen(json_string));
     
     free(json_string);
@@ -2632,24 +2740,26 @@ static esp_err_t api_clear_all_config_handler(httpd_req_t *req) {
 
 
 /**
- * @brief Get supported PIDs (limited for stability)
+ * @brief Get the full PID table for the configuration UI
  */
 static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
     LOG_I(TAG, "📡 API request: supported PIDs");
-    
+
     // Add request validation
     if (!req) {
         LOG_E(TAG, "❌ Invalid request");
         return ESP_ERR_INVALID_ARG;
     }
-    
-    // Limit PID count to prevent memory issues
+
+    // The UI needs the whole table to let the user pick from it. The JSON tree
+    // and its serialization land in PSRAM (CONFIG_SPIRAM_USE_MALLOC), so the
+    // full list is affordable here.
     size_t total_pid_count = obd2_get_pid_count();
-    const size_t MAX_PIDS_FOR_WEB = 10; // Limit to prevent socket issues
+    size_t listed_count = 0;
     size_t supported_count = 0;
-    
-    LOG_I(TAG, "📊 Limiting PIDs for stability (showing %zu of %zu total)", MAX_PIDS_FOR_WEB, total_pid_count);
-    
+
+    LOG_I(TAG, "📊 Building PID list (%zu entries)", total_pid_count);
+
     cJSON *response = cJSON_CreateObject();
     if (!response) {
         LOG_E(TAG, "❌ Failed to create JSON response object");
@@ -2664,33 +2774,34 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "JSON array creation failed");
         return ESP_ERR_NO_MEM;
     }
-    if (MAX_PIDS_FOR_WEB > 0) {
-        // Show limited PIDs to prevent memory/socket issues
+    {
         pid_info_t *pid = NULL;
         for (size_t i = 0; i < total_pid_count; i++) {
             pid = obd2_get_pid_info(i);
-            if (strcmp(pid->request_pid,"0100") == 0 ||
-                strcmp(pid->request_pid,"0120") == 0 ||
-                strcmp(pid->request_pid,"0140") == 0 ||
-                strcmp(pid->request_pid,"0160") == 0) {
-                continue;
-            }
-            bool is_supported = true;
-            pid->is_supported = true;
-            
-            if (is_supported) supported_count++;
-            
-            if (!pid->request_pid || !pid->response_pid) {
+            if (!pid || !pid->request_pid || !pid->response_pid) {
                 LOG_D(TAG, "Skipping PID %zu due to missing request/response", i);
                 continue;
             }
-            
+
+            // Support-discovery PIDs are an implementation detail, not selectable
+            if (strcmp(pid->request_pid, "0100") == 0 ||
+                strcmp(pid->request_pid, "0120") == 0 ||
+                strcmp(pid->request_pid, "0140") == 0 ||
+                strcmp(pid->request_pid, "0160") == 0) {
+                continue;
+            }
+
+            // Report support status, never assign it - obd2.c owns that flag and
+            // sets it from the vehicle's actual responses
+            listed_count++;
+            if (pid->is_supported) supported_count++;
+
             cJSON *pid_obj = cJSON_CreateObject();
             if (!pid_obj) {
                 LOG_W(TAG, "⚠️ Failed to create PID object for index %zu", i);
                 continue; // Skip this PID but continue with others
             }
-            
+
             // Add basic PID information
             cJSON_AddNumberToObject(pid_obj, "id", i);
             cJSON_AddStringToObject(pid_obj, "requestPid", pid->request_pid);
@@ -2713,16 +2824,18 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
         }
         
         LOG_I(TAG, "📋 PID Summary for web interface:");
-        LOG_I(TAG, "   Supported PIDs: %zu", supported_count);
-        LOG_I(TAG, "   Total available: %zu", total_pid_count);
+        LOG_I(TAG, "   Listed PIDs: %zu", listed_count);
+        LOG_I(TAG, "   Confirmed supported by vehicle: %zu", supported_count);
+        LOG_I(TAG, "   Total in table: %zu", total_pid_count);
     }
-    
+
     cJSON_AddItemToObject(response, "pids", pids_array);
     cJSON_AddNumberToObject(response, "totalSupported", supported_count);
     cJSON_AddNumberToObject(response, "actualTotalPids", total_pid_count);
-    cJSON_AddBoolToObject(response, "limited", (total_pid_count > MAX_PIDS_FOR_WEB));
-    
-    char *json_string = cJSON_Print(response);
+    cJSON_AddNumberToObject(response, "listedPids", listed_count);
+
+    // Unformatted output roughly halves the payload for a 176-entry table
+    char *json_string = cJSON_PrintUnformatted(response);
     cJSON_Delete(response);
     
     if (!json_string) {
@@ -2736,7 +2849,6 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
     
     // Set response headers
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
     
     esp_err_t send_ret = httpd_resp_send(req, json_string, json_len);
@@ -2744,7 +2856,7 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
     free(json_string);
     
     if (send_ret == ESP_OK) {
-        LOG_I(TAG, "✅ PIDs sent successfully (%zu shown, %zu total)", total_pid_count, total_pid_count);
+        LOG_I(TAG, "✅ PIDs sent successfully (%zu listed, %zu total)", listed_count, total_pid_count);
     } else {
         LOG_E(TAG, "❌ Failed to send PIDs response: %s", esp_err_to_name(send_ret));
     }
@@ -2785,13 +2897,13 @@ static esp_err_t api_displayed_pids_handler(httpd_req_t *req) {
         return ESP_ERR_NO_MEM;
     }
     
-    // Use getter functions for clean access
-    uint8_t display_count = config_get_display_list_count();
-    const pid_display_config_t* display_list = config_get_display_list();
-    
+    // Snapshot the list so it cannot change while this response is built
+    pid_display_config_t display_list[MAX_PID_LIST_SIZE];
+    uint8_t display_count = config_get_display_list_snapshot(display_list, MAX_PID_LIST_SIZE);
+
     uint8_t pids_added = 0;
-    
-    if (display_list && display_count > 0) {
+
+    if (display_count > 0) {
         LOG_I(TAG, "📊 Processing %d configured display PIDs", display_count);
         
         for (int i = 0; i < display_count; i++) {
@@ -2840,7 +2952,6 @@ static esp_err_t api_displayed_pids_handler(httpd_req_t *req) {
     }
     
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
     esp_err_t ret = httpd_resp_send(req, json_string, strlen(json_string));
     
@@ -2926,7 +3037,6 @@ static esp_err_t api_device_info_handler(httpd_req_t *req) {
     }
     
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
     esp_err_t ret = httpd_resp_send(req, json_string, strlen(json_string));
     
@@ -2946,37 +3056,18 @@ static esp_err_t api_device_info_handler(httpd_req_t *req) {
  */
 static esp_err_t api_add_custom_pid_handler(httpd_req_t *req) {
     LOG_I(TAG, "📡 API request: add custom PID");
-    
-    size_t recv_size = req->content_len;
-    if (recv_size == 0 || recv_size > 8192) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid content length");
-        return ESP_ERR_INVALID_SIZE;
+
+    esp_err_t origin_ret = verify_request_origin(req);
+    if (origin_ret != ESP_OK) {
+        return origin_ret;
     }
-    
-    char *content = malloc(recv_size + 1);
-    if (!content) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
-        return ESP_ERR_NO_MEM;
+
+    cJSON *json = NULL;
+    esp_err_t recv_ret = recv_json_object_body(req, 8192, &json);
+    if (recv_ret != ESP_OK) {
+        return recv_ret;
     }
-    
-    int received = httpd_req_recv(req, content, recv_size);
-    if (received <= 0) {
-        free(content);
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Failed to receive data");
-        return ESP_ERR_INVALID_STATE;
-    }
-    
-    content[received] = '\0';
-    
-    cJSON *json = cJSON_Parse(content);
-    free(content);
-    
-    if (!json || !cJSON_IsObject(json)) {
-        if (json) cJSON_Delete(json);
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON format");
-        return ESP_ERR_INVALID_STATE;
-    }
-    
+
     // Extract custom PID data and add to system
     esp_err_t ret = config_add_custom_pid(json);
     
@@ -3001,7 +3092,6 @@ static esp_err_t api_add_custom_pid_handler(httpd_req_t *req) {
     }
     
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     esp_err_t send_ret = httpd_resp_send(req, json_string, strlen(json_string));
     
     free(json_string);
@@ -3010,37 +3100,18 @@ static esp_err_t api_add_custom_pid_handler(httpd_req_t *req) {
 
 static esp_err_t api_delete_custom_pid_handler(httpd_req_t *req) {
     LOG_I(TAG, "📡 API request: delete custom PID");
-    
-    size_t recv_size = req->content_len;
-    if (recv_size == 0 || recv_size > 1024) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid content length");
-        return ESP_ERR_INVALID_SIZE;
+
+    esp_err_t origin_ret = verify_request_origin(req);
+    if (origin_ret != ESP_OK) {
+        return origin_ret;
     }
-    
-    char *content = malloc(recv_size + 1);
-    if (!content) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
-        return ESP_ERR_NO_MEM;
+
+    cJSON *json = NULL;
+    esp_err_t recv_ret = recv_json_object_body(req, 1024, &json);
+    if (recv_ret != ESP_OK) {
+        return recv_ret;
     }
-    
-    int received = httpd_req_recv(req, content, recv_size);
-    if (received <= 0) {
-        free(content);
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Failed to receive data");
-        return ESP_ERR_INVALID_STATE;
-    }
-    
-    content[received] = '\0';
-    
-    cJSON *json = cJSON_Parse(content);
-    free(content);
-    
-    if (!json || !cJSON_IsObject(json)) {
-        if (json) cJSON_Delete(json);
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON format");
-        return ESP_ERR_INVALID_STATE;
-    }
-    
+
     cJSON *pid_id = cJSON_GetObjectItem(json, "pidId");
     if (!pid_id || !cJSON_IsString(pid_id)) {
         cJSON_Delete(json);
@@ -3071,7 +3142,6 @@ static esp_err_t api_delete_custom_pid_handler(httpd_req_t *req) {
     }
     
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     esp_err_t send_ret = httpd_resp_send(req, json_string, strlen(json_string));
     
     free(json_string);
@@ -3080,37 +3150,18 @@ static esp_err_t api_delete_custom_pid_handler(httpd_req_t *req) {
 
 static esp_err_t api_update_custom_pid_handler(httpd_req_t *req) {
     LOG_I(TAG, "📡 API request: update custom PID");
-    
-    size_t recv_size = req->content_len;
-    if (recv_size == 0 || recv_size > 8192) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid content length");
-        return ESP_ERR_INVALID_SIZE;
+
+    esp_err_t origin_ret = verify_request_origin(req);
+    if (origin_ret != ESP_OK) {
+        return origin_ret;
     }
-    
-    char *content = malloc(recv_size + 1);
-    if (!content) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Memory allocation failed");
-        return ESP_ERR_NO_MEM;
+
+    cJSON *json = NULL;
+    esp_err_t recv_ret = recv_json_object_body(req, 8192, &json);
+    if (recv_ret != ESP_OK) {
+        return recv_ret;
     }
-    
-    int received = httpd_req_recv(req, content, recv_size);
-    if (received <= 0) {
-        free(content);
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Failed to receive data");
-        return ESP_ERR_INVALID_STATE;
-    }
-    
-    content[received] = '\0';
-    
-    cJSON *json = cJSON_Parse(content);
-    free(content);
-    
-    if (!json || !cJSON_IsObject(json)) {
-        if (json) cJSON_Delete(json);
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON format");
-        return ESP_ERR_INVALID_STATE;
-    }
-    
+
     // Update custom PID
     esp_err_t ret = config_update_custom_pid(json);
     
@@ -3135,7 +3186,6 @@ static esp_err_t api_update_custom_pid_handler(httpd_req_t *req) {
     }
     
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     esp_err_t send_ret = httpd_resp_send(req, json_string, strlen(json_string));
 
     free(json_string);
@@ -3228,20 +3278,15 @@ static esp_err_t api_logs_status_handler(httpd_req_t *req) {
 static esp_err_t api_logs_enable_handler(httpd_req_t *req) {
     LOG_I(TAG, "🔧 API: Logger enable/disable requested");
 
-    // Read request body
-    char content[64];
-    int received = httpd_req_recv(req, content, sizeof(content) - 1);
-    if (received <= 0) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "No content received");
-        return ESP_FAIL;
+    esp_err_t origin_ret = verify_request_origin(req);
+    if (origin_ret != ESP_OK) {
+        return origin_ret;
     }
-    content[received] = '\0';
 
-    // Parse JSON
-    cJSON *root = cJSON_Parse(content);
-    if (!root) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
-        return ESP_FAIL;
+    cJSON *root = NULL;
+    esp_err_t recv_ret = recv_json_object_body(req, 256, &root);
+    if (recv_ret != ESP_OK) {
+        return recv_ret;
     }
 
     cJSON *enabled_item = cJSON_GetObjectItem(root, "enabled");
@@ -3272,6 +3317,11 @@ static esp_err_t api_logs_enable_handler(httpd_req_t *req) {
  */
 static esp_err_t api_logs_clear_handler(httpd_req_t *req) {
     LOG_I(TAG, "🗑️ API: Clear logs requested");
+
+    esp_err_t origin_ret = verify_request_origin(req);
+    if (origin_ret != ESP_OK) {
+        return origin_ret;
+    }
 
     esp_err_t ret = logger_clear();
 
@@ -3320,133 +3370,41 @@ esp_err_t web_server_start(void) {
         return ret;
     }
     
-    // Register enhanced URI handlers with error handling
-    httpd_uri_t config_page = {
-        .uri = "/",
-        .method = HTTP_GET,
-        .handler = config_page_handler,
-        .user_ctx = NULL
+    // Register every URI handler, failing the whole start-up if any one of
+    // them does not register - a server missing an endpoint silently is worse
+    // than one that refuses to come up
+    static const httpd_uri_t uri_handlers[] = {
+        { .uri = "/",                        .method = HTTP_GET,  .handler = config_page_handler },
+        { .uri = "/api/device-info",         .method = HTTP_GET,  .handler = api_device_info_handler },
+        { .uri = "/api/all-pids",            .method = HTTP_GET,  .handler = api_supported_pids_handler },
+        { .uri = "/api/displayed-pids",      .method = HTTP_GET,  .handler = api_displayed_pids_handler },
+        { .uri = "/api/config/save",         .method = HTTP_POST, .handler = api_save_config_handler },
+        { .uri = "/api/save-current-device", .method = HTTP_POST, .handler = api_save_current_device_handler },
+        { .uri = "/api/clear-current-device",.method = HTTP_POST, .handler = api_clear_current_device_handler },
+        { .uri = "/api/clear-all-config",    .method = HTTP_POST, .handler = api_clear_all_config_handler },
+        { .uri = "/api/add-custom-pid",      .method = HTTP_POST, .handler = api_add_custom_pid_handler },
+        { .uri = "/api/delete-custom-pid",   .method = HTTP_POST, .handler = api_delete_custom_pid_handler },
+        { .uri = "/api/update-custom-pid",   .method = HTTP_POST, .handler = api_update_custom_pid_handler },
+        { .uri = "/api/logs",                .method = HTTP_GET,  .handler = api_logs_download_handler },
+        { .uri = "/api/logs/status",         .method = HTTP_GET,  .handler = api_logs_status_handler },
+        { .uri = "/api/logs/enable",         .method = HTTP_POST, .handler = api_logs_enable_handler },
+        { .uri = "/api/logs/clear",          .method = HTTP_POST, .handler = api_logs_clear_handler },
     };
-    ret = httpd_register_uri_handler(http_server, &config_page);
-    if (ret != ESP_OK) {
-        LOG_E(TAG, "❌ Failed to register root handler");
-        httpd_stop(http_server);
-        return ret;
+
+    const size_t handler_count = sizeof(uri_handlers) / sizeof(uri_handlers[0]);
+    _Static_assert(sizeof(uri_handlers) / sizeof(uri_handlers[0]) <= 20,
+                   "uri_handlers exceeds config.max_uri_handlers");
+
+    for (size_t i = 0; i < handler_count; i++) {
+        ret = httpd_register_uri_handler(http_server, &uri_handlers[i]);
+        if (ret != ESP_OK) {
+            LOG_E(TAG, "❌ Failed to register handler %s: %s",
+                  uri_handlers[i].uri, esp_err_to_name(ret));
+            httpd_stop(http_server);
+            http_server = NULL;
+            return ret;
+        }
     }
-    
-       
-    httpd_uri_t api_device_info = {
-        .uri = "/api/device-info",
-        .method = HTTP_GET,
-        .handler = api_device_info_handler,
-        .user_ctx = NULL
-    };
-    httpd_register_uri_handler(http_server, &api_device_info);
-    
-    httpd_uri_t api_supported_pids = {
-        .uri = "/api/all-pids",
-        .method = HTTP_GET,
-        .handler = api_supported_pids_handler,
-        .user_ctx = NULL
-    };
-    httpd_register_uri_handler(http_server, &api_supported_pids);
-
-    httpd_uri_t api_displayed_pids = {
-        .uri = "/api/displayed-pids",
-        .method = HTTP_GET,
-        .handler = api_displayed_pids_handler,
-        .user_ctx = NULL
-    };
-    httpd_register_uri_handler(http_server, &api_displayed_pids);
-    
-    httpd_uri_t api_save_config = {
-        .uri = "/api/config/save",
-        .method = HTTP_POST,
-        .handler = api_save_config_handler,
-        .user_ctx = NULL
-    };
-    httpd_register_uri_handler(http_server, &api_save_config);
-    
-    httpd_uri_t api_save_current_device = {
-        .uri = "/api/save-current-device",
-        .method = HTTP_POST,
-        .handler = api_save_current_device_handler,
-        .user_ctx = NULL
-    };
-    httpd_register_uri_handler(http_server, &api_save_current_device);
-    
-    httpd_uri_t api_clear_current_device = {
-        .uri = "/api/clear-current-device",
-        .method = HTTP_POST,
-        .handler = api_clear_current_device_handler,
-        .user_ctx = NULL
-    };
-    httpd_register_uri_handler(http_server, &api_clear_current_device);
-    
-    httpd_uri_t api_clear_all_config = {
-        .uri = "/api/clear-all-config",
-        .method = HTTP_POST,
-        .handler = api_clear_all_config_handler,
-        .user_ctx = NULL
-    };
-    httpd_register_uri_handler(http_server, &api_clear_all_config);
-    
-    httpd_uri_t api_add_custom_pid = {
-        .uri = "/api/add-custom-pid",
-        .method = HTTP_POST,
-        .handler = api_add_custom_pid_handler,
-        .user_ctx = NULL
-    };
-    httpd_register_uri_handler(http_server, &api_add_custom_pid);
-
-    httpd_uri_t api_delete_custom_pid = {
-    .uri = "/api/delete-custom-pid",
-    .method = HTTP_POST,
-    .handler = api_delete_custom_pid_handler,
-    .user_ctx = NULL
-    };
-    httpd_register_uri_handler(http_server, &api_delete_custom_pid);
-
-    httpd_uri_t api_update_custom_pid = {
-    .uri = "/api/update-custom-pid",
-    .method = HTTP_POST,
-    .handler = api_update_custom_pid_handler,
-    .user_ctx = NULL
-    };
-    httpd_register_uri_handler(http_server, &api_update_custom_pid);
-
-    // Logger API endpoints
-    httpd_uri_t api_logs_download = {
-        .uri = "/api/logs",
-        .method = HTTP_GET,
-        .handler = api_logs_download_handler,
-        .user_ctx = NULL
-    };
-    httpd_register_uri_handler(http_server, &api_logs_download);
-
-    httpd_uri_t api_logs_status = {
-        .uri = "/api/logs/status",
-        .method = HTTP_GET,
-        .handler = api_logs_status_handler,
-        .user_ctx = NULL
-    };
-    httpd_register_uri_handler(http_server, &api_logs_status);
-
-    httpd_uri_t api_logs_enable = {
-        .uri = "/api/logs/enable",
-        .method = HTTP_POST,
-        .handler = api_logs_enable_handler,
-        .user_ctx = NULL
-    };
-    httpd_register_uri_handler(http_server, &api_logs_enable);
-
-    httpd_uri_t api_logs_clear = {
-        .uri = "/api/logs/clear",
-        .method = HTTP_POST,
-        .handler = api_logs_clear_handler,
-        .user_ctx = NULL
-    };
-    httpd_register_uri_handler(http_server, &api_logs_clear);
 
     server_running = true;
     LOG_I(TAG, "✅ Enhanced web server started successfully");

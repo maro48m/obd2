@@ -85,6 +85,121 @@ static int targeted_gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt
 
 static void service_discovery_timeout_callback(TimerHandle_t timer);
 
+// =============================================================================
+// DEFERRED RETRIES
+// Most callers run in the NimBLE host task (GAP/GATT callbacks), where
+// vTaskDelay would stall every BLE event. Retries are scheduled on a one-shot
+// timer instead; the latest request replaces a pending one.
+// =============================================================================
+
+#define DIRECT_CONNECT_RETRY_MS   5000  // Saved device not reachable
+#define SCAN_RESTART_EMPTY_MS     5000  // Scan finished without ELM327 candidates
+#define SCAN_RESTART_SEQUENCE_MS  3000  // restart_scan_sequence()
+#define DISCONNECT_RECONNECT_MS   2000  // Saved device dropped an established link
+#define VALIDATION_RECONNECT_MS   1000  // Saved device failed validation, no link to drop
+#define SCAN_START_RETRY_MS       2000  // ble_gap_disc() refused to start
+#define NEXT_DEVICE_DELAY_MS       100  // Pause before testing the next scan candidate
+#define NEXT_SERVICE_DELAY_MS      100  // Pause after a failed characteristic discovery
+#define CONNECT_SELECTED_DELAY_MS  200  // Let test links finish terminating first
+
+typedef enum {
+    BLE_RETRY_NONE = 0,
+    BLE_RETRY_DIRECT_CONNECT,
+    BLE_RETRY_SCAN,
+    BLE_RETRY_NEXT_DEVICE,       // test_next_device()
+    BLE_RETRY_NEXT_SERVICE,      // process_next_service_discovery(ble_retry_conn_handle)
+    BLE_RETRY_CONNECT_SELECTED,  // first connection to the device picked after scanning
+} ble_retry_action_t;
+
+static TimerHandle_t ble_retry_timer = NULL;
+static volatile ble_retry_action_t ble_retry_action = BLE_RETRY_NONE;
+static volatile uint16_t ble_retry_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+
+static void ble_retry_timer_callback(TimerHandle_t timer) {
+    (void)timer;
+    ble_retry_action_t action = ble_retry_action;
+    uint16_t conn_handle = ble_retry_conn_handle;
+    ble_retry_action = BLE_RETRY_NONE;
+
+    switch (action) {
+        case BLE_RETRY_NEXT_DEVICE:
+            // Only meaningful while still walking the scan candidates
+            if (!using_saved_device) {
+                test_next_device();
+            }
+            break;
+
+        case BLE_RETRY_NEXT_SERVICE:
+            // The link may have dropped meanwhile; the disconnect path handles that
+            if (conn_handle != BLE_HS_CONN_HANDLE_NONE && conn_handle == current_conn_handle) {
+                process_next_service_discovery(conn_handle);
+            }
+            break;
+
+        case BLE_RETRY_CONNECT_SELECTED:
+            if (!using_saved_device) {
+                return;
+            }
+            if (!start_direct_connection(&saved_device_config)) {
+                LOG_E(TAG, "❌ Failed to start connection to selected device");
+                // Not a saved device yet - fall back to scanning (replaces the
+                // direct-connect retry start_direct_connection() just scheduled)
+                using_saved_device = false;
+                restart_scan_sequence();
+            }
+            break;
+
+        case BLE_RETRY_DIRECT_CONNECT:
+            // Config may have been cleared (and scanning started) meanwhile
+            if (!using_saved_device) {
+                return;
+            }
+            current_state = BLE_STATE_IDLE;
+            direct_connection_attempts = 0;  // Reset to avoid overflow
+            // On failure start_direct_connection() schedules the next retry itself
+            start_direct_connection(&saved_device_config);
+            break;
+
+        case BLE_RETRY_SCAN:
+            start_ble_scanning();  // No-op while the WiFi config mode is active
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void schedule_ble_retry_for(ble_retry_action_t action, uint32_t delay_ms,
+                                   uint16_t conn_handle) {
+    if (!ble_retry_timer) {
+        ble_retry_timer = xTimerCreate("ble_retry", pdMS_TO_TICKS(delay_ms),
+                                       pdFALSE, NULL, ble_retry_timer_callback);
+        if (!ble_retry_timer) {
+            LOG_E(TAG, "❌ Failed to create BLE retry timer - retry dropped");
+            return;
+        }
+    }
+
+    ble_retry_conn_handle = conn_handle;
+    ble_retry_action = action;
+    // xTimerChangePeriod also (re)starts the timer
+    if (xTimerChangePeriod(ble_retry_timer, pdMS_TO_TICKS(delay_ms), 0) != pdPASS) {
+        LOG_E(TAG, "❌ Failed to start BLE retry timer - retry dropped");
+        ble_retry_action = BLE_RETRY_NONE;
+    }
+}
+
+static void schedule_ble_retry(ble_retry_action_t action, uint32_t delay_ms) {
+    schedule_ble_retry_for(action, delay_ms, BLE_HS_CONN_HANDLE_NONE);
+}
+
+static void cancel_ble_retry(void) {
+    ble_retry_action = BLE_RETRY_NONE;
+    if (ble_retry_timer && xTimerIsTimerActive(ble_retry_timer)) {
+        xTimerStop(ble_retry_timer, 0);
+    }
+}
+
 
 static void create_service_discovery_timer(void) {
     if (!service_discovery_timer) {
@@ -164,6 +279,8 @@ bool ble_connect_to_saved_device(void) {
     LOG_I(TAG, "   Response Char: %s", config->response_char_uuid);
     LOG_I(TAG, "   Response Method: %s", config_response_method_to_string(config->response_method));
     #endif
+    cancel_ble_retry();  // A fresh connection supersedes any pending retry
+
     // Copy configuration for use during connection
     memcpy(&saved_device_config, config, sizeof(device_config_t));
     using_saved_device = true;
@@ -241,22 +358,8 @@ static void handle_direct_connection_failure(void) {
     LOG_I(TAG, "   💡 This will continue until device is found or config is cleared");
     LOG_I(TAG, "   🖱️ Long press (3s) to clear config if you want to scan for other devices");
     #endif
-    // Wait before retry
-    vTaskDelay(pdMS_TO_TICKS(5000));
-    
-    // Reset connection state and try again
     current_state = BLE_STATE_IDLE;
-    direct_connection_attempts = 0; // Reset attempts to avoid overflow
-    
-    // Start fresh connection attempt
-    if (!start_direct_connection(&saved_device_config)) {
-        #if BLE_VERBOSE_LOGS > 0 
-        LOG_E(TAG, "❌ Failed to restart connection attempt");
-        #endif
-        // Even if restart fails, wait and try again
-        vTaskDelay(pdMS_TO_TICKS(2000));
-        start_direct_connection(&saved_device_config);
-    }
+    schedule_ble_retry(BLE_RETRY_DIRECT_CONNECT, DIRECT_CONNECT_RETRY_MS);
 }
 
 static int targeted_gatt_disc_chr_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
@@ -1002,9 +1105,8 @@ void process_next_service_discovery(uint16_t conn_handle) {
         // Mark as discovered (failed) and move to next
         service->discovered = true;
         current_service_discovery++;
-        
-        vTaskDelay(pdMS_TO_TICKS(100));
-        process_next_service_discovery(conn_handle);
+
+        schedule_ble_retry_for(BLE_RETRY_NEXT_SERVICE, NEXT_SERVICE_DELAY_MS, conn_handle);
     } else {
         #if BLE_VERBOSE_LOGS == 2
         LOG_I(TAG, "✅ Characteristic discovery initiated successfully");
@@ -1081,8 +1183,7 @@ void ble_set_elm327_validated(uint16_t conn_handle, bool is_elm327) {
                 // The disconnect event will trigger reconnection
             } else {
                 // No connection, just retry
-                vTaskDelay(pdMS_TO_TICKS(1000));
-                start_direct_connection(&saved_device_config);
+                schedule_ble_retry(BLE_RETRY_DIRECT_CONNECT, VALIDATION_RECONNECT_MS);
             }
         } else {
             // Normal discovery mode - try next device
@@ -1166,16 +1267,19 @@ esp_err_t ble_write_characteristic(uint16_t conn_handle, uint16_t char_handle,
     #endif
     
     // Log data being written (safely)
+    #if BLE_VERBOSE_LOGS > 0
     if (len > 0 && data) {
-        char hex_str[len * 3 + 1];
-        for (int i = 0; i < len && i < 20; i++) { // Limit to first 20 bytes
+        #define BLE_LOG_MAX_BYTES 20
+        char hex_str[BLE_LOG_MAX_BYTES * 3 + 1];  // Fixed size - len is attacker/peer controlled
+        int log_len = (len < BLE_LOG_MAX_BYTES) ? len : BLE_LOG_MAX_BYTES;
+        for (int i = 0; i < log_len; i++) {
             sprintf(&hex_str[i * 3], "%02X ", data[i]);
         }
-        hex_str[len * 3] = '\0';
-        #if BLE_VERBOSE_LOGS > 0
-        LOG_I(TAG, "  Data: %s%s", hex_str, len > 20 ? "..." : "");
-        #endif
+        hex_str[log_len * 3] = '\0';  // Terminate after what was actually written
+        LOG_I(TAG, "  Data: %s%s", hex_str, len > BLE_LOG_MAX_BYTES ? "..." : "");
+        #undef BLE_LOG_MAX_BYTES
     }
+    #endif
     
     // Try write without response first (faster)
     int rc = ble_gattc_write_no_rsp_flat(conn_handle, char_handle, data, len);
@@ -1230,6 +1334,11 @@ esp_err_t ble_read_characteristic(uint16_t conn_handle, uint16_t char_handle) {
 }
 
 esp_err_t ble_enable_notifications(uint16_t conn_handle, uint16_t char_handle) {
+    return ble_enable_notifications_cb(conn_handle, char_handle, NULL, NULL);
+}
+
+esp_err_t ble_enable_notifications_cb(uint16_t conn_handle, uint16_t char_handle,
+                                      ble_gatt_attr_fn *cb, void *cb_arg) {
     #if BLE_VERBOSE_LOGS == 2
     LOG_I(TAG, "📢 ENABLING NOTIFICATIONS");
     LOG_I(TAG, "  Connection handle: %d", conn_handle);
@@ -1246,8 +1355,8 @@ esp_err_t ble_enable_notifications(uint16_t conn_handle, uint16_t char_handle) {
     #endif
     // Enable notifications by writing 0x0001 to CCCD
     uint8_t notify_value[2] = {0x01, 0x00};
-    
-    int rc = ble_gattc_write_flat(conn_handle, cccd_handle, notify_value, sizeof(notify_value), NULL, NULL);
+
+    int rc = ble_gattc_write_flat(conn_handle, cccd_handle, notify_value, sizeof(notify_value), cb, cb_arg);
     
     if (rc == 0) {
         #if BLE_VERBOSE_LOGS == 2
@@ -1259,31 +1368,6 @@ esp_err_t ble_enable_notifications(uint16_t conn_handle, uint16_t char_handle) {
         LOG_E(TAG, "❌ Failed to enable notifications: %d", rc);
         #endif
         return ESP_FAIL;
-    }
-}
-
-static void reconnect_timer_callback(TimerHandle_t timer) {
-    bool *reconnection_scheduled = (bool*)pvTimerGetTimerID(timer);
-    *reconnection_scheduled = false;
-    #if BLE_VERBOSE_LOGS == 2
-    LOG_I(TAG, "🔄 EXECUTING SCHEDULED RECONNECTION");
-    #endif
-    
-    // Reset attempt counter and try again
-    direct_connection_attempts = 0;
-    if (!start_direct_connection(&saved_device_config)) {
-        #if BLE_VERBOSE_LOGS > 0
-        LOG_E(TAG, "❌ Failed to start reconnection attempt");
-        #endif
-        // Schedule another retry
-        *reconnection_scheduled = true;
-        xTimerChangePeriod(timer, pdMS_TO_TICKS(5000), 0);
-        xTimerStart(timer, 0);
-    }
-    
-    // Delete the timer if reconnection succeeded
-    if (!*reconnection_scheduled) {
-        xTimerDelete(timer, 0);
     }
 }
 
@@ -1414,8 +1498,8 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
                 LOG_W(TAG, "❌ No potential ELM327 devices found");
                 LOG_I(TAG, "🔄 Restarting scan in 5 seconds...");
                 #endif
-                vTaskDelay(pdMS_TO_TICKS(5000));
-                start_ble_scanning();
+                current_state = BLE_STATE_IDLE;
+                schedule_ble_retry(BLE_RETRY_SCAN, SCAN_RESTART_EMPTY_MS);
             }
             
             return 0;
@@ -1528,27 +1612,13 @@ int gap_event_handler(struct ble_gap_event *event, void *arg) {
                 LOG_W(TAG, "   Reason code: %d", event->disconnect.reason);
                 #endif
                 
-                // FIXED: Use task delay instead of immediate retry
-                // Schedule reconnection from a task, not interrupt context
-                static bool reconnection_scheduled = false;
-                if (!reconnection_scheduled) {
-                    reconnection_scheduled = true;
-                    // Create a one-shot timer for reconnection instead of immediate retry
-                    TimerHandle_t reconnect_timer = xTimerCreate("reconnect", 
-                                                            pdMS_TO_TICKS(2000), 
-                                                            pdFALSE, 
-                                                            &reconnection_scheduled, 
-                                                            reconnect_timer_callback);
-                    if (reconnect_timer) {
-                        xTimerStart(reconnect_timer, 0);
-                    }
-                }
+                // Reconnect from the retry timer, not from this NimBLE callback
+                current_state = BLE_STATE_IDLE;
+                schedule_ble_retry(BLE_RETRY_DIRECT_CONNECT, DISCONNECT_RECONNECT_MS);
             } else {
-                // FIXED: Schedule next device test instead of immediate call
+                // Test the next candidate after a short pause, off the NimBLE callback
                 current_test_device++;
-                // Use a small delay before testing next device
-                vTaskDelay(pdMS_TO_TICKS(100));
-                test_next_device();
+                schedule_ble_retry(BLE_RETRY_NEXT_DEVICE, NEXT_DEVICE_DELAY_MS);
             }
             
             return 0;
@@ -1585,104 +1655,6 @@ esp_err_t ble_init(void) {
     #if BLE_VERBOSE_LOGS == 2
     LOG_I(TAG, "✅ BLE module initialized successfully");
     #endif
-    return ESP_OK;
-}
-
-esp_err_t ble_deinit(void) {
-    LOG_I(TAG, "🛑 COMPLETELY DEINITIALIZING BLE MODULE");
-    
-    // 1. Stop all active BLE operations first
-    LOG_I(TAG, "   Stopping all BLE operations...");
-    
-    // Cancel scanning
-    int rc = ble_gap_disc_cancel();
-    if (rc != 0 && rc != BLE_HS_EALREADY) {
-        LOG_W(TAG, "   Scan cancel result: %d", rc);
-    }
-    
-    // Terminate any active connections
-    if (current_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-        LOG_I(TAG, "   Terminating connection (handle %d)...", current_conn_handle);
-        rc = ble_gap_terminate(current_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-        if (rc == 0) {
-            // Wait for disconnect to complete
-            vTaskDelay(pdMS_TO_TICKS(2000));
-        }
-        current_conn_handle = BLE_HS_CONN_HANDLE_NONE;
-    }
-    
-    // Stop any timers
-    if (service_discovery_timer != NULL) {
-        xTimerStop(service_discovery_timer, 0);
-        xTimerDelete(service_discovery_timer, 0);
-        service_discovery_timer = NULL;
-    }
-    
-    // 2. Stop the NimBLE port (this stops the host task)
-    LOG_I(TAG, "   Stopping NimBLE port...");
-    rc = nimble_port_stop();
-    if (rc != 0) {
-        LOG_W(TAG, "   nimble_port_stop returned: %d", rc);
-    }
-    
-    // 3. CRITICAL: Wait for the host task to actually terminate
-    LOG_I(TAG, "   Waiting for nimble_host_task to terminate...");
-    vTaskDelay(pdMS_TO_TICKS(3000));  // Give it time to stop properly
-    
-    // 4. Now safely deinitialize the stack
-    LOG_I(TAG, "   Deinitializing NimBLE stack...");
-    rc = nimble_port_deinit();
-    if (rc != 0) {
-        LOG_W(TAG, "   nimble_port_deinit returned: %d", rc);
-    }
-    
-    // 5. Deinitialize HCI layer
-    LOG_I(TAG, "   Deinitializing HCI layer...");
-    esp_err_t ret = esp_nimble_hci_deinit();
-    if (ret != ESP_OK) {
-        LOG_W(TAG, "   esp_nimble_hci_deinit returned: %s", esp_err_to_name(ret));
-    }
-    
-    // 6. Deinitialize FreeRTOS components
-    LOG_I(TAG, "   Deinitializing FreeRTOS components...");
-    nimble_port_freertos_deinit();
-    
-    // 7. Reset all state variables
-    current_state = BLE_STATE_IDLE;
-    discovered_count = 0;
-    current_test_device = 0;
-    service_queue_count = 0;
-    current_service_discovery = 0;
-    all_services_found = false;
-    
-    LOG_I(TAG, "✅ BLE module completely deinitialized");
-    return ESP_OK;
-}
-
-esp_err_t ble_reinit(void) {
-    LOG_I(TAG, "🔄 REINITIALIZING BLE MODULE FROM SCRATCH");
-    
-    // Call the original ble_init() function
-    esp_err_t ret = ble_init();
-    if (ret != ESP_OK) {
-        LOG_E(TAG, "   Failed to reinitialize BLE: %s", esp_err_to_name(ret));
-        return ret;
-    }
-    
-    // Wait for BLE to sync
-    LOG_I(TAG, "   Waiting for BLE host to sync...");
-    int wait_count = 0;
-    while (!ble_hs_synced() && wait_count < 100) {  // Wait up to 10 seconds
-        vTaskDelay(pdMS_TO_TICKS(100));
-        wait_count++;
-    }
-    
-    if (!ble_hs_synced()) {
-        LOG_E(TAG, "   BLE host failed to sync after 10 seconds");
-        return ESP_FAIL;
-    }
-    
-    LOG_I(TAG, "✅ BLE module reinitialized successfully");
     return ESP_OK;
 }
 
@@ -1766,8 +1738,7 @@ void start_gatt_discovery(uint16_t conn_handle) {
             handle_direct_connection_failure();
         } else {
             current_test_device++;
-            vTaskDelay(pdMS_TO_TICKS(100));
-            test_next_device();
+            schedule_ble_retry(BLE_RETRY_NEXT_DEVICE, NEXT_DEVICE_DELAY_MS);
         }
     } else {
         #if BLE_VERBOSE_LOGS == 2
@@ -1820,6 +1791,7 @@ void nimble_host_task(void *param) {
 void start_ble_scanning(void) {
     if (is_wifi_config_mode_active())
         return;
+    cancel_ble_retry();  // A fresh scan supersedes any pending retry
     #if BLE_VERBOSE_LOGS == 2
     LOG_I(TAG, "🔍 STARTING BLE SCANNING FOR ELM327 DEVICES");
     #endif
@@ -1851,21 +1823,19 @@ void start_ble_scanning(void) {
         #endif
         static int scan_retry_count = 0;
         const int MAX_SCAN_RETRIES = 5;
-        const int SCAN_RETRY_DELAY_MS = 2000;
-        
+
         scan_retry_count++;
         if (scan_retry_count <= MAX_SCAN_RETRIES) {
             #if BLE_VERBOSE_LOGS == 2
             LOG_W(TAG, "🔄 Scan start failed, retrying in %d ms (attempt %d/%d)", 
-                     SCAN_RETRY_DELAY_MS, scan_retry_count, MAX_SCAN_RETRIES);
+                     SCAN_START_RETRY_MS, scan_retry_count, MAX_SCAN_RETRIES);
             #endif
             
             current_state = BLE_STATE_IDLE;  // Temporary state
             update_connection_status("", STATUS_ERROR);
             
-            // Schedule retry
-            vTaskDelay(pdMS_TO_TICKS(SCAN_RETRY_DELAY_MS));
-            start_ble_scanning();  // Recursive retry
+            // Retry from the timer instead of sleeping and recursing here
+            schedule_ble_retry(BLE_RETRY_SCAN, SCAN_START_RETRY_MS);
         } else {
             #if BLE_VERBOSE_LOGS > 0
             LOG_E(TAG, "❌ Max scan retries exceeded - BLE system may be faulty");
@@ -2076,14 +2046,11 @@ void select_best_elm327_device(void) {
     using_saved_device = true;
     direct_connection_attempts = 0;
     
-    // Step 7: Initiate fresh connection with saved config
-    LOG_I(TAG, "🔌 Starting fresh connection to selected device");
-    if (!start_direct_connection(&saved_device_config)) {
-        LOG_E(TAG, "❌ Failed to start connection to selected device");
-        // Reset and try again
-        using_saved_device = false;
-        restart_scan_sequence();
-    }
+    // Step 7: Connect to the selected device once the test links have been torn
+    // down (the disconnect events are processed while the timer runs).
+    // Falls back to scanning if the connection cannot be started.
+    LOG_I(TAG, "🔌 Starting fresh connection to selected device in %d ms", CONNECT_SELECTED_DELAY_MS);
+    schedule_ble_retry(BLE_RETRY_CONNECT_SELECTED, CONNECT_SELECTED_DELAY_MS);
 }
 
 void ble_cleanup_discovery_phase_after_selection(int selected_index) {
@@ -2166,12 +2133,10 @@ void ble_cleanup_discovery_phase_after_selection(int selected_index) {
         devices_cleaned++;
     }
     
-    // Step 2: Wait for cleanup operations to complete
-    #if BLE_VERBOSE_LOGS == 2
-    LOG_I(TAG, "  ⏳ Waiting for cleanup operations to complete...");
-    #endif
-    vTaskDelay(pdMS_TO_TICKS(200));
-    
+    // Step 2: No wait here - this runs in the NimBLE host task, which cannot
+    // process the resulting disconnect events while sleeping. The caller defers
+    // the next connection with a timer instead.
+
     // Step 3: Clear ALL devices from array (will be repopulated on reconnection)
     #if BLE_VERBOSE_LOGS == 2
     LOG_I(TAG, "  📦 Clearing discovered devices array (reconnection will repopulate)");
@@ -2198,9 +2163,6 @@ void ble_cleanup_discovery_phase_after_selection(int selected_index) {
     
     // Clear service queue
     memset(service_queue, 0, sizeof(service_queue));
-    
-    // Step 5: Final memory cleanup
-    vTaskDelay(pdMS_TO_TICKS(50)); // Allow garbage collection
     
     size_t memory_after = esp_get_free_heap_size();
     size_t memory_freed = memory_after - memory_before;
@@ -2229,11 +2191,9 @@ void restart_scan_sequence(void) {
     using_saved_device = false; // Reset saved device mode
     
     #if BLE_VERBOSE_LOGS == 2
-    LOG_I(TAG, "⏳ Waiting 3 seconds before restarting scan...");
+    LOG_I(TAG, "⏳ Restarting scan in 3 seconds...");
     #endif
-    vTaskDelay(pdMS_TO_TICKS(3000));
-    
-    start_ble_scanning();
+    schedule_ble_retry(BLE_RETRY_SCAN, SCAN_RESTART_SEQUENCE_MS);
 }
 
 // Smart device detection functions
@@ -2356,91 +2316,6 @@ bool ble_is_using_saved_device(void) {
 }
 
 
-// NEW: Comprehensive cleanup of all BLE subscriptions
-void ble_cleanup_subscriptions(uint16_t conn_handle, 
-                              const char_info_t *characteristics, 
-                              int char_count,
-                              uint16_t keep_notify_handle,
-                              uint16_t keep_read_handle) {
-    #if BLE_VERBOSE_LOGS == 2
-    LOG_I(TAG, "🧹 CLEANING UP BLE SUBSCRIPTIONS");
-    LOG_I(TAG, "  Connection handle: %d", conn_handle);
-    LOG_I(TAG, "  Total characteristics: %d", char_count);
-    LOG_I(TAG, "  Keep notify handle: %d", keep_notify_handle);
-    LOG_I(TAG, "  Keep read handle: %d", keep_read_handle);
-    #endif
-    if (!characteristics || char_count == 0) {
-        #if BLE_VERBOSE_LOGS == 2
-        LOG_W(TAG, "⚠️ No characteristics to clean up");
-        #endif
-        return;
-    }
-    
-    int notifications_disabled = 0;
-    int reads_cleaned = 0;
-    
-    for (int i = 0; i < char_count; i++) {
-        const char_info_t *ch = &characteristics[i];
-        
-        // Disable notifications on all characteristics except the one we want to keep
-        if (ch->can_notify && ch->handle != keep_notify_handle) {
-            #if BLE_VERBOSE_LOGS == 2
-            LOG_I(TAG, "  📵 Disabling notifications on %s (handle %d)", ch->uuid_str, ch->handle);
-            #endif
-            
-            esp_err_t ret = ble_disable_notifications(conn_handle, ch->handle);
-            if (ret == ESP_OK) {
-                notifications_disabled++;
-                #if BLE_VERBOSE_LOGS == 2
-                LOG_I(TAG, "    ✅ Disabled successfully");
-                #endif
-            } else {
-                #if BLE_VERBOSE_LOGS == 2
-                LOG_W(TAG, "    ⚠️ Failed to disable");
-                #endif
-            }
-            
-            // Small delay between operations
-            vTaskDelay(pdMS_TO_TICKS(50));
-        }
-        
-        // Note: Read callbacks are automatically unsubscribed when new reads are initiated
-        // The BLE stack handles this internally, but we count them for logging
-        if (ch->can_read && ch->handle != keep_read_handle) {
-            reads_cleaned++;
-            #if BLE_VERBOSE_LOGS == 2
-            LOG_I(TAG, "  📖 Read subscription cleaned on %s (handle %d)", ch->uuid_str, ch->handle);
-            #endif
-        }
-    }
-    
-    #if BLE_VERBOSE_LOGS == 2
-    LOG_I(TAG, "🧹 CLEANUP COMPLETE:");
-    LOG_I(TAG, "  Notifications disabled: %d", notifications_disabled);
-    LOG_I(TAG, "  Read subscriptions cleaned: %d", reads_cleaned);
-    
-    if (keep_notify_handle > 0) {
-        LOG_I(TAG, "  📢 Keeping notifications on handle: %d", keep_notify_handle);
-    }
-    #endif
-    
-    if (keep_read_handle > 0) {
-        #if BLE_VERBOSE_LOGS == 2
-        LOG_I(TAG, "  📖 Keeping read subscription on handle: %d", keep_read_handle);
-        #endif
-        
-        // Subscribe to the final read characteristic if needed
-        esp_err_t ret = ble_read_characteristic(conn_handle, keep_read_handle);
-        #if BLE_VERBOSE_LOGS == 2
-        if (ret == ESP_OK) {
-            LOG_I(TAG, "    ✅ Final read subscription established");
-        } else {
-            LOG_W(TAG, "    ⚠️ Failed to establish final read subscription");
-        }
-        #endif
-    }
-}
-
 esp_err_t ble_disable_notifications(uint16_t conn_handle, uint16_t char_handle) {
     #if BLE_VERBOSE_LOGS == 2
     LOG_I(TAG, "📢❌ DISABLING NOTIFICATIONS");
@@ -2553,66 +2428,12 @@ void ble_cleanup_all_characteristic_subscriptions(uint16_t conn_handle) {
         }
     }
     
-    // NEW: Add delay to ensure cleanup completes
-    #if BLE_VERBOSE_LOGS == 2
-    LOG_I(TAG, "⏳ Waiting for cleanup to complete...");
-    #endif
-    vTaskDelay(pdMS_TO_TICKS(200));
+    // No wait: callers either run on a link that is already down (disconnect
+    // event) or terminate it right after; sleeping in the NimBLE host / timer
+    // task would only stall other BLE events and timers.
     #if BLE_VERBOSE_LOGS == 2
     LOG_I(TAG, "✅ Cleanup complete - disabled %d characteristic operations", cleanup_count);
     #endif
-}
-
-void ble_subscribe_to_final_characteristic(uint16_t conn_handle, uint16_t notify_handle, uint16_t read_handle) {
-    #if BLE_VERBOSE_LOGS == 2
-    LOG_I(TAG, "🎯 SUBSCRIBING TO FINAL CHARACTERISTIC");
-    LOG_I(TAG, "  Connection handle: %d", conn_handle);
-    LOG_I(TAG, "  Notify handle: %d", notify_handle);
-    LOG_I(TAG, "  Read handle: %d", read_handle);
-    
-    // NEW: Ensure complete cleanup before subscribing
-    LOG_I(TAG, "🧹 Performing final cleanup before subscription");
-    #endif
-    ble_cleanup_all_characteristic_subscriptions(conn_handle);
-    
-    // Wait for cleanup to complete
-    vTaskDelay(pdMS_TO_TICKS(100));
-    
-    // Priority: Use notification if available, otherwise use read
-    if (notify_handle > 0) {
-        #if BLE_VERBOSE_LOGS == 2
-        LOG_I(TAG, "📢 Enabling notifications on final characteristic (handle %d)", notify_handle);
-        #endif
-        esp_err_t ret = ble_enable_notifications(conn_handle, notify_handle);
-        if (ret == ESP_OK) {
-            #if BLE_VERBOSE_LOGS == 2
-            LOG_I(TAG, "✅ Final notification subscription successful");
-            
-            // NEW: Explicitly mark this as the only active notification
-            LOG_I(TAG, "📌 This is now the ONLY active notification source");
-            #endif
-        } else {
-            #if BLE_VERBOSE_LOGS == 2
-            LOG_W(TAG, "⚠️ Failed to subscribe to final notify characteristic");
-            #endif
-            // Fallback to read if notify fails
-            if (read_handle > 0) {
-                #if BLE_VERBOSE_LOGS == 2
-                LOG_I(TAG, "🔄 Falling back to read characteristic");
-                LOG_I(TAG, "📖 Read mode - will use periodic polling");
-                #endif
-            }
-        }
-    } else if (read_handle > 0) {
-        #if BLE_VERBOSE_LOGS == 2
-        LOG_I(TAG, "📖 Using read characteristic (handle %d) - no notify available", read_handle);
-        LOG_I(TAG, "📌 This is now the ONLY active read source");
-        #endif
-    } else {
-        #if BLE_VERBOSE_LOGS == 2
-        LOG_W(TAG, "⚠️ No valid response characteristic available");
-        #endif
-    }
 }
 
 esp_err_t ble_stop_read_operations(uint16_t conn_handle, uint16_t char_handle) {

@@ -38,8 +38,9 @@ flowchart TD
    i uruchamia **ukierunkowane odkrywanie GATT** (`start_targeted_gatt_discovery`) – szuka tylko
    serwisu i charakterystyk o UUID zapisanych w konfiguracji.
 4. Po znalezieniu uchwytów urządzenie trafia do `elm327_connect_final()` (inicjalizacja, bez smart detection).
-5. Rozłączenie → timer `reconnect` (2 s) → ponowna próba. Dla zapisanego urządzenia firmware **nigdy
-   nie rezygnuje** z ponawiania.
+5. Rozłączenie → ponowna próba po 2 s; nieudane połączenie → ponowna próba po 5 s. Oba ponowienia idą
+   przez timer `ble_retry` (`schedule_ble_retry()`), a nie przez `vTaskDelay` w callbacku NimBLE.
+   Dla zapisanego urządzenia firmware **nigdy nie rezygnuje** z ponawiania.
 
 **Tryb B – skanowanie i wybór** (`using_saved_device = false`)
 
@@ -86,9 +87,9 @@ IDLE → SCANNING → CONNECTING → DISCOVERING_SERVICES → TESTING_ELM327 →
 ### 1.4. Operacje GATT
 
 - `ble_write_characteristic()` – zapis komendy jako *Write Without Response* (`ble_gattc_write_no_rsp_flat`)
-- `ble_enable_notifications()` / `ble_disable_notifications()` – zapis CCCD
+- `ble_enable_notifications()` / `ble_disable_notifications()` – zapis CCCD;
+  `ble_enable_notifications_cb()` – to samo z callbackiem zakończenia zapisu
 - `ble_read_characteristic()` – odczyt, wynik trafia do `elm327_read_callback()`
-- `ble_subscribe_to_final_characteristic()` – po wyborze zostawia subskrypcję tylko na działającej charakterystyce
 - `ble_cleanup_all_characteristic_subscriptions()` – wyłącza wszystkie notyfikacje włączone podczas detekcji
 
 Typowy adapter ELM327 BLE (i emulator) udostępnia serwis `FFF0` z charakterystykami `FFF1`
@@ -119,8 +120,9 @@ uchwytem zapisu i ważnym `conn_handle`. Od tego warunku zależy start odpytywan
 
 Adaptery ELM327 BLE różnią się układem GATT, więc firmware testuje je empirycznie:
 
-1. `enable_all_notifications()` – włącza notyfikacje na **każdej** charakterystyce z `NOTIFY`
-   (100 ms odstępu).
+1. `enable_all_notifications()` – włącza notyfikacje na **każdej** charakterystyce z `NOTIFY`,
+   po kolei: każdy zapis CCCD startuje z callbacku zakończenia poprzedniego. Kroki 2–3 ruszają
+   dopiero po ostatnim zapisie (`begin_write_characteristic_tests()`).
 2. Uruchamia `smart_detection_timer` (`SMART_DETECTION_TIMEOUT_MS` = 3 s – siatka bezpieczeństwa).
 3. `try_next_write_characteristic()` – dla kolejnej charakterystyki z `WRITE`:
    - aktywuje bufory odbiorcze (notify tej charakterystyki i wszystkich charakterystyk `READ`),
@@ -149,6 +151,11 @@ odpowiedzi (lub po timeout 1 s – błąd nie przerywa sekwencji):
 | 6 | `ATSP0` | Automatyczny wybór protokołu OBD |
 | 7–10 | `0100`, `0120`, `0140`, `0160` | Zapytania o obsługiwane PID-y (zakresy 01–80) |
 
+Odpowiedzi na komendy 7–10 `handle_initialization_response()` przekazuje do
+`obd2_process_support_response()`. Funkcja odszukuje w odpowiedzi kod `41xx` danego zakresu (pomija
+baner `SEARCHING...`), dekoduje 32-bitową bitmapę i ustawia `is_supported`. Nie wywołuje callbacku
+odpowiedzi, więc UI i logger nie są dotykane. `NO DATA` / brak odpowiedzi zostawia zakres bez zmian.
+
 Po ostatniej komendzie stan przechodzi w `READY`, `device_validated = true`.
 Między odpowiedzią a kolejną komendą jest opóźnienie 100 ms.
 
@@ -157,11 +164,16 @@ Między odpowiedzią a kolejną komendą jest opóźnienie 100 ms.
 ```
 elm327_send_command(cmd, len)
   ├─ wymaga stanu READY lub INITIALIZING, aktywnego conn_handle i working_write_handle
+  ├─ READY + komenda w toku (command_in_flight) → ESP_ERR_NOT_FINISHED
   ├─ dokleja terminator wg last_command_format (\r albo \r\n)
   ├─ obd2_track_elm327_command()  ← aktualizacja śledzonego stanu ATE/ATL/ATS/ATH/ATSP
-  ├─ ble_write_characteristic(conn, working_write_handle, ...)
-  └─ start response_timer (1 s)
+  ├─ start response_timer (1 s)   ← przed zapisem, żeby szybka odpowiedź go nie wyprzedziła
+  └─ ble_write_characteristic(conn, working_write_handle, ...)  (błąd → zwolnienie slotu)
 ```
+
+W danej chwili w toku jest najwyżej jedna komenda. Flagę `command_in_flight` (pod `portMUX`)
+zeruje odpowiedź zakończona `>`, timeout, rozłączenie i start inicjalizacji. W stanie `READY`
+odpowiedź trafia do `obd2_on_command_complete()`, a timeout do `obd2_on_command_timeout()`.
 
 ### 2.5. Odbiór i składanie odpowiedzi – bufory uniwersalne
 
@@ -186,7 +198,8 @@ sequenceDiagram
         E->>E: handle_initialization_response() → następna komenda init
     else READY
         E->>E: logger_set_pending_raw(surowa odpowiedź)
-        E->>O: obd2_parse_response("410C1AF8")
+        E->>O: obd2_on_command_complete("410C1AF8")
+        O->>O: obd2_parse_response("410C1AF8")
         O->>M: obd2_response_cb(index, "Engine RPM", "1726")
         M->>M: send_ui_command(UI_CMD_UPDATE_PID_VALUE)
     end
@@ -207,7 +220,7 @@ Zasady:
 
 | Timer | Czas | Skutek |
 |-------|------|--------|
-| `response_timer` | `RESPONSE_TIMEOUT_MS` = 1000 ms | SMART_DETECTING: kolejny wariant / charakterystyka; INITIALIZING: przejście do następnej komendy; READY: brak akcji (następne żądanie wyśle `obd2_task`) |
+| `response_timer` | `RESPONSE_TIMEOUT_MS` = 1000 ms | SMART_DETECTING: kolejny wariant / charakterystyka; INITIALIZING: przejście do następnej komendy; READY: `obd2_on_command_timeout()` – koniec żądania, start oczekującego |
 | `smart_detection_timer` | `SMART_DETECTION_TIMEOUT_MS` = 3000 ms | Sprzątanie buforów i subskrypcji, stan `ERROR`, `ble_set_elm327_validated(false)` |
 
 ---
@@ -247,29 +260,42 @@ Struktura wpisu (`pid_info_t`, `types.h`):
 | `post_offset` | Dodawane po skalowaniu | `0` |
 | `decimal_places` | Miejsca po przecinku | `0` |
 | `parse_fn` | Własny parser (zamiast wzoru) albo `NULL` | `NULL` |
-| `is_supported` | Ustawiane po odpowiedzi na `0100/0120/…` | `false` |
+| `is_supported` | Ustawiane z bitmap `0100/0120/0140/0160` podczas inicjalizacji | `false` |
 | `min_value`, `max_value` | Zakres dla zegara / paska | `0`, `8000` |
 | `label_scale_factor` | Skala etykiet podziałki (0.001 → „x1000”) | `0.001` |
 | `needle_scale_factor` | Skala pozycji wskazówki (wynik musi być całkowity) | `0.1` |
 
-### 3.3. Wysyłanie żądania (`obd2_send_pid_by_index`)
+### 3.3. Wysyłanie żądania – planista (`obd2_request_pid`)
 
+Żądanie PID to jedna lub dwie komendy: `ATSH<nagłówek>` (tylko przy zmianie nagłówka) i sam PID.
+Następna komenda wychodzi dopiero po odpowiedzi na poprzednią albo po timeoucie. Funkcja nie blokuje.
+
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> WAIT_HEADER_OK: obd2_request_pid()\nnagłówek ≠ current_active_header\n→ "ATSH7E0"
+    IDLE --> WAIT_PID: obd2_request_pid()\nnagłówek bez zmian → "2180"
+    WAIT_HEADER_OK --> WAIT_PID: odpowiedź "OK"\n→ current_active_header = 7E0, wyślij PID
+    WAIT_HEADER_OK --> IDLE: inna odpowiedź / timeout\n→ nagłówek nieznany, callback "Error"
+    WAIT_PID --> IDLE: odpowiedź → obd2_parse_response()\nalbo timeout
 ```
-obd2_send_pid_by_index(i)
-  ├─ pid_at(i)                       ← wbudowany albo własny PID
-  ├─ needs_header_change()?          ← porównanie z current_active_header
-  │     └─ send_header_change_command("ATSH7E0")
-  │           ├─ elm327_send_command
-  │           ├─ vTaskDelay(150 ms)  ← brak weryfikacji "OK"
-  │           └─ current_active_header = nowy nagłówek
-  └─ obd2_send_pid(request_pid)
-        ├─ dla 0100/0120/0140/0160 zapamiętuje bazę zakresu (do dekodowania bitmapy)
-        └─ elm327_send_command
-```
+
+- **Zajęty planista:** `obd2_request_pid()` zapisuje indeks jako „następny” i wraca z `ESP_OK`.
+  Nowsze żądanie nadpisuje starsze – wyświetlacz potrzebuje tylko najnowszego PID-u. Po powrocie do
+  `IDLE` oczekujące żądanie startuje od razu.
+- **Błąd wysyłki** (`elm327_send_command` ≠ `ESP_OK`) → `IDLE`, oczekujące żądanie porzucone
+  (pętla `obd2_task` zapyta ponownie).
+- **Nieznany nagłówek** (`current_active_header = ""`) po nieudanym `ATSH` wymusza `ATSH` przy
+  następnym żądaniu, niezależnie od potrzebnego nagłówka.
+- **`obd2_on_link_reset()`** – wołane przy rozłączeniu i po zakończeniu inicjalizacji (`ATZ`
+  przywraca w adapterze nagłówek domyślny): planista → `IDLE`, nagłówek → `7DF`.
+- **Odpowiedź w `IDLE`** (spóźniona, po timeoucie) jest parsowana, ale nie zmienia stanu planisty.
+- Stan planisty i `current_active_header` są chronione `portMUX` (żądania z `obd2_task` i
+  `display_task`, zakończenia z hosta NimBLE i z taska timerów); komendy są wysyłane poza sekcją krytyczną.
 
 **Nagłówki CAN.** Standardowe PID-y idą na adres funkcjonalny `7DF` (broadcast do wszystkich ECU).
 PID-y producenta wymagają adresu fizycznego konkretnego sterownika (`7E0` – silnik, `7E1` – skrzynia).
-Moduł śledzi bieżący nagłówek i wysyła `ATSH` tylko przy zmianie.
+Zakres bitmapy „PIDs supported” parser bierze z kodu odpowiedzi.
 
 ### 3.4. Parsowanie odpowiedzi (`obd2_parse_response`)
 
@@ -282,9 +308,10 @@ Moduł śledzi bieżący nagłówek i wysyła `ATSH` tylko przy zmianie.
    - przy włączonym echu – usunięcie echa komendy,
    - usunięcie spacji i zamiana na wielkie litery,
    - usunięcie 5-znakowego nagłówka CAN (`7E8` + długość), jeśli występuje (`7E0–7EF`, `7DF`).
-4. **Podział**: pierwsze 4 znaki muszą pasować do `41xx`, `42xx`, `61xx` lub `62xx` → `pid_code`;
-   reszta → `data_part`. Inaczej callback `"Parse Error"`.
-5. **Dopasowanie** `pid_code` do `response_pid` w tabeli (wbudowane + własne).
+4. **Podział**: początek musi pasować do `41xx`, `42xx`, `61xx` lub `62xxxx` → `pid_code`
+   (4 znaki; dla trybu 22 – 6 znaków, bo identyfikator DID jest 2-bajtowy); reszta → `data_part`.
+   Inaczej callback `"Parse Error"`.
+5. **Dopasowanie** `pid_code` do `response_pid` w tabeli (wbudowane + własne), bez rozróżniania wielkości liter.
 6. **Przeliczenie** – `parse_fn` albo uniwersalny wzór (`transform_pid_value`).
 7. Callback `response_callback(index, name, value)`; nieznany kod → `"Unknown PID"`.
 
@@ -345,12 +372,14 @@ flowchart TD
     L --> E{"lista pusta?"}
     E -- tak --> S5["czekaj 5 s"] --> START
     E -- nie --> P["aktywny PID = display_list[active_pid_index]"]
-    P --> R["obd2_send_pid_by_index()"]
+    P --> R["obd2_request_pid()"]
     R --> I["czekaj update_interval_ms<br/>(0 → 3000 ms)"] --> START
 ```
 
 - Odpytywany jest **tylko aktualnie wyświetlany PID**. Zmiana PID-u następuje gestem swipe
-  (`cycle_to_next_pid`), który od razu wysyła żądanie nowego PID-u.
+  (`cycle_to_next_pid`), który od razu zleca żądanie nowego PID-u (`obd2_request_pid()`, bez
+  blokowania `display_task`). Jeśli w toku jest poprzednie żądanie, nowy PID idzie zaraz po nim.
+- Tryb demo również korzysta z `obd2_request_pid()` i zachowuje własny timeout odpowiedzi.
 - Po pierwszym wykryciu połączenia task czeka dodatkowe 2 s na zakończenie inicjalizacji adaptera.
 - Odpowiedź wraca asynchronicznie przez `obd2_response_cb()`:
   - w trybie demo → `demo_mode_on_response()`,
@@ -378,7 +407,7 @@ PID producenta (np. `2180` Oil Temperature, nagłówek `7E0`):
 
 ```
 → "ATSH7E0\r"           (tylko gdy bieżący nagłówek ≠ 7E0)
-   … 150 ms …
+← "OK\r\r>"              → current_active_header = 7E0
 → "2180\r"
 ← "6180xx…\r>"           → pid_code "6180" → wzór (raw × 1 − 40) °C
 ```
@@ -389,28 +418,61 @@ PID producenta (np. `2180` Oil Temperature, nagłówek `7E0`):
 
 Poniższe obserwacje wynikają z lektury kodu – wymagają weryfikacji na sprzęcie przed poprawkami.
 
-1. **Podwójny terminator linii.** `obd2_send_pid()` dokleja `\r` (`"%s\r"`), a `elm327_send_command()`
-   dokleja kolejny terminator – na magistralę trafia `"010C\r\r"` (podobnie `ATSH…\r\r`). Dla ELM327
-   samotny `\r` oznacza „powtórz ostatnią komendę”, a znak odebrany w trakcie przetwarzania może ją
-   przerwać (`STOPPED`). Komendy init z `send_next_init_command()` są wysyłane poprawnie (jeden terminator).
-2. **PID-y trybu 22 nie są dopasowywane.** Parser wycina zawsze 4 znaki jako `pid_code` (np. `62E0`),
-   a wpis `CVVT Oil Temp` ma `response_pid = "62E001"` – porównanie `strcmp` nigdy się nie powiedzie.
-   Dotyczy też własnych PID-ów z 2-bajtowym identyfikatorem.
-3. **Odpowiedzi na `0100/0120/0140/0160` podczas inicjalizacji nie są parsowane.** W stanie
-   `INITIALIZING` odpowiedź trafia tylko do `handle_initialization_response()` (przejście do kolejnej
-   komendy), więc `is_supported` nie jest ustawiane w trakcie startu – dopiero gdy te PID-y zostaną
-   odpytane w stanie `READY` (np. w trybie demo).
-4. **Brak weryfikacji `OK` po `ATSH`** – stałe opóźnienie 150 ms i założenie sukcesu (pozycja z listy TODO).
-5. **Blokujące opóźnienia w kontekście NimBLE.** `handle_initialization_response()` wywołuje
-   `vTaskDelay(100 ms)` w ścieżce notyfikacji (task hosta NimBLE); parsowanie i callback do `main.c`
-   również wykonują się w tym kontekście.
+1. ~~**Podwójny terminator linii.**~~ **Naprawione (2026-12-05).** `obd2_send_pid()` i
+   `send_header_change_command()` doklejały własny `\r`, a `elm327_send_command()` kolejny – na magistralę
+   trafiało `"010C\r\r"`. Teraz terminator dokleja wyłącznie `elm327_send_command()` (wg wykrytego
+   formatu `\r` / `\r\n`); wywołujący przekazują gołą komendę (kontrakt opisany w `elm327.h`).
+2. ~~**PID-y trybu 22 nie są dopasowywane.**~~ **Naprawione (2026-12-05).** Parser wycinał zawsze
+   4 znaki (`62E0`), a wpis `CVVT Oil Temp` ma `response_pid = "62E001"`. Teraz dla odpowiedzi `62`
+   kod ma 6 znaków, a porównanie z tabelą nie rozróżnia wielkości liter (własne PID-y wpisane małymi
+   literami też pasują). Pokryte testami w `test/host/test_obd2.c`.
+3. ~~**Odpowiedzi na `0100/0120/0140/0160` podczas inicjalizacji nie są parsowane.**~~
+   **Naprawione (2026-12-05).** `handle_initialization_response()` przekazuje je do
+   `obd2_process_support_response()` (opis w sekcji 2 przy sekwencji inicjalizacji). Pokryte testami
+   w `test/host/test_obd2.c`.
+4. ~~**Brak weryfikacji `OK` po `ATSH`.**~~ **Naprawione (2026-12-05).** Zamiast `vTaskDelay(150 ms)` i
+   założenia sukcesu planista czeka na `OK` przed wysłaniem PID-u (sekcja 3.3). Przy okazji:
+   - jedna komenda w toku (`command_in_flight` w `elm327.c`) – wcześniej swipe lub krótki interwał
+     mogły przerwać bieżącą komendę (`STOPPED`);
+   - śledzony nagłówek jest resetowany po `ATZ` i rozłączeniu (`obd2_init_header_state()` nie było
+     nigdzie wołane – po ponownym połączeniu PID producenta mógł pójść bez `ATSH`);
+   - usunięte nieużywane `command_queue` / `response_queue`.
+   Pokryte testami w `test/host/test_obd2.c`. Ograniczenie: odpowiedź spóźniona po timeoucie może
+   zostać przypisana do następnej komendy (do rozwiązania razem z timeoutem per komenda).
+5. **Blokujące opóźnienia w kontekście NimBLE.** Wywołania `vTaskDelay` w callbackach NimBLE
+   (zdarzenia GAP, callbacki GATT, notyfikacje) wstrzymują przetwarzanie wszystkich zdarzeń BLE.
+   - **Naprawione (2026-12-05):** przerwa 100 ms między komendami inicjalizacji ELM327
+     (`handle_initialization_response()`) – teraz jednorazowy timer `init_step_timer`; jego callback
+     sprawdza, czy stan to nadal `INITIALIZING`, a `elm327_disconnect()` go zatrzymuje.
+   - **Naprawione (2026-12-05):** `handle_direct_connection_failure()` (5 s + 2 s),
+     `BLE_GAP_EVENT_DISC_COMPLETE` bez kandydatów (5 s) i `restart_scan_sequence()` (3 s) – teraz
+     wspólny jednorazowy timer `ble_retry` w `ble.c` (`schedule_ble_retry()`). Ten sam timer zastąpił
+     osobny timer `reconnect` po rozłączeniu zapisanego urządzenia (2 s), który przy nieudanej próbie
+     dublował ponowienia. Ostatnie zlecenie zastępuje oczekujące; `start_ble_scanning()` i
+     `ble_connect_to_saved_device()` anulują oczekujące ponowienie.
+   - **Naprawione (2026-12-05), pozostałe miejsca:**
+     - na timer `ble_retry` (nowe akcje `NEXT_DEVICE`, `NEXT_SERVICE`, `CONNECT_SELECTED`):
+       ponowienie startu skanowania (2 s), ponowne połączenie po nieudanej walidacji (1 s), przejście
+       do następnego kandydata po rozłączeniu lub błędzie wykrywania usług (100 ms), następny serwis po
+       błędzie wykrywania charakterystyk (100 ms), połączenie z wybranym adapterem po zamknięciu
+       połączeń testowych (200 ms; wcześniej `vTaskDelay(200 + 50)` w
+       `ble_cleanup_discovery_phase_after_selection()`, które i tak nie pozwalało NimBLE obsłużyć rozłączeń);
+     - `enable_all_notifications()` (`elm327.c`): zamiast 100 ms między zapisami CCCD – łańcuch, w którym
+       każdy zapis startuje z callbacku zakończenia poprzedniego (`ble_enable_notifications_cb()`),
+       a testowanie charakterystyk rusza po ostatnim; tylko jedno żądanie ATT jest w toku;
+     - `ble_cleanup_all_characteristic_subscriptions()`: usunięte 200 ms – wołana na zerwanym połączeniu
+       albo tuż przed jego zamknięciem, więc nie było na co czekać.
+   - Nieużywane funkcje z `vTaskDelay` (`ble_deinit()`, `ble_reinit()`, `ble_cleanup_subscriptions()`,
+     `ble_subscribe_to_final_characteristic()`) zostały usunięte – w `ble.c`/`elm327.c` nie ma już `vTaskDelay`.
+   Parsowanie odpowiedzi i callback do `main.c` nadal wykonują się w kontekście NimBLE.
 6. **Filtr RSSI wyłączony** w `is_potential_elm327_device()` – urządzenie połączy się z dowolnym
    adapterem o pasującej nazwie.
 7. **Odpowiedzi wieloramkowe / wiele ECU** nie są rozdzielane. Parser zamienia znaki końca linii (CR/LF)
    na spacje i usuwa spacje, więc kilka linii odpowiedzi skleja się w jeden ciąg – `pid_code` pochodzi z pierwszej linii,
    a `data_part` zawiera dane wszystkich linii. Przy wzorze uniwersalnym liczą się tylko pierwsze bajty,
    ale parsery specjalne mogą dostać nadmiarowe dane.
-8. **Bitmapy `0180`, `01A0`, `01C0`.** `obd2_send_pid()` zapamiętuje bazę zakresu tylko dla
-   `0100–0160`; dla wyższych zakresów `parse_supported_pids()` użyje bazy z poprzedniego zapytania
-   (lub domyślnej `0x01`) i oznaczy niewłaściwe PID-y jako obsługiwane.
+8. ~~**Bitmapy `0180`, `01A0`, `01C0`.**~~ **Naprawione (2026-12-05).** Baza zakresu była zapamiętywana
+   w `obd2_send_pid()` tylko dla `0100–0160`, więc wyższe zakresy oznaczały PID-y z `01–20`. Teraz
+   `obd2_parse_response()` wylicza bazę z dopasowanego kodu odpowiedzi (`41A0` → PID-y A1–C0) przed
+   wywołaniem `parse_supported_pids()`. Pokryte testami w `test/host/test_obd2.c`.
 9. **Timeout odpowiedzi** (`RESPONSE_TIMEOUT_MS = 1000`) jest stałą kompilacji w `types.h`.

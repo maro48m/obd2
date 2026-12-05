@@ -70,10 +70,19 @@ esp_err_t elm327_start_smart_detection(void);
 
 /**
  * @brief Send command to ELM327 device
- * 
- * @param cmd Command string to send
- * @param len Length of command (FIXED: Changed from bool expect_response)
- * @return ESP_OK on success, error code on failure
+ *
+ * Appends the line ending detected for this adapter ("\r" or "\r\n").
+ * Callers must pass the bare command without any terminator.
+ *
+ * Only one command may be in flight: it ends when the reply prompt ('>')
+ * arrives or the response timer expires. In READY state the reply is handed to
+ * obd2_on_command_complete() and a timeout to obd2_on_command_timeout().
+ *
+ * @param cmd Command string to send (without trailing CR/LF)
+ * @param len Length of command
+ * @return ESP_OK on success, ESP_ERR_NOT_FINISHED while a previous command is
+ *         still in flight (READY state), ESP_ERR_INVALID_STATE when not
+ *         connected, or the BLE write error
  */
 esp_err_t elm327_send_command(const char *cmd, uint16_t len);
 

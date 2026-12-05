@@ -16,8 +16,8 @@ extern "C" {
 // =============================================================================
 
 #define OBD2_VERBOSE_LOGS 1
-#define ELM327_VERBOSE_LOGS 0
-#define BLE_VERBOSE_LOGS 1
+#define ELM327_VERBOSE_LOGS 1
+#define BLE_VERBOSE_LOGS 2
 #define LVGL_VERBOSE_LOGS 0
 #define MAIN_VERBOSE_LOGS 1
 #define CONFIG_VERBOSE_LOGS 0
@@ -260,11 +260,31 @@ typedef struct {
     uint16_t update_interval_ms;            // How often to request this PID (0 = manual)
 } pid_display_config_t;
 
+// User-defined PID.
+//
+// pid_info_t holds const char* fields because the static PID table initializes
+// them from string literals. A runtime-defined PID has no literals to point at,
+// so it carries its own storage and info.name/request_pid/... point into these
+// buffers. Call config_custom_pid_bind() after any copy or move of this struct -
+// a plain struct copy leaves the pointers aimed at the source's buffers.
+#define CUSTOM_PID_NAME_LEN   32
+#define CUSTOM_PID_UNIT_LEN   16
+#define CUSTOM_PID_HEADER_LEN 16
+
+typedef struct {
+    char name[CUSTOM_PID_NAME_LEN];
+    char request_pid[MAX_PID_CODE_LEN];
+    char response_pid[MAX_PID_CODE_LEN];
+    char unit[CUSTOM_PID_UNIT_LEN];
+    char header[CUSTOM_PID_HEADER_LEN];
+    pid_info_t info;                        // Pointer fields reference the buffers above
+} custom_pid_entry_t;
+
 
 typedef struct {
     pid_display_config_t display_list[MAX_PID_LIST_SIZE];   // PIDs to display
     uint8_t display_list_count;                             // Number of active display PIDs
-    pid_info_t custom_pids[MAX_CUSTOM_PIDS];                // Custom PID definitions
+    custom_pid_entry_t custom_pids[MAX_CUSTOM_PIDS];        // Custom PID definitions
     uint8_t custom_pids_count;                              // Number of custom PIDs
     uint8_t active_pid_index;                               // Currently displayed PID (for cycling)
 } pid_config_t;
@@ -291,7 +311,7 @@ typedef struct {
     // Application-level PID configuration:
     pid_display_config_t display_list[MAX_PID_LIST_SIZE]; // PIDs to display
     uint8_t display_list_count;                           // Number of active display PIDs
-    pid_info_t custom_pids[MAX_CUSTOM_PIDS];              // Custom PID definitions  
+    custom_pid_entry_t custom_pids[MAX_CUSTOM_PIDS];      // Custom PID definitions
     uint8_t custom_pids_count;                            // Number of custom PIDs
     uint8_t active_pid_index;                             // Currently displayed PID
 } config_manager_t;

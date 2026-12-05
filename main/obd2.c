@@ -27,11 +27,10 @@
 static obd2_response_cb_t response_callback = NULL;
 
 #define DEFAULT_BROADCAST_HEADER "7DF"
-#define HEADER_RESPONSE_WAIT_MS 150  // Time to wait for AT SH OK response
 
+// CAN header the adapter currently sends to; "" = unknown (a failed ATSH), which
+// forces an ATSH before the next request. Guarded by req_mux.
 static char current_active_header[8] = DEFAULT_BROADCAST_HEADER;
-static bool header_change_pending = false;
-static uint32_t last_header_change_time = 0;
 
 // Default ELM327 settings (after ATZ reset)
 static elm327_config_t elm327_state = {
@@ -52,7 +51,8 @@ static char g_working_buffer[512];
 static char g_pid_code[8];
 static char g_data_part[256];
 
-static const char* current_support_pid_request = NULL;
+// Range base for parse_supported_pids(), which only receives the data bytes
+static uint8_t current_support_base_pid = 0;
 
 // PID parsing function type
 typedef void (*pid_parse_fn_t)(const char *value, char *output, size_t output_size);
@@ -75,8 +75,6 @@ static void parse_auxiliary_io(const char *value, char *output, size_t output_si
 static void parse_oxygen_sensors_present_2bank(const char *value, char *output, size_t output_size);
 static void parse_emission_requirements(const char *value, char *output, size_t output_size);
 
-static bool needs_header_change(const pid_info_t *pid_info);
-static esp_err_t send_header_change_command(const char *new_header);
 static const char* get_effective_header(const pid_info_t *pid_info);
 
 // Comprehensive OBD-II PID table using enhanced structure
@@ -303,7 +301,58 @@ static pid_info_t pid_table[] = {
 
     // ==================== END OF TABLE ====================
 };
-static const size_t pid_table_size = sizeof(pid_table) / sizeof(pid_table[0]);
+static const size_t builtin_pid_count = sizeof(pid_table) / sizeof(pid_table[0]);
+
+// User-defined PIDs, appended to the built-in table by obd2_set_custom_pids().
+// Their string fields point into config.c's custom_pid_entry_t storage, which
+// lives for the whole run, so only the descriptors are copied here.
+static pid_info_t custom_pid_table[MAX_CUSTOM_PIDS];
+static size_t custom_pid_count = 0;
+
+// Total addressable PIDs: indices [0, builtin_pid_count) are built-in,
+// [builtin_pid_count, pid_table_size) are custom
+static size_t pid_table_size = sizeof(pid_table) / sizeof(pid_table[0]);
+
+/**
+ * @brief Resolve a PID index against the built-in table and the custom PIDs
+ *
+ * @return NULL when the index is out of range
+ */
+static pid_info_t* pid_at(size_t index) {
+    if (index < builtin_pid_count) {
+        return &pid_table[index];
+    }
+    size_t custom_index = index - builtin_pid_count;
+    if (custom_index < custom_pid_count) {
+        return &custom_pid_table[custom_index];
+    }
+    return NULL;
+}
+
+esp_err_t obd2_set_custom_pids(const custom_pid_entry_t *entries, size_t count) {
+    if (count > MAX_CUSTOM_PIDS) {
+        LOG_E(TAG, "❌ Too many custom PIDs: %zu (max: %d)", count, MAX_CUSTOM_PIDS);
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (count > 0 && !entries) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        custom_pid_table[i] = entries[i].info;
+    }
+    custom_pid_count = count;
+    pid_table_size = builtin_pid_count + custom_pid_count;
+
+    LOG_I(TAG, "📋 Custom PIDs registered: %zu (table size now %zu)",
+          custom_pid_count, pid_table_size);
+
+    return ESP_OK;
+}
+
+size_t obd2_get_builtin_pid_count(void) {
+    return builtin_pid_count;
+}
 
 // Helper function to log hex data
 static void log_hex_data(const char* prefix, const uint8_t *data, uint16_t len) {
@@ -482,6 +531,21 @@ void obd2_track_elm327_command(const char *command) {
     #endif
 }
 
+// Case-insensitive comparison of an extracted response code with a table entry
+static bool pid_code_equals(const char *code, const char *expected) {
+    if (!code || !expected) {
+        return false;
+    }
+    while (*code && *expected) {
+        if (toupper((unsigned char)*code) != toupper((unsigned char)*expected)) {
+            return false;
+        }
+        code++;
+        expected++;
+    }
+    return *code == '\0' && *expected == '\0';
+}
+
 // STATE-AWARE PARSER: Parse based on known configuration
 static void parse_based_on_state(const char *raw_response, char *pid_code, char *data_part,
                                  size_t pid_size, size_t data_size) {
@@ -558,8 +622,10 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
         // Check against all known PID requests
         bool echo_found = false;
         for (size_t i = 0; i < pid_table_size; i++) {
-            const char *request = pid_table[i].request_pid;
-            
+            const pid_info_t *entry = pid_at(i);
+            if (!entry) continue;
+            const char *request = entry->request_pid;
+
             // Check with spaces if spaces are enabled
             if (elm327_state.spaces_enabled) {
                 char spaced_request[16];
@@ -736,25 +802,40 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
             }
         }
 
+        // Mode 22 (UDS ReadDataByIdentifier) echoes a 2-byte DID: "62" + "XXXX".
+        // All other supported modes echo a 1-byte PID: "41"/"42"/"61" + "XX".
+        size_t code_len = 4;
+        if (valid_pattern && g_working_buffer[0] == '6' && g_working_buffer[1] == '2') {
+            code_len = 6;
+            if (strlen(g_working_buffer) < code_len ||
+                !isxdigit((unsigned char)g_working_buffer[4]) ||
+                !isxdigit((unsigned char)g_working_buffer[5])) {
+                valid_pattern = false;
+            }
+        }
+
+        if (valid_pattern && pid_size <= code_len) {
+            LOG_E(TAG, "    ❌ PID code buffer too small (%zu) for %zu-char code", pid_size, code_len);
+            valid_pattern = false;
+        }
+
         if (valid_pattern) {
             #if OBD2_VERBOSE_LOGS == 2
             LOG_I(TAG, "    ✅ Valid OBD2 response pattern found: %c%c", g_working_buffer[0], g_working_buffer[1]);
             #endif
-            
+
             // Extract PID code
-            if (pid_size >= 5) {
-                strncpy(pid_code, g_working_buffer, 4);
-                pid_code[4] = '\0';
-                #if OBD2_VERBOSE_LOGS == 2
-                LOG_I(TAG, "    PID code extracted: '%s'", pid_code);
-                #endif
-            }
-            
+            memcpy(pid_code, g_working_buffer, code_len);
+            pid_code[code_len] = '\0';
+            #if OBD2_VERBOSE_LOGS == 2
+            LOG_I(TAG, "    PID code extracted: '%s'", pid_code);
+            #endif
+
             // Extract data part
-            if (strlen(g_working_buffer) > 4 && data_size > 0) {
-                size_t data_len = strlen(g_working_buffer) - 4;
+            if (strlen(g_working_buffer) > code_len && data_size > 0) {
+                size_t data_len = strlen(g_working_buffer) - code_len;
                 size_t copy_len = (data_len < data_size - 1) ? data_len : data_size - 1;
-                strncpy(data_part, g_working_buffer + 4, copy_len);
+                strncpy(data_part, g_working_buffer + code_len, copy_len);
                 data_part[copy_len] = '\0';
                 #if OBD2_VERBOSE_LOGS == 2
                 LOG_I(TAG, "    Data part extracted: '%s' (%zu bytes)", data_part, copy_len);
@@ -823,11 +904,13 @@ esp_err_t obd2_init(obd2_response_cb_t callback) {
     
     LOG_I(TAG, "  📋 Available PIDs:");
     for (size_t i = 0; i < pid_table_size; i++) {
-        LOG_I(TAG, "    %zu: %s (%s -> %s) [%s]", i, 
-                 pid_table[i].name, 
-                 pid_table[i].request_pid, 
-                 pid_table[i].response_pid, 
-                 pid_table[i].unit);
+        const pid_info_t *entry = pid_at(i);
+        if (!entry) continue;
+        LOG_I(TAG, "    %zu: %s (%s -> %s) [%s]", i,
+                 entry->name,
+                 entry->request_pid,
+                 entry->response_pid,
+                 entry->unit);
     }
     #endif
     
@@ -851,121 +934,213 @@ size_t obd2_get_pid_count(void) {
 }
 
 pid_info_t* obd2_get_pid_info(size_t index) {
-    if (index >= pid_table_size) {
-        LOG_E(TAG, "❌ Invalid PID index: %zu (max: %zu)", 
+    pid_info_t *entry = pid_at(index);
+    if (!entry) {
+        LOG_E(TAG, "❌ Invalid PID index: %zu (max: %zu)",
                  index, pid_table_size - 1);
         return NULL;
     }
-    
+
     #if OBD2_VERBOSE_LOGS == 2
-    LOG_I(TAG, "📋 Getting PID info %zu: %s", index, pid_table[index].name);
+    LOG_I(TAG, "📋 Getting PID info %zu: %s", index, entry->name);
     #endif
-    
-    return &pid_table[index];
+
+    return entry;
 }
 
-esp_err_t obd2_send_pid_by_index(size_t index) {
-    uint32_t request_time = esp_timer_get_time() / 1000;
-    #if OBD2_VERBOSE_LOGS == 2
-    LOG_I(TAG, "📤 SENDING PID BY INDEX");
-    LOG_I(TAG, "  Index: %zu", index);
-    LOG_I(TAG, "  Request time: %lu ms", request_time);
-    #endif
-    
-    if (index >= pid_table_size) {
-        LOG_E(TAG, "❌ Invalid PID index: %zu (max: %zu)", index, pid_table_size - 1);
-        return ESP_ERR_INVALID_ARG;
-    }
-    
-    pid_info_t *pid_info = &pid_table[index];
-    #if OBD2_VERBOSE_LOGS == 2
-    LOG_I(TAG, "  📋 PID details:");
-    LOG_I(TAG, "    Name: %s", pid_info->name);
-    LOG_I(TAG, "    Request: %s", pid_info->request_pid);
-    LOG_I(TAG, "    Expected response: %s", pid_info->response_pid);
-    LOG_I(TAG, "    Unit: %s", pid_info->unit);
-    #endif
-    
-    // =========================================================================
-    // HEADER MANAGEMENT - Check if header change is needed
-    // =========================================================================
-    if (needs_header_change(pid_info)) {
-        const char* required_header = get_effective_header(pid_info);
-        
-        #if OBD2_VERBOSE_LOGS > 0
-        LOG_I(TAG, "   🔄 HEADER CHANGE REQUIRED");
-        LOG_I(TAG, "      From: %s", current_active_header);
-        LOG_I(TAG, "      To: %s", required_header);
-        #endif
-        
-        esp_err_t header_result = send_header_change_command(required_header);
-        if (header_result != ESP_OK) {
-            LOG_E(TAG, "   ❌ Header change failed, aborting PID request");
-            return header_result;
-        }
-    } else {
-        #if OBD2_VERBOSE_LOGS == 2
-        LOG_I(TAG, "   ✅ Header already correct (%s), no change needed", 
-                 current_active_header);
-        #endif
-    }
+// =============================================================================
+// REQUEST SCHEDULER - one ELM327 command in flight
+// =============================================================================
+//
+// A PID request is one or two commands: "ATSH<header>" (only when the CAN
+// header must change) and then the PID itself. The next command goes out only
+// after the previous one got its reply or timed out. A request made while
+// another is in progress is kept as the next one; newer requests replace it,
+// because a live display only cares about the latest PID.
+//
+// Requests come from obd2_task and display_task (swipe); completions come from
+// the NimBLE host (reply) and the timer service task (timeout). State changes
+// are made under req_mux; commands are sent outside of it.
 
+typedef enum {
+    REQ_IDLE,
+    REQ_WAIT_HEADER_OK,   // "ATSH..." sent, waiting for "OK"
+    REQ_WAIT_PID,         // PID request sent, waiting for data
+} req_state_t;
 
-    const char *pid = pid_info->request_pid;
-    esp_err_t result = obd2_send_pid(pid);
-    
-    if (result == ESP_OK) {
-        #if OBD2_VERBOSE_LOGS == 2
-        LOG_I(TAG, "✅ PID request sent successfully");
-        #endif
-    } else {
-        LOG_E(TAG, "❌ PID request failed: %s", esp_err_to_name(result));
-    }
-    clear_obd2_static_buffers();
-    return result;
-}
+static portMUX_TYPE req_mux = portMUX_INITIALIZER_UNLOCKED;
+static req_state_t req_state = REQ_IDLE;
+static size_t req_index = SIZE_MAX;     // PID of the request in progress
+static size_t req_next = SIZE_MAX;      // PID to request once idle (SIZE_MAX = none)
+static char req_header[sizeof(current_active_header)];  // Header the ATSH in flight sets
 
-static void set_current_support_pid(const char* pid_request) {
-    current_support_pid_request = pid_request;
-}
-
-esp_err_t obd2_send_pid(const char *pid) {
-    #if OBD2_VERBOSE_LOGS == 2
-    LOG_I(TAG, "📤 SENDING PID COMMAND");
-    LOG_I(TAG, "  PID: %s", pid ? pid : "NULL");
-    #endif
-    
-    if (!pid) {
-        LOG_E(TAG, "❌ NULL PID provided");
-        return ESP_ERR_INVALID_ARG;
-    }
-    
-    char cmd[16];
-    snprintf(cmd, sizeof(cmd), "%s\r", pid);
-    #if OBD2_VERBOSE_LOGS > 0
-    LOG_I(TAG, "  Full command: '%s'", cmd);
-    LOG_I(TAG, "  Command length: %zu", strlen(cmd));
-    #endif
-
-    if (pid && (strcmp(pid, "0100") == 0 || strcmp(pid, "0120") == 0 || 
-                strcmp(pid, "0140") == 0 || strcmp(pid, "0160") == 0)) {
-        set_current_support_pid(pid);
-        #if OBD2_VERBOSE_LOGS == 2
-        LOG_I(TAG, "📍 Tracking support PID request: %s", pid);
-        #endif
-    }
-    
+// Sends a command for the request in progress; on failure the scheduler goes
+// back to idle and drops the queued request (the poll loop asks again)
+static esp_err_t send_request_command(const char *cmd) {
     esp_err_t ret = elm327_send_command(cmd, strlen(cmd));
     if (ret != ESP_OK) {
-        #if OBD2_VERBOSE_LOGS > 0
-        LOG_E(TAG, "❌ ELM327 send failed: %s", esp_err_to_name(ret));
-        #endif
-        return ret;
+        LOG_E(TAG, "❌ Failed to send \"%s\": %s", cmd, esp_err_to_name(ret));
+        portENTER_CRITICAL(&req_mux);
+        req_state = REQ_IDLE;
+        req_index = SIZE_MAX;
+        req_next = SIZE_MAX;
+        portEXIT_CRITICAL(&req_mux);
     }
-    #if OBD2_VERBOSE_LOGS == 2
-    LOG_I(TAG, "✅ PID command sent to ELM327");
-    #endif
-    return ESP_OK;
+    return ret;
+}
+
+esp_err_t obd2_request_pid(size_t index) {
+    pid_info_t *pid_info = pid_at(index);
+    if (!pid_info) {
+        LOG_E(TAG, "❌ Invalid PID index: %zu", index);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    const char *header = get_effective_header(pid_info);
+    if (strlen(header) >= sizeof(req_header)) {
+        LOG_E(TAG, "❌ Invalid header for %s: %s", pid_info->name, header);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (!elm327_is_connected()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    bool header_change;
+    portENTER_CRITICAL(&req_mux);
+    if (req_state != REQ_IDLE) {
+        req_next = index;
+        portEXIT_CRITICAL(&req_mux);
+        #if OBD2_VERBOSE_LOGS > 0
+        LOG_I(TAG, "⏳ %s queued - previous request still in progress", pid_info->name);
+        #endif
+        return ESP_OK;
+    }
+    req_index = index;
+    header_change = strcmp(current_active_header, header) != 0;
+    if (header_change) {
+        strcpy(req_header, header);
+        req_state = REQ_WAIT_HEADER_OK;
+    } else {
+        req_state = REQ_WAIT_PID;
+    }
+    portEXIT_CRITICAL(&req_mux);
+
+    char cmd[24];
+    if (header_change) {
+        #if OBD2_VERBOSE_LOGS > 0
+        LOG_I(TAG, "📡 Header change %s -> %s before %s",
+              current_active_header[0] ? current_active_header : "?", header, pid_info->request_pid);
+        #endif
+        snprintf(cmd, sizeof(cmd), "ATSH%s", header);
+    } else {
+        snprintf(cmd, sizeof(cmd), "%s", pid_info->request_pid);
+    }
+    return send_request_command(cmd);
+}
+
+// Ends the request in progress and starts the queued one, if any
+static void finish_request(void) {
+    size_t next;
+    portENTER_CRITICAL(&req_mux);
+    next = req_next;
+    req_next = SIZE_MAX;
+    req_state = REQ_IDLE;
+    req_index = SIZE_MAX;
+    portEXIT_CRITICAL(&req_mux);
+
+    if (next != SIZE_MAX) {
+        obd2_request_pid(next);
+    }
+}
+
+// The ATSH in flight failed: the adapter's header is now unknown, so the next
+// request re-sends ATSH whatever header it needs
+static void header_change_failed(const char *reason) {
+    portENTER_CRITICAL(&req_mux);
+    current_active_header[0] = '\0';
+    portEXIT_CRITICAL(&req_mux);
+
+    LOG_E(TAG, "❌ Header change to %s failed: %s", req_header, reason);
+    if (response_callback) {
+        response_callback(SIZE_MAX, "Error", reason);
+    }
+}
+
+void obd2_on_command_complete(const char *response) {
+    if (!response) {
+        response = "";
+    }
+
+    req_state_t state;
+    size_t index;
+    portENTER_CRITICAL(&req_mux);
+    state = req_state;
+    index = req_index;
+    portEXIT_CRITICAL(&req_mux);
+
+    switch (state) {
+        case REQ_WAIT_HEADER_OK: {
+            if (!strstr(response, "OK")) {
+                header_change_failed(response[0] ? response : "no reply");
+                finish_request();
+                return;
+            }
+
+            pid_info_t *pid_info = pid_at(index);
+            portENTER_CRITICAL(&req_mux);
+            strcpy(current_active_header, req_header);
+            req_state = REQ_WAIT_PID;
+            portEXIT_CRITICAL(&req_mux);
+
+            if (!pid_info) {
+                // Custom PIDs were replaced while the header was changing
+                finish_request();
+                return;
+            }
+            send_request_command(pid_info->request_pid);
+            return;
+        }
+
+        case REQ_WAIT_PID:
+            obd2_parse_response((const uint8_t *)response, (uint16_t)strlen(response));
+            finish_request();
+            return;
+
+        case REQ_IDLE:
+        default:
+            // A late reply to a command that already timed out: still worth
+            // showing if it carries PID data
+            obd2_parse_response((const uint8_t *)response, (uint16_t)strlen(response));
+            return;
+    }
+}
+
+void obd2_on_command_timeout(void) {
+    req_state_t state;
+    portENTER_CRITICAL(&req_mux);
+    state = req_state;
+    portEXIT_CRITICAL(&req_mux);
+
+    if (state == REQ_IDLE) {
+        return;
+    }
+    if (state == REQ_WAIT_HEADER_OK) {
+        header_change_failed("TIMEOUT");
+    } else {
+        LOG_W(TAG, "⏰ PID request timed out");
+    }
+    finish_request();
+}
+
+void obd2_on_link_reset(void) {
+    portENTER_CRITICAL(&req_mux);
+    req_state = REQ_IDLE;
+    req_index = SIZE_MAX;
+    req_next = SIZE_MAX;
+    portEXIT_CRITICAL(&req_mux);
+
+    obd2_init_header_state();
 }
 
 void obd2_parse_response(const uint8_t *data, uint16_t len) {
@@ -1094,18 +1269,21 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
     #endif
     bool found = false;
     for (size_t i = 0; i < pid_table_size; i++) {
+        const pid_info_t *entry = pid_at(i);
+        if (!entry) continue;
         #if OBD2_VERBOSE_LOGS == 2
-        LOG_D(TAG, "  Checking PID %zu: %s vs %s", i, g_pid_code, pid_table[i].response_pid);
+        LOG_D(TAG, "  Checking PID %zu: %s vs %s", i, g_pid_code, entry->response_pid);
         #endif
-        if (strcmp(g_pid_code, pid_table[i].response_pid) == 0) {
+        // Case-insensitive: the response is uppercased, custom PIDs may be entered in lowercase
+        if (pid_code_equals(g_pid_code, entry->response_pid)) {
             #if OBD2_VERBOSE_LOGS == 2
             LOG_I(TAG, "✅ PID MATCH FOUND");
             LOG_I(TAG, "  Index: %zu", i);
-            LOG_I(TAG, "  Name: %s", pid_table[i].name);
-            LOG_I(TAG, "  Expected PID: %s", pid_table[i].response_pid);
-            LOG_I(TAG, "  Unit: %s", pid_table[i].unit);
+            LOG_I(TAG, "  Name: %s", entry->name);
+            LOG_I(TAG, "  Expected PID: %s", entry->response_pid);
+            LOG_I(TAG, "  Unit: %s", entry->unit);
             #endif
-            
+
             // Update PID statistics
             strncpy(parse_stats.last_successful_pid, g_pid_code, sizeof(parse_stats.last_successful_pid) - 1);
             parse_stats.last_successful_pid[sizeof(parse_stats.last_successful_pid) - 1] = '\0';
@@ -1114,14 +1292,22 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
             LOG_I(TAG, "🔧 Calling parsing function...");
             #endif
             char parsed_value[64];
-            if (pid_table[i].parse_fn) {
-                pid_table[i].parse_fn(g_data_part, parsed_value, sizeof(parsed_value));
+            if (entry->parse_fn == parse_supported_pids) {
+                // The bitmap parser only gets the data bytes; hand it the range
+                // taken from the response code itself ("41A0" -> PIDs A1-C0)
+                unsigned int range_start = 0;
+                current_support_base_pid =
+                    (sscanf(g_pid_code + 2, "%2x", &range_start) == 1 && (range_start % 0x20) == 0)
+                        ? (uint8_t)(range_start + 1) : 0;
+            }
+            if (entry->parse_fn) {
+                entry->parse_fn(g_data_part, parsed_value, sizeof(parsed_value));
             }
             else{
-                transform_pid_value(g_data_part, pid_table[i].data_bytes,
-                                    pid_table[i].start_byte, pid_table[i].pre_offset,
-                                    pid_table[i].scale, pid_table[i].post_offset,
-                                    pid_table[i].decimal_places,
+                transform_pid_value(g_data_part, entry->data_bytes,
+                                    entry->start_byte, entry->pre_offset,
+                                    entry->scale, entry->post_offset,
+                                    entry->decimal_places,
                                     parsed_value, sizeof(parsed_value));
             }
 
@@ -1140,7 +1326,7 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
                 #if OBD2_VERBOSE_LOGS == 2
                 LOG_I(TAG, "📤 Forwarding result to callback");
                 #endif
-                response_callback(i, pid_table[i].name, final_value);
+                response_callback(i, entry->name, final_value);
             }
             
             found = true;
@@ -1259,6 +1445,98 @@ esp_err_t transform_pid_value(const char *hex_data,
     return ESP_OK;
 }
 
+// Marks the Mode 01 PIDs set in a "PIDs supported" bitmap (MSB = base_pid).
+// Returns the number of table entries newly marked as supported.
+static int mark_supported_pids(uint8_t base_pid, uint32_t bitmap) {
+    int marked_count = 0;
+
+    for (int bit = 0; bit < 32; bit++) {
+        if (!(bitmap & (1UL << (31 - bit)))) {
+            continue;
+        }
+
+        int pid_num = base_pid + bit;
+        if (pid_num > 0xFF) {
+            break;  // Mode 01 PIDs are one byte; the E1-FF range ends at FF
+        }
+        char pid_request[8];
+        char pid_response[8];
+        snprintf(pid_request, sizeof(pid_request), "01%02X", pid_num);
+        snprintf(pid_response, sizeof(pid_response), "41%02X", pid_num);
+
+        for (size_t i = 0; i < pid_table_size; i++) {
+            pid_info_t *entry = pid_at(i);
+            if (!entry) continue;
+            if (strcmp(entry->request_pid, pid_request) == 0 ||
+                strcmp(entry->response_pid, pid_response) == 0) {
+                if (!entry->is_supported) {  // Only log new discoveries
+                    entry->is_supported = true;
+                    marked_count++;
+                    #if OBD2_VERBOSE_LOGS > 0
+                    LOG_I(TAG, "✅ PID %02X (%s) marked as SUPPORTED", pid_num, entry->name);
+                    #endif
+                }
+                break;
+            }
+        }
+    }
+
+    return marked_count;
+}
+
+esp_err_t obd2_process_support_response(const char *request_pid, const char *response) {
+    if (!request_pid || !response) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    // Only "01" + a range start (00, 20, 40, ...) is a "PIDs supported" request
+    unsigned int range_start;
+    if (strlen(request_pid) != 4 || request_pid[0] != '0' || request_pid[1] != '1' ||
+        !isxdigit((unsigned char)request_pid[2]) || !isxdigit((unsigned char)request_pid[3]) ||
+        sscanf(request_pid + 2, "%2x", &range_start) != 1 || (range_start % 0x20) != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    // Uppercase and drop whitespace / prompt so the expected code can be located.
+    // Searching (instead of requiring it at the start) skips the "SEARCHING..."
+    // banner the adapter prints before the first answer after ATSP0.
+    char compact[256];
+    size_t n = 0;
+    for (const char *p = response; *p && n < sizeof(compact) - 1; p++) {
+        if (*p == ' ' || *p == '\r' || *p == '\n' || *p == '\t' || *p == '>') {
+            continue;
+        }
+        compact[n++] = (char)toupper((unsigned char)*p);
+    }
+    compact[n] = '\0';
+
+    char expected[12];  // range_start <= 0xE0, but sized for any unsigned value
+    snprintf(expected, sizeof(expected), "41%02X", range_start);
+    const char *code = strstr(compact, expected);
+    if (!code) {
+        // NO DATA, UNABLE TO CONNECT, etc. - the ECU did not answer this range
+        #if OBD2_VERBOSE_LOGS > 0
+        LOG_W(TAG, "⚠️ No %s in support response for %s: '%s'", expected, request_pid, compact);
+        #endif
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    unsigned int a, b, c, d;
+    if (sscanf(code + 4, "%2x%2x%2x%2x", &a, &b, &c, &d) != 4) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    uint32_t bitmap = ((uint32_t)a << 24) | ((uint32_t)b << 16) | ((uint32_t)c << 8) | (uint32_t)d;
+    int marked = mark_supported_pids((uint8_t)(range_start + 1), bitmap);
+    (void)marked;
+
+    #if OBD2_VERBOSE_LOGS > 0
+    LOG_I(TAG, "📈 Support bitmap %s: %08lX, %d PIDs newly marked",
+          request_pid, (unsigned long)bitmap, marked);
+    #endif
+    return ESP_OK;
+}
+
 static void parse_supported_pids(const char *value, char *output, size_t output_size) {
     #if OBD2_VERBOSE_LOGS == 2
     LOG_I(TAG, "🔍 PARSING PID SUPPORT BITMAP");
@@ -1291,50 +1569,15 @@ static void parse_supported_pids(const char *value, char *output, size_t output_
              (unsigned long)bitmap, total_count);
     #endif   
     
-    // CORRECTED: Determine base_pid from tracked support PID request
-    uint8_t base_pid = 0x01; // Default to 01-20 range
-    
-    if (current_support_pid_request) {
-        if (strcmp(current_support_pid_request, "0100") == 0) base_pid = 0x01;
-        else if (strcmp(current_support_pid_request, "0120") == 0) base_pid = 0x21;
-        else if (strcmp(current_support_pid_request, "0140") == 0) base_pid = 0x41;
-        else if (strcmp(current_support_pid_request, "0160") == 0) base_pid = 0x61;
-        
-        #if OBD2_VERBOSE_LOGS == 2
-        LOG_I(TAG, "🎯 Determined PID range %02X-%02X from request %s", 
-                 base_pid, base_pid + 0x1F, current_support_pid_request);
-        #endif
-    }
-    
-    // Mark individual PIDs as supported (KEEP YOUR EXISTING CODE)
-    int marked_count = 0;
-    
+    // First PID of the range, set by obd2_parse_response() from the matched
+    // response code (4100 -> 0x01, 4180 -> 0x81, ...); 0 = unknown range
+    uint8_t base_pid = current_support_base_pid;
+    current_support_base_pid = 0;
+
+    // Mark individual PIDs as supported
     if (base_pid > 0) {
-        for (int bit = 0; bit < 32; bit++) {
-            if (bitmap & (1UL << (31 - bit))) {  // MSB first
-                uint8_t pid_num = base_pid + bit;
-                char pid_request[8];
-                char pid_response[8];
-                
-                snprintf(pid_request, sizeof(pid_request), "01%02X", pid_num);
-                snprintf(pid_response, sizeof(pid_response), "41%02X", pid_num);
-                
-                // Find and mark PID in table (KEEP YOUR EXISTING CODE)
-                for (size_t i = 0; i < pid_table_size; i++) {
-                    if (strcmp(pid_table[i].request_pid, pid_request) == 0 ||
-                        strcmp(pid_table[i].response_pid, pid_response) == 0) {
-                        
-                        if (!pid_table[i].is_supported) {  // Only log new discoveries
-                            pid_table[i].is_supported = true;
-                            marked_count++;
-                            LOG_I(TAG, "✅ PID %02X (%s) marked as SUPPORTED", 
-                                     pid_num, pid_table[i].name);
-                        }
-                        break;
-                    }
-                }
-            }
-        }
+        int marked_count = mark_supported_pids(base_pid, bitmap);
+        (void)marked_count;
         #if OBD2_VERBOSE_LOGS > 0
         LOG_I(TAG, "📈 PID Discovery Summary:");
         LOG_I(TAG, "   Range: %02X-%02X", base_pid, base_pid + 0x1F);
@@ -1499,47 +1742,36 @@ static void parse_freeze_frame_dtc(const char *value, char *output, size_t outpu
 }
 
 const char* obd2_get_pid_response(size_t index) {
-    if (index >= pid_table_size) {
-        LOG_E(TAG, "❌ Invalid PID index for response: %zu (max: %zu)", 
+    const pid_info_t *entry = pid_at(index);
+    if (!entry) {
+        LOG_E(TAG, "❌ Invalid PID index for response: %zu (max: %zu)",
                  index, pid_table_size - 1);
         return NULL;
     }
-    return pid_table[index].response_pid;
+    return entry->response_pid;
 }
 
 bool obd2_is_pid_supported(size_t index) {
-    if (index >= pid_table_size) {
-        LOG_E(TAG, "❌ Invalid PID index for support check: %zu (max: %zu)", 
+    const pid_info_t *entry = pid_at(index);
+    if (!entry) {
+        LOG_E(TAG, "❌ Invalid PID index for support check: %zu (max: %zu)",
                  index, pid_table_size - 1);
         return false;
     }
-    return pid_table[index].is_supported;
+    return entry->is_supported;
 }
 
 bool obd2_is_pid_custom(size_t index) {
     if (index >= pid_table_size) {
-        LOG_E(TAG, "❌ Invalid PID index for custom check: %zu (max: %zu)", 
+        LOG_E(TAG, "❌ Invalid PID index for custom check: %zu (max: %zu)",
                  index, pid_table_size - 1);
         return false;
     }
-    
-    // In your system, custom PIDs have headers or don't start with "01"
-    const char* header = pid_table[index].header;
-    const char* request_pid = pid_table[index].request_pid;
-    
-    // Has manufacturer-specific header
-    if (header && strlen(header) > 0) {
-        return true;
-    }
-    
-    // Request PID doesn't start with "01" (standard Mode 01)
-    if (request_pid && strlen(request_pid) >= 2) {
-        if (strncmp(request_pid, "01", 2) != 0) {
-            return true;
-        }
-    }
-    
-    return false;
+
+    // User-defined PIDs live past the built-in table. The old heuristic
+    // (has a header, or does not start with "01") misreported every
+    // manufacturer-specific Mode 21/22 entry in the built-in table as custom.
+    return index >= builtin_pid_count;
 }
 
 size_t obd2_find_pid_by_request(const char* request_pid) {
@@ -1547,13 +1779,14 @@ size_t obd2_find_pid_by_request(const char* request_pid) {
         LOG_E(TAG, "❌ Request PID is NULL");
         return SIZE_MAX;
     }
-    
+
     for (size_t i = 0; i < pid_table_size; i++) {
-        if (strcmp(pid_table[i].request_pid, request_pid) == 0) {
+        const pid_info_t *entry = pid_at(i);
+        if (entry && strcmp(entry->request_pid, request_pid) == 0) {
             return i;
         }
     }
-    
+
     LOG_W(TAG, "⚠️ PID not found by request: %s", request_pid);
     return SIZE_MAX;
 }
@@ -1561,7 +1794,8 @@ size_t obd2_find_pid_by_request(const char* request_pid) {
 size_t obd2_get_supported_pid_count(void) {
     size_t supported_count = 0;
     for (size_t i = 0; i < pid_table_size; i++) {
-        if (pid_table[i].is_supported) {
+        const pid_info_t *entry = pid_at(i);
+        if (entry && entry->is_supported) {
             supported_count++;
         }
     }
@@ -1571,14 +1805,15 @@ size_t obd2_get_supported_pid_count(void) {
 esp_err_t obd2_clear_pid_support(void) {
     LOG_I(TAG, "🧹 Clearing all PID support flags");
     size_t cleared_count = 0;
-    
+
     for (size_t i = 0; i < pid_table_size; i++) {
-        if (pid_table[i].is_supported) {
-            pid_table[i].is_supported = false;
+        pid_info_t *entry = pid_at(i);
+        if (entry && entry->is_supported) {
+            entry->is_supported = false;
             cleared_count++;
         }
     }
-    
+
     LOG_I(TAG, "✅ Cleared %zu PID support flags", cleared_count);
     return ESP_OK;
 }
@@ -1824,98 +2059,17 @@ static const char* get_effective_header(const pid_info_t *pid_info) {
     return DEFAULT_BROADCAST_HEADER;
 }
 
-
-static bool needs_header_change(const pid_info_t *pid_info) {
-    const char* required_header = get_effective_header(pid_info);
-    return strcmp(current_active_header, required_header) != 0;
-}
-
-static esp_err_t send_header_change_command(const char *new_header) {
-    if (!new_header || strlen(new_header) == 0 || strlen(new_header) > 7) {
-        LOG_E(TAG, "❌ Invalid header: %s", new_header ? new_header : "NULL");
-        return ESP_ERR_INVALID_ARG;
-    }
-    
-    char header_cmd[16];
-    snprintf(header_cmd, sizeof(header_cmd), "ATSH%s\r", new_header);
-    
-    #if OBD2_VERBOSE_LOGS > 0
-    LOG_I(TAG, "📡 HEADER CHANGE REQUEST");
-    LOG_I(TAG, "   Current header: %s", current_active_header);
-    LOG_I(TAG, "   New header: %s", new_header);
-    LOG_I(TAG, "   Command: '%s'", header_cmd);
-    #endif
-    
-    esp_err_t ret = elm327_send_command(header_cmd, strlen(header_cmd));
-    
-    if (ret == ESP_OK) {
-        header_change_pending = true;
-        last_header_change_time = esp_timer_get_time() / 1000;
-        
-        #if OBD2_VERBOSE_LOGS > 0
-        LOG_I(TAG, "   ✅ Header change command sent, waiting for response...");
-        #endif
-        
-        // Wait for ELM327 to process the command
-        // The ELM327 will respond with "OK" which will be processed asynchronously
-        // We add a small delay to ensure the command is processed before sending PID
-        vTaskDelay(pdMS_TO_TICKS(HEADER_RESPONSE_WAIT_MS));
-        
-        // Update our tracked header state
-        // Note: In a more robust implementation, we'd verify the OK response
-        strncpy(current_active_header, new_header, sizeof(current_active_header) - 1);
-        current_active_header[sizeof(current_active_header) - 1] = '\0';
-        header_change_pending = false;
-        
-        #if OBD2_VERBOSE_LOGS > 0
-        LOG_I(TAG, "   ✅ Header updated to: %s", current_active_header);
-        #endif
-    } else {
-        LOG_E(TAG, "   ❌ Failed to send header change: %s", esp_err_to_name(ret));
-    }
-    
-    return ret;
-}
-
-esp_err_t obd2_reset_header_to_default(void) {
-    if (strcmp(current_active_header, DEFAULT_BROADCAST_HEADER) == 0) {
-        #if OBD2_VERBOSE_LOGS == 2
-        LOG_I(TAG, "📡 Header already at default (%s), no change needed", 
-                 DEFAULT_BROADCAST_HEADER);
-        #endif
-        return ESP_OK;
-    }
-    
-    return send_header_change_command(DEFAULT_BROADCAST_HEADER);
-}
-
 const char* obd2_get_current_header(void) {
     return current_active_header;
 }
 
-bool obd2_is_header_change_pending(void) {
-    return header_change_pending;
-}
-
+// After ATZ (and before any ATSH) the adapter sends to the functional broadcast address
 void obd2_init_header_state(void) {
-    strncpy(current_active_header, DEFAULT_BROADCAST_HEADER, 
-            sizeof(current_active_header) - 1);
-    current_active_header[sizeof(current_active_header) - 1] = '\0';
-    header_change_pending = false;
-    last_header_change_time = 0;
-    
-    #if OBD2_VERBOSE_LOGS > 0
-    LOG_I(TAG, "📡 Header state initialized to: %s", current_active_header);
-    #endif
-}
+    portENTER_CRITICAL(&req_mux);
+    strcpy(current_active_header, DEFAULT_BROADCAST_HEADER);
+    portEXIT_CRITICAL(&req_mux);
 
-void obd2_set_header_state(const char *header) {
-    if (header && strlen(header) > 0 && strlen(header) < sizeof(current_active_header)) {
-        strncpy(current_active_header, header, sizeof(current_active_header) - 1);
-        current_active_header[sizeof(current_active_header) - 1] = '\0';
-        
-        #if OBD2_VERBOSE_LOGS > 0
-        LOG_I(TAG, "📡 Header state manually set to: %s", current_active_header);
-        #endif
-    }
+    #if OBD2_VERBOSE_LOGS > 0
+    LOG_I(TAG, "📡 Header state initialized to: %s", DEFAULT_BROADCAST_HEADER);
+    #endif
 }

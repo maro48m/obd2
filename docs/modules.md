@@ -117,12 +117,14 @@ czyszczenie buforów statycznych `obd2.c`, sprzątanie pamięci przy niskiej ste
 
 | Grupa | Funkcje |
 |-------|---------|
-| Cykl życia | `ble_init`, `ble_deinit`, `ble_reinit`, `on_ble_sync`, `on_ble_reset`, `nimble_host_task` |
+| Cykl życia | `ble_init`, `on_ble_sync`, `on_ble_reset`, `nimble_host_task` |
 | Skanowanie | `start_ble_scanning`, `restart_scan_sequence`, `is_potential_elm327_device`, `extract_device_name`, `has_elm327_service_uuid` |
 | Testowanie kandydatów | `test_next_device`, `start_gatt_discovery`, `process_next_service_discovery`, `gatt_disc_svc_cb`, `gatt_disc_chr_cb`, `service_discovery_timeout_callback` |
 | Wybór | `ble_mark_current_device_as_elm327`, `ble_set_elm327_validated`, `select_best_elm327_device`, `ble_cleanup_discovery_phase_after_selection` |
-| Zapisane urządzenie | `ble_connect_to_saved_device`, `start_direct_connection`, `on_direct_connection_complete`, `start_targeted_gatt_discovery`, `process_targeted_characteristic_discovery`, `handle_direct_connection_failure`, `reconnect_timer_callback` |
-| GATT | `ble_write_characteristic`, `ble_read_characteristic`, `ble_enable_notifications`, `ble_disable_notifications`, `ble_subscribe_to_final_characteristic`, `ble_cleanup_all_characteristic_subscriptions`, `ble_stop_read_operations` |
+| Zapisane urządzenie | `ble_connect_to_saved_device`, `start_direct_connection`, `on_direct_connection_complete`, `start_targeted_gatt_discovery`, `process_targeted_characteristic_discovery`, `handle_direct_connection_failure` |
+| Ponowienia (timer) | `schedule_ble_retry`, `schedule_ble_retry_for`, `cancel_ble_retry`, `ble_retry_timer_callback` (static); akcje: ponowne połączenie, skan, następny kandydat, następny serwis, połączenie z wybranym adapterem |
+| Notyfikacje | `ble_enable_notifications`, `ble_enable_notifications_cb` (z callbackiem zakończenia zapisu CCCD) |
+| GATT | `ble_write_characteristic`, `ble_read_characteristic`, `ble_enable_notifications`, `ble_disable_notifications`, `ble_cleanup_all_characteristic_subscriptions`, `ble_stop_read_operations` |
 | Zdarzenia | `gap_event_handler` |
 | Narzędzia | `addr_to_string`, `ble_is_connected`, `ble_is_using_saved_device` |
 
@@ -136,7 +138,7 @@ Stan wewnętrzny: `discovered_devices[10]`, `current_test_device`, `using_saved_
 | Grupa | Funkcje |
 |-------|---------|
 | Inicjalizacja modułu | `elm327_init` (timery, kolejki) |
-| Detekcja | `elm327_test_device`, `start_smart_detection`, `enable_all_notifications`, `try_next_write_characteristic(_crlf)`, `validate_elm327_response`, `handle_smart_detection_response` |
+| Detekcja | `elm327_test_device`, `start_smart_detection`, `enable_all_notifications` → `enable_next_notification` / `notify_enable_done_cb` (łańcuch zapisów CCCD) → `begin_write_characteristic_tests`, `try_next_write_characteristic(_crlf)`, `validate_elm327_response`, `handle_smart_detection_response` |
 | Inicjalizacja adaptera | `elm327_connect_final`, `start_elm327_initialization`, `send_next_init_command`, `handle_initialization_response` |
 | Praca | `elm327_send_command`, `elm327_send_obd_command`, `handle_operational_response` |
 | Odbiór | `elm327_handle_notification`, `elm327_read_callback`, `process_universal_buffer`, `process_complete_response`, `clean_elm327_response` |
@@ -155,10 +157,12 @@ nie zwalnia; `elm327_disconnect()` tylko zeruje wskaźnik.
 |-------|---------|
 | Inicjalizacja | `obd2_init(callback)` |
 | Tabela PID | `obd2_get_pid_count`, `obd2_get_builtin_pid_count`, `obd2_get_pid_info`, `obd2_set_custom_pids`, `obd2_find_pid_by_request`, `obd2_is_pid_supported`, `obd2_is_pid_custom`, `obd2_get_supported_pid_count` |
-| Wysyłanie | `obd2_send_pid_by_index`, `obd2_send_pid` |
-| Nagłówki CAN | `obd2_reset_header_to_default`, `obd2_get_current_header`, `obd2_set_header_state`, `obd2_init_header_state`, `obd2_is_header_change_pending` |
+| Wysyłanie (planista) | `obd2_request_pid` (ATSH → OK → PID, slot „następne żądanie”) |
+| Zakończenie komendy (woła `elm327.c`) | `obd2_on_command_complete`, `obd2_on_command_timeout`, `obd2_on_link_reset` |
+| Nagłówki CAN | `obd2_get_current_header`, `obd2_init_header_state` |
 | Parsowanie | `obd2_parse_response`, `parse_based_on_state` (static), `transform_pid_value`, `parse_*` |
 | Śledzenie ELM327 | `obd2_track_elm327_command` |
+| Obsługiwane PID-y | `obd2_process_support_response` (bitmapy z inicjalizacji, bez callbacku), `mark_supported_pids` (static) |
 | Bufory | `clear_obd2_static_buffers` |
 
 Bufory robocze parsera (`g_working_buffer`, `g_pid_code`, `g_data_part`) są statyczne, by nie obciążać

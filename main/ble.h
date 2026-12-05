@@ -21,8 +21,6 @@ extern int service_queue_count;
 // =============================================================================
 
 esp_err_t ble_init(void);
-esp_err_t ble_deinit(void);
-esp_err_t ble_reinit(void);
 bool ble_is_connected(void);
 
 // =============================================================================
@@ -34,10 +32,18 @@ esp_err_t ble_write_characteristic(uint16_t conn_handle, uint16_t char_handle,
 esp_err_t ble_read_characteristic(uint16_t conn_handle, uint16_t char_handle);
 esp_err_t ble_enable_notifications(uint16_t conn_handle, uint16_t char_handle);
 
+/**
+ * @brief Enable notifications and get called back when the CCCD write completes
+ *
+ * The callback runs in the NimBLE host task, also on failure or disconnect
+ * (error->status != 0). Use it to chain writes instead of sleeping between them.
+ */
+esp_err_t ble_enable_notifications_cb(uint16_t conn_handle, uint16_t char_handle,
+                                      ble_gatt_attr_fn *cb, void *cb_arg);
+
 // NEW: Subscription cleanup functions
 esp_err_t ble_disable_notifications(uint16_t conn_handle, uint16_t char_handle);
 void ble_cleanup_all_characteristic_subscriptions(uint16_t conn_handle);
-void ble_subscribe_to_final_characteristic(uint16_t conn_handle, uint16_t notify_handle, uint16_t read_handle);
 
 /**
  * @brief Callback for BLE read operations (used by ELM327)

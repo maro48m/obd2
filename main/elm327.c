@@ -3,7 +3,6 @@
 #include <ctype.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/queue.h"
 #include "freertos/timers.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -45,27 +44,50 @@
     #define LOG_I3(tag, format, ...)
 #endif
 
-#define COMMAND_QUEUE_SIZE 10
 #define ELM327_INIT_DELAY_MS 2000
 #define MAX_CHARACTERISTICS 10
 #define MAX_UNIVERSAL_BUFFERS 8
-#define UNIVERSAL_BUFFER_SIZE 64
+// Must match the size of universal_buffer_t.buffer in types.h. A smaller value
+// here previously (a) disabled the real overflow guard and (b) truncated OBD
+// responses longer than this in process_complete_response().
+#define UNIVERSAL_BUFFER_SIZE 1024
 
 
 
 // Static state variables
 static elm327_state_t current_state = ELM327_STATE_DISCONNECTED;
-static QueueHandle_t command_queue = NULL;
-static QueueHandle_t response_queue = NULL;
 static TimerHandle_t response_timer = NULL;
 static TimerHandle_t smart_detection_timer = NULL;
-static bool waiting_for_response = false;
+static TimerHandle_t init_step_timer = NULL;  // Pause between init commands
+
+// One command in flight. Set by elm327_send_command(), cleared when the reply
+// ('>') arrives, on response timeout, and on disconnect. In READY a second
+// command is refused while it is set. Accessed from obd2_task, display_task,
+// the NimBLE host and the timer service task, hence the spinlock.
+static portMUX_TYPE command_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool command_in_flight = false;
 static char expected_response[16] = {0};
 static bool device_validated = false;
 static bool notifications_enabled = false;
 static int command_count = 0;
 static int response_count = 0;
 static int validation_step = 0;
+
+// Initialization sequence; validation_step indexes into it
+static const char *const init_commands[] = {
+    "ATZ",    // Reset
+    "ATE0",   // Echo off
+    "ATL0",   // Linefeeds off
+    "ATS0",   // Spaces off
+    "ATH0",   // Headers off
+    "ATSP0",  // Auto protocol
+    "0100",   // PIDs supported 01-20
+    "0120",   // PIDs supported 21-40
+    "0140",   // PIDs supported 41-60
+    "0160"    // PIDs supported 61-80
+};
+#define INIT_COMMAND_COUNT ((int)(sizeof(init_commands) / sizeof(init_commands[0])))
+#define INIT_COMMAND_GAP_MS 100  // Pause between an init response and the next command
 
 static universal_buffer_t universal_buffers[MAX_UNIVERSAL_BUFFERS];
 static int universal_buffer_count = 0;
@@ -75,6 +97,7 @@ static discovered_device_t* temp_device = NULL;
 
 static void response_timeout_callback(TimerHandle_t timer);
 static void smart_detection_timeout_callback(TimerHandle_t timer);
+static void init_step_timer_callback(TimerHandle_t timer);
 static void log_raw_data(const char* prefix, const uint8_t *data, uint16_t len);
 static void process_complete_response(const char* response);
 static void handle_smart_detection_response(const char* response, uint16_t source_handle, const char* source_type);
@@ -97,6 +120,12 @@ static bool process_universal_buffer(uint16_t handle, const uint8_t *data, uint1
 static void update_universal_buffer_active_status(void);
 static void cleanup_universal_buffers(void);
 static void init_universal_buffers(void);
+
+static void release_command_slot(void) {
+    portENTER_CRITICAL(&command_mux);
+    command_in_flight = false;
+    portEXIT_CRITICAL(&command_mux);
+}
 
 
 // Helper function to get state name for debugging
@@ -182,16 +211,27 @@ static void process_complete_response(const char* response) {
         #endif
         xTimerStop(response_timer, 0);
     }
-    waiting_for_response = false;
-    
+    // The prompt ends the command; the next one may go out from here on
+    release_command_slot();
+
     // Make a working copy for cleaning
     char cleaned_response[UNIVERSAL_BUFFER_SIZE];  // CHANGED: Use new constant
     strncpy(cleaned_response, response, sizeof(cleaned_response) - 1);
     cleaned_response[sizeof(cleaned_response) - 1] = '\0';
-    
+
     // Clean the response
     bool has_content = clean_elm327_response(cleaned_response);
-    
+
+    if (current_state == ELM327_STATE_READY) {
+        // Store raw response for logging before it's processed
+        if (has_content && logger_is_enabled()) {
+            logger_set_pending_raw(response);
+        }
+        // Even an empty reply completes the command, so the scheduler moves on
+        handle_operational_response(has_content ? cleaned_response : "");
+        return;
+    }
+
     if (has_content) {
         #if ELM327_VERBOSE_LOGS > 0
         LOG_I(TAG, "  Response after cleaning: \"%s\"", cleaned_response);
@@ -201,14 +241,6 @@ static void process_complete_response(const char* response) {
         switch (current_state) {
             case ELM327_STATE_INITIALIZING:
                 handle_initialization_response(cleaned_response);
-                break;
-                
-            case ELM327_STATE_READY:
-                // Store raw response for logging before it's processed
-                if (logger_is_enabled()) {
-                    logger_set_pending_raw(response);
-                }
-                handle_operational_response(cleaned_response);
                 break;
                 
             default:
@@ -263,7 +295,13 @@ void elm327_handle_notification(uint16_t conn_handle, uint16_t attr_handle, stru
     LOG_I(TAG, "  Attribute handle: %d", attr_handle);
     LOG_I(TAG, "  Data length: %d bytes", OS_MBUF_PKTLEN(om));
     #endif
-    
+
+    // Guard against notifications arriving before a device is set or after
+    // elm327_disconnect() cleared active_device (BLE_GAP_EVENT_DISCONNECT).
+    if (active_device == NULL) {
+        return;
+    }
+
     // Verify this is for our current device
     if (conn_handle != active_device->conn_handle) {
         #if ELM327_VERBOSE_LOGS == 2
@@ -312,7 +350,13 @@ int elm327_read_callback(uint16_t conn_handle, const struct ble_gatt_error *erro
     LOG_I(TAG, "  Connection handle: %d", conn_handle);
     LOG_I(TAG, "  Error status: %d", error->status);
     #endif
-    
+
+    // A read initiated before disconnect can complete after active_device was
+    // cleared by elm327_disconnect(); avoid dereferencing a NULL pointer.
+    if (active_device == NULL) {
+        return 0;
+    }
+
     if (error->status == 0 && attr && attr->om) {
         uint16_t data_len = OS_MBUF_PKTLEN(attr->om);
         #if ELM327_VERBOSE_LOGS == 2
@@ -410,22 +454,41 @@ static void handle_initialization_response(const char* response) {
     LOG_I(TAG, "🔧 DEVICE INITIALIZATION MODE");
     LOG_I(TAG, "  Response: \"%s\"", response);
     #endif
-    
-    waiting_for_response = false;
-    
-    // Track ELM327 command for state-aware parsing
-    #if ELM327_VERBOSE_LOGS == 2
-    LOG_I(TAG, "  📝 Tracking ELM327 command for OBD2 parser");
-    #endif
-    
+
+    // The "PIDs supported" queries (0100/0120/...) are part of the init sequence;
+    // decode their bitmaps so is_supported is filled before polling starts
+    if (validation_step >= 0 && validation_step < INIT_COMMAND_COUNT) {
+        const char *sent = init_commands[validation_step];
+        if (strncmp(sent, "01", 2) == 0) {
+            esp_err_t ret = obd2_process_support_response(sent, response);
+            if (ret != ESP_OK) {
+                LOG_W(TAG, "⚠️ PID support query %s not decoded: %s", sent, esp_err_to_name(ret));
+            }
+        }
+    }
+
     // Move to next initialization command
     validation_step++;
     #if ELM327_VERBOSE_LOGS == 2
     LOG_I(TAG, "  ➡️ Moving to next initialization command");
     #endif
-    
-    // Small delay before next command to ensure device processes current command
-    vTaskDelay(pdMS_TO_TICKS(100));
+
+    // Give the adapter a short pause before the next command. This runs in the
+    // NimBLE host task, so the pause is a one-shot timer instead of vTaskDelay,
+    // which would stall all BLE event processing.
+    if (init_step_timer && xTimerStart(init_step_timer, 0) == pdPASS) {
+        return;
+    }
+    LOG_W(TAG, "⚠️ Init step timer unavailable - sending next command immediately");
+    send_next_init_command();
+}
+
+static void init_step_timer_callback(TimerHandle_t timer) {
+    (void)timer;
+    // The connection may have dropped or been reset while the timer was pending
+    if (current_state != ELM327_STATE_INITIALIZING || active_device == NULL) {
+        return;
+    }
     send_next_init_command();
 }
 
@@ -436,13 +499,9 @@ static void handle_operational_response(const char* response) {
     LOG_I(TAG, "  📤 Forwarding to OBD2 parser: \"%s\"", response);
     #endif
     
-    // Convert back to bytes for OBD2 parser (it expects raw data)
-    uint8_t response_data[UNIVERSAL_BUFFER_SIZE];
-    size_t response_len = strlen(response);
-    memcpy(response_data, response, response_len);
-    
-    // Forward to OBD2 module for parsing
-    obd2_parse_response(response_data, response_len);
+    // The OBD2 request scheduler decides what the reply means (ATSH ack or PID
+    // data) and sends the next command
+    obd2_on_command_complete(response);
 }
 
 // Timer callbacks
@@ -464,10 +523,14 @@ static void response_timeout_callback(TimerHandle_t timer) {
         #endif
     }
     
-    if (current_state == ELM327_STATE_SMART_DETECTING) {
+    release_command_slot();
+
+    if (current_state == ELM327_STATE_READY) {
+        LOG_W(TAG, "⏰ No reply from ELM327 within %d ms", RESPONSE_TIMEOUT_MS);
+        obd2_on_command_timeout();
+    } else if (current_state == ELM327_STATE_SMART_DETECTING) {
         LOG_I(TAG, "🧠 SMART DETECTION TIMEOUT");
-        waiting_for_response = false;
-        
+
         // Try next characteristic (will handle \r vs \r\n automatically)
         if (!active_device->retry_with_crlf) {
             // First timeout (\r format) - try same characteristic with \r\n
@@ -486,9 +549,7 @@ static void response_timeout_callback(TimerHandle_t timer) {
         LOG_W(TAG, "⏰ Initialization command timeout");
         LOG_W(TAG, "  Command step: %d", validation_step);
         #endif
-        
-        waiting_for_response = false;
-        
+
         // Move to next command even if current one timed out
         validation_step++;
         #if ELM327_VERBOSE_LOGS == 2
@@ -640,15 +701,19 @@ static void start_smart_detection(void) {
     LOG_I(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
     #endif
     
-    // Enable notifications on all notify-capable characteristics
+    // Enable notifications on all notify-capable characteristics; testing the
+    // write characteristics starts once the last CCCD write has completed
     enable_all_notifications();
-    
+}
+
+// Called once every notify-capable characteristic has been handled
+static void begin_write_characteristic_tests(void) {
     // Start smart detection timeout
     #if ELM327_VERBOSE_LOGS == 2
     LOG_I(TAG, "⏱️ Starting smart detection timeout (%d ms)", SMART_DETECTION_TIMEOUT_MS);
     #endif
     xTimerStart(smart_detection_timer, 0);
-    
+
     // Start testing writable characteristics
     #if ELM327_VERBOSE_LOGS == 2
     LOG_I(TAG, "🔍 Starting write characteristic testing sequence");
@@ -657,41 +722,70 @@ static void start_smart_detection(void) {
     try_next_write_characteristic();
 }
 
-// SMART DETECTION: Enable notifications on all notify-capable characteristics
-static void enable_all_notifications(void) {
-    #if ELM327_VERBOSE_LOGS == 2
-    LOG_I(TAG, "📢 ENABLING ALL AVAILABLE NOTIFICATIONS");
-    #endif
-    
-    int notifications_enabled_count = 0;
-    
-    for (int i = 0; i < active_device->all_char_count; i++) {
-        char_info_t *ch = &active_device->all_characteristics[i];
+// SMART DETECTION: Enable notifications on all notify-capable characteristics.
+// The CCCD writes are chained - each one starts from the completion callback of
+// the previous one - so the NimBLE host task is never put to sleep and only one
+// ATT write request is outstanding at a time.
+static int notify_enable_index = 0;
+static uint32_t notify_enable_generation = 0;  // Invalidates callbacks of an aborted chain
 
+static void enable_next_notification(void);
+
+static int notify_enable_done_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
+                                 struct ble_gatt_attr *attr, void *arg) {
+    (void)attr;
+    // Stale callback: the chain was restarted, or the device disconnected/reset
+    if ((uint32_t)(uintptr_t)arg != notify_enable_generation ||
+        current_state != ELM327_STATE_SMART_DETECTING ||
+        active_device == NULL || active_device->conn_handle != conn_handle) {
+        return 0;
+    }
+
+    #if ELM327_VERBOSE_LOGS == 2
+    LOG_I(TAG, "  📢 CCCD write for characteristic %d done (status %d)",
+          notify_enable_index, error ? error->status : -1);
+    #else
+    (void)error;
+    #endif
+
+    notify_enable_index++;
+    enable_next_notification();
+    return 0;
+}
+
+static void enable_next_notification(void) {
+    while (notify_enable_index < active_device->all_char_count) {
+        char_info_t *ch = &active_device->all_characteristics[notify_enable_index];
         if (ch->can_notify) {
             #if ELM327_VERBOSE_LOGS == 2
             LOG_I(TAG, "  📢 Enabling notifications on %s (handle %d)", ch->uuid_str, ch->handle);
             #endif
-
-            esp_err_t ret = ble_enable_notifications(active_device->conn_handle, ch->handle);
+            esp_err_t ret = ble_enable_notifications_cb(active_device->conn_handle, ch->handle,
+                                                        notify_enable_done_cb,
+                                                        (void *)(uintptr_t)notify_enable_generation);
             if (ret == ESP_OK) {
-                #if ELM327_VERBOSE_LOGS == 2
-                LOG_I(TAG, "    ✅ Notifications enabled successfully");
-                #endif
-                notifications_enabled_count++;
-            } else {
-                #if ELM327_VERBOSE_LOGS == 2
-                LOG_W(TAG, "    ⚠️ Failed to enable notifications");
-                #endif
+                return;  // Continues in notify_enable_done_cb
             }
-            
-            // Small delay between notification enables
-            vTaskDelay(pdMS_TO_TICKS(100));
+            #if ELM327_VERBOSE_LOGS == 2
+            LOG_W(TAG, "    ⚠️ Failed to enable notifications");
+            #endif
         }
+        notify_enable_index++;
     }
+
     #if ELM327_VERBOSE_LOGS == 2
-    LOG_I(TAG, "📊 Enabled notifications on %d characteristics", notifications_enabled_count);
+    LOG_I(TAG, "📊 Notification setup finished for %d characteristics", active_device->all_char_count);
     #endif
+    begin_write_characteristic_tests();
+}
+
+static void enable_all_notifications(void) {
+    #if ELM327_VERBOSE_LOGS == 2
+    LOG_I(TAG, "📢 ENABLING ALL AVAILABLE NOTIFICATIONS");
+    #endif
+    notify_enable_generation++;
+    notify_enable_index = 0;
+    enable_next_notification();
 }
 
 // ENHANCED: Try writing ATI command to next writable characteristic with \r
@@ -766,7 +860,6 @@ static void try_next_write_characteristic(void) {
                 LOG_I(TAG, "  ⏱️ Starting response timer (%d ms)", RESPONSE_TIMEOUT_MS);
                 #endif
                 xTimerStart(response_timer, 0);
-                waiting_for_response = true;
                 return;
             } else {
                 #if ELM327_VERBOSE_LOGS == 2
@@ -906,7 +999,6 @@ static void try_next_write_characteristic_crlf(void) {
                 LOG_I(TAG, "    ⏱️ Starting response timer (%d ms)", RESPONSE_TIMEOUT_MS);
                 #endif
                 xTimerStart(response_timer, 0);
-                waiting_for_response = true;
                 return;
             } else {
                 #if ELM327_VERBOSE_LOGS == 2
@@ -1025,6 +1117,10 @@ void elm327_disconnect(void) {
         }
     }
 
+    if (init_step_timer && xTimerIsTimerActive(init_step_timer)) {
+        xTimerStop(init_step_timer, pdMS_TO_TICKS(100));
+    }
+
     // NEW: Clean up universal buffers
     cleanup_universal_buffers();
     
@@ -1032,19 +1128,21 @@ void elm327_disconnect(void) {
     current_state = ELM327_STATE_DISCONNECTED;
     device_validated = false;
     notifications_enabled = false;
-    waiting_for_response = false;
+    release_command_slot();
     validation_step = 0;
-    
+
     // Reset command/response tracking
     command_count = 0;
     response_count = 0;
-    
+
     // Clear expected response buffer
     memset(expected_response, 0, sizeof(expected_response));
-    
-    // Reset device info structure
-    memset(&active_device, 0, sizeof(active_device));
+
+    // Drop reference to BLE-owned device data (BLE layer owns the struct).
     active_device = NULL;
+
+    // Forget any request in flight and the tracked CAN header
+    obd2_on_link_reset();
     #if ELM327_VERBOSE_LOGS == 2
     LOG_I(TAG, "✅ ELM327 state completely reset");
     #endif
@@ -1058,7 +1156,7 @@ static void start_elm327_initialization(void) {
     current_state = ELM327_STATE_INITIALIZING;
     active_device->initialized = true; // Mark as initialized by our software
     validation_step = 0;
-    waiting_for_response = false; // Reset response waiting flag
+    release_command_slot();
     #if ELM327_VERBOSE_LOGS > 0
     LOG_I(TAG, "⏳ Starting initialization with working characteristics:");
     LOG_I(TAG, "  📤 Write handle: %d", active_device->working_write_handle);
@@ -1074,20 +1172,7 @@ static void send_next_init_command(void) {
     LOG_I(TAG, "➡️ SEND NEXT INIT COMMAND (step %d)", validation_step);
     #endif
     
-    const char* init_commands[] = {
-        "ATZ",    // Reset
-        "ATE0",   // Echo off
-        "ATL0",   // Linefeeds off  
-        "ATS0",   // Spaces off
-        "ATH0",   // Headers off
-        "ATSP0",// Auto protocol
-        "0100",         // *** PID Discovery: PIDs 01-20 support ***
-        "0120",         // *** PID Discovery: PIDs 21-40 support ***
-        "0140",         // *** PID Discovery: PIDs 41-60 support ***
-        "0160"         // *** PID Discovery: PIDs 61-80 support ***
-    };
-    
-    if (validation_step < sizeof(init_commands) / sizeof(init_commands[0])) {
+    if (validation_step < INIT_COMMAND_COUNT) {
         #if ELM327_VERBOSE_LOGS == 2
         LOG_I(TAG, "  Sending: %s", init_commands[validation_step]);
         #endif
@@ -1099,13 +1184,7 @@ static void send_next_init_command(void) {
             #if ELM327_VERBOSE_LOGS == 2
             LOG_I(TAG, "  ✅ Command sent, waiting for response...");
             #endif
-            waiting_for_response = true;
-            
-            // Start response timer for initialization
-            #if ELM327_VERBOSE_LOGS == 2
-            LOG_I(TAG, "  ⏱️ Starting initialization response timer (%d ms)", RESPONSE_TIMEOUT_MS);
-            #endif
-            xTimerStart(response_timer, 0);
+            // elm327_send_command() has already started the response timer
         } else {
             #if ELM327_VERBOSE_LOGS == 2
             LOG_E(TAG, "  ❌ Failed to send command: %s", esp_err_to_name(ret));
@@ -1118,14 +1197,18 @@ static void send_next_init_command(void) {
         #if ELM327_VERBOSE_LOGS > 0
         LOG_I(TAG, "✅ ELM327 initialization complete");
         #endif
-        current_state = ELM327_STATE_READY;
-        device_validated = true;
-        waiting_for_response = false;
-        
+        // ATZ reset the adapter's header to the default; the scheduler must
+        // start from the same state
+        obd2_on_link_reset();
+        release_command_slot();
+
         // Stop response timer if running
         if (response_timer && xTimerIsTimerActive(response_timer)) {
             xTimerStop(response_timer, 0);
         }
+
+        device_validated = true;
+        current_state = ELM327_STATE_READY;
         #if ELM327_VERBOSE_LOGS == 2
         LOG_I(TAG, "  🔄 State changed to: %s", get_state_name(current_state));
         LOG_I(TAG, "🎉 ELM327 READY FOR OBD2 COMMANDS");
@@ -1197,22 +1280,15 @@ esp_err_t elm327_init(void) {
     // Clear response buffer
     init_universal_buffers();
     
-    // Create queues
-    command_queue = xQueueCreate(COMMAND_QUEUE_SIZE, sizeof(char*));
-    response_queue = xQueueCreate(COMMAND_QUEUE_SIZE, sizeof(char*));
-    
-    if (!command_queue || !response_queue) {
-        LOG_E(TAG, "❌ Failed to create queues");
-        return ESP_ERR_NO_MEM;
-    }
-    
     // Create timers
     response_timer = xTimerCreate("response_timer", pdMS_TO_TICKS(RESPONSE_TIMEOUT_MS), 
                                  pdFALSE, NULL, response_timeout_callback);
-    smart_detection_timer = xTimerCreate("smart_detection_timer", pdMS_TO_TICKS(SMART_DETECTION_TIMEOUT_MS), 
+    smart_detection_timer = xTimerCreate("smart_detection_timer", pdMS_TO_TICKS(SMART_DETECTION_TIMEOUT_MS),
                                         pdFALSE, NULL, smart_detection_timeout_callback);
-    
-    if (!response_timer || !smart_detection_timer) {
+    init_step_timer = xTimerCreate("elm_init_step", pdMS_TO_TICKS(INIT_COMMAND_GAP_MS),
+                                   pdFALSE, NULL, init_step_timer_callback);
+
+    if (!response_timer || !smart_detection_timer || !init_step_timer) {
         LOG_E(TAG, "❌ Failed to create timers");
         return ESP_ERR_NO_MEM;
     }
@@ -1239,20 +1315,32 @@ esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
         return ESP_ERR_INVALID_STATE;
     }
     
-    // Clear any existing buffered data before sending new command
-    // NOTE: No global buffer to clear - universal buffers handle this automatically
-    
     // FIXED: Correct handle validation - connection handle 0 is VALID!
-    if (active_device->conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+    if (active_device == NULL || active_device->conn_handle == BLE_HS_CONN_HANDLE_NONE) {
         LOG_E(TAG, "❌ Invalid connection handle");
         return ESP_ERR_INVALID_STATE;
     }
-    
+
     if (active_device->working_write_handle == 0) {
         LOG_E(TAG, "❌ No write handle available");
         return ESP_ERR_INVALID_STATE;
     }
-    
+
+    // A new command would make the ELM327 abort the one in progress ("STOPPED").
+    // During initialization the init sequence itself waits for each reply.
+    bool busy = false;
+    portENTER_CRITICAL(&command_mux);
+    if (command_in_flight && current_state == ELM327_STATE_READY) {
+        busy = true;
+    } else {
+        command_in_flight = true;
+    }
+    portEXIT_CRITICAL(&command_mux);
+    if (busy) {
+        LOG_W(TAG, "⏳ Command \"%.*s\" refused - previous command still in progress", len, cmd);
+        return ESP_ERR_NOT_FINISHED;
+    }
+
     // Set up command formatting
     char formatted_cmd[MAX_RESPONSE_SIZE];
     int cmd_len = snprintf(formatted_cmd, sizeof(formatted_cmd), "%.*s", len, cmd);
@@ -1276,24 +1364,28 @@ esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
     // Track command for state-aware parsing
     obd2_track_elm327_command(formatted_cmd);
     
+    // Start the response timer before writing: a fast reply stops it from the
+    // NimBLE context, and that stop must not be overtaken by a late start
+    if (response_timer) {
+        xTimerStart(response_timer, 0);
+    }
+
     // Send command via BLE
-    esp_err_t ret = ble_write_characteristic(active_device->conn_handle, 
+    esp_err_t ret = ble_write_characteristic(active_device->conn_handle,
                                    active_device->working_write_handle,  // From central storage!
                                    (const uint8_t*)formatted_cmd, cmd_len);
-    
+
     if (ret == ESP_OK) {
         command_count++;
-        waiting_for_response = true;  // Set this, not waiting_for_complete_response
         #if ELM327_VERBOSE_LOGS == 2
         LOG_I(TAG, "✅ Command sent successfully");
         LOG_I(TAG, "  📊 Total commands sent: %d", command_count);
-        LOG_I(TAG, "  ⏱️ Starting response timer (%d ms)", RESPONSE_TIMEOUT_MS);
         #endif
-        // Start response timeout timer
-        if (response_timer) {
-            xTimerStart(response_timer, 0);
-        }
     } else {
+        if (response_timer) {
+            xTimerStop(response_timer, 0);
+        }
+        release_command_slot();
         LOG_E(TAG, "❌ Failed to send command: %s", esp_err_to_name(ret));
     }
     
@@ -1459,19 +1551,26 @@ static bool process_universal_buffer(uint16_t handle, const uint8_t *data,
     
     // Log all incoming data for debugging
     #if ELM327_VERBOSE_LOGS == 2
-    LOG_I(TAG, "📥 UNIVERSAL BUFFER %d (handle %d, %s):", 
+    LOG_I(TAG, "📥 UNIVERSAL BUFFER %d (handle %d, %s):",
              handle, handle, is_notification ? "NOTIFY" : "READ");
-    LOG_I(TAG, "  Active: %s, Incoming: %d bytes", 
+    LOG_I(TAG, "  Active: %s, Incoming: %d bytes",
              buf->is_active ? "YES" : "NO", len);
-    
-    // Always buffer the data (for debugging visibility)
-    if (buf->buffer_pos + len >= UNIVERSAL_BUFFER_SIZE - 1) {
-        LOG_W(TAG, "⚠️ Universal buffer %d overflow, clearing", handle);
+    #endif
+
+    // Overflow guard MUST run in every build (was previously gated behind
+    // ELM327_VERBOSE_LOGS == 2). buffer_pos accumulates fragments until a '>'
+    // terminator; a response that never terminates would overflow buf->buffer.
+    if (buf->buffer_pos + len >= sizeof(buf->buffer) - 1) {
+        ESP_LOGW(TAG, "⚠️ Universal buffer %d overflow, clearing", handle);
         buf->buffer_pos = 0;
         buf->buffer[0] = '\0';
     }
-    #endif
-    
+
+    // Clamp a single oversized fragment so it can never exceed the buffer.
+    if (len >= sizeof(buf->buffer) - 1) {
+        len = sizeof(buf->buffer) - 1;
+    }
+
     memcpy(buf->buffer + buf->buffer_pos, data, len);
     buf->buffer_pos += len;
     buf->buffer[buf->buffer_pos] = '\0';

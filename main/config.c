@@ -1,7 +1,10 @@
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/unistd.h>
 #include <sys/stat.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_spiffs.h"
@@ -28,14 +31,35 @@
 #define LOG_E(tag, format, ...) ESP_LOGE(tag, format, ##__VA_ARGS__)
 
 #define CONFIG_FILE_PATH "/spiffs/device_config.json"
+#define CONFIG_FILE_TMP_PATH "/spiffs/device_config.tmp"
 #define CONFIG_SPIFFS_PARTITION_LABEL "storage"
-#define CONFIG_MAX_FILE_SIZE 2048
+// Must fit device config + display list + MAX_CUSTOM_PIDS custom PID definitions
+#define CONFIG_MAX_FILE_SIZE 16384
 
 // Global configuration manager
 static config_manager_t g_config_manager = {
     .initialized = false,
     .config_file_path = CONFIG_FILE_PATH
 };
+
+// Guards the PID display list against concurrent access: the HTTP server task
+// rewrites it while obd2_task and display_task read it.
+static SemaphoreHandle_t s_config_mutex = NULL;
+
+#define CONFIG_LOCK_TIMEOUT_MS 500
+
+static bool config_lock(void) {
+    if (!s_config_mutex) {
+        return false;
+    }
+    return xSemaphoreTake(s_config_mutex, pdMS_TO_TICKS(CONFIG_LOCK_TIMEOUT_MS)) == pdTRUE;
+}
+
+static void config_unlock(void) {
+    if (s_config_mutex) {
+        xSemaphoreGive(s_config_mutex);
+    }
+}
 
 // Forward declarations
 static esp_err_t ensure_spiffs_mounted(void);
@@ -48,6 +72,9 @@ static bool validate_device_config(const device_config_t* config);
 static bool is_valid_mac_address(const char* mac);
 static bool is_valid_uuid(const char* uuid);
 static esp_err_t load_pid_config_from_json(const cJSON* pid_config, config_manager_t* config);
+static void custom_pid_bind(custom_pid_entry_t* entry);
+static void derive_response_pid(const char *request, char *out, size_t out_size);
+static void custom_pids_publish(void);
 
 esp_err_t config_init(void) {
     LOG_I(TAG, "🔧 INITIALIZING CONFIGURATION SYSTEM");
@@ -57,6 +84,14 @@ esp_err_t config_init(void) {
         return ESP_OK;
     }
     
+    if (!s_config_mutex) {
+        s_config_mutex = xSemaphoreCreateMutex();
+        if (!s_config_mutex) {
+            LOG_E(TAG, "❌ Failed to create configuration mutex");
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
     // Ensure SPIFFS is mounted
     esp_err_t ret = ensure_spiffs_mounted();
     if (ret != ESP_OK) {
@@ -64,9 +99,25 @@ esp_err_t config_init(void) {
         return ret;
     }
     
+    // Recover from a power loss between unlink() and rename() in write_config_to_file()
+    struct stat tmp_st;
+    if (stat(CONFIG_FILE_TMP_PATH, &tmp_st) == 0) {
+        struct stat cfg_st;
+        if (stat(g_config_manager.config_file_path, &cfg_st) != 0) {
+            LOG_W(TAG, "⚠️ Recovering configuration from interrupted write");
+            if (rename(CONFIG_FILE_TMP_PATH, g_config_manager.config_file_path) != 0) {
+                LOG_E(TAG, "❌ Failed to recover temporary config file");
+                unlink(CONFIG_FILE_TMP_PATH);
+            }
+        } else {
+            // Live config is intact - the temporary file is a leftover
+            unlink(CONFIG_FILE_TMP_PATH);
+        }
+    }
+
     // Initialize with default configuration
     init_default_config(&g_config_manager.device);
-    
+
     g_config_manager.initialized = true;
     
     LOG_I(TAG, "✅ Configuration system initialized successfully");
@@ -434,36 +485,68 @@ static esp_err_t write_config_to_file(const device_config_t* config) {
         return ESP_ERR_NO_MEM;
     }
     
-    // Convert JSON to string
-    char* json_string = cJSON_Print(json);
+    // Convert JSON to string (unformatted - saves ~40% of SPIFFS space)
+    char* json_string = cJSON_PrintUnformatted(json);
     cJSON_Delete(json);
-    
+
     if (!json_string) {
         LOG_E(TAG, "❌ Failed to serialize JSON");
         return ESP_ERR_NO_MEM;
     }
-    
-    LOG_I(TAG, "  📄 JSON size: %zu bytes", strlen(json_string));
-    
-    // Write to file
-    FILE* file = fopen(g_config_manager.config_file_path, "w");
+
+    size_t json_length = strlen(json_string);
+    LOG_I(TAG, "  📄 JSON size: %zu bytes", json_length);
+
+    if (json_length > CONFIG_MAX_FILE_SIZE) {
+        LOG_E(TAG, "❌ Configuration too large: %zu bytes (max: %d)",
+              json_length, CONFIG_MAX_FILE_SIZE);
+        free(json_string);
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    // Write to a temporary file first, then atomically replace the live config.
+    // A power loss or full filesystem then leaves the previous config intact.
+    FILE* file = fopen(CONFIG_FILE_TMP_PATH, "w");
     if (!file) {
-        LOG_E(TAG, "❌ Failed to open config file for writing");
+        LOG_E(TAG, "❌ Failed to open temporary config file for writing");
         free(json_string);
         return ESP_ERR_NOT_FOUND;
     }
-    
-    size_t written = fwrite(json_string, 1, strlen(json_string), file);
-    fclose(file);
+
+    size_t written = fwrite(json_string, 1, json_length, file);
     free(json_string);
-    
-    if (written == 0) {
-        LOG_E(TAG, "❌ Failed to write to config file");
+
+    bool write_ok = (written == json_length);
+    if (!write_ok) {
+        LOG_E(TAG, "❌ Partial write to config file: %zu of %zu bytes", written, json_length);
+    }
+
+    if (fflush(file) != 0) {
+        LOG_E(TAG, "❌ Failed to flush config file");
+        write_ok = false;
+    }
+
+    if (fclose(file) != 0) {
+        LOG_E(TAG, "❌ Failed to close config file");
+        write_ok = false;
+    }
+
+    if (!write_ok) {
+        unlink(CONFIG_FILE_TMP_PATH);
         return ESP_ERR_INVALID_SIZE;
     }
-    
+
+    // SPIFFS rename() does not overwrite an existing destination
+    unlink(g_config_manager.config_file_path);
+
+    if (rename(CONFIG_FILE_TMP_PATH, g_config_manager.config_file_path) != 0) {
+        LOG_E(TAG, "❌ Failed to replace config file");
+        unlink(CONFIG_FILE_TMP_PATH);
+        return ESP_FAIL;
+    }
+
     LOG_I(TAG, "✅ Configuration written successfully (%zu bytes)", written);
-    
+
     return ESP_OK;
 }
 
@@ -506,31 +589,7 @@ static esp_err_t read_config_from_file(device_config_t* config) {
     
     buffer[file_size] = '\0';
     LOG_I(TAG, "  📄 Read %zu bytes from config file", read_size);
-    
-    // ADD THIS DEBUG SECTION HERE:
-    LOG_I(TAG, "🔍 DEBUG: Complete JSON configuration content:");
-    LOG_I(TAG, "┌─────────────────────────────────────────────────────────┐");
-    // Print JSON content line by line to handle long configs properly
-    char* line_start = buffer;
-    char* line_end;
-    int line_number = 1;
-    
-    while ((line_end = strchr(line_start, '\n')) != NULL) {
-        *line_end = '\0';  // Temporarily terminate the line
-        LOG_I(TAG, "│ %02d: %s", line_number, line_start);
-        *line_end = '\n';  // Restore the newline
-        line_start = line_end + 1;
-        line_number++;
-    }
-    
-    // Print the last line if it doesn't end with a newline
-    if (*line_start != '\0') {
-        LOG_I(TAG, "│ %02d: %s", line_number, line_start);
-    }
-    
-    LOG_I(TAG, "└─────────────────────────────────────────────────────────┘");
-    LOG_I(TAG, "🔍 DEBUG: End of JSON configuration content");
-    
+
     // Parse JSON
     cJSON* json = cJSON_Parse(buffer);
     free(buffer);
@@ -604,7 +663,7 @@ static cJSON* device_config_to_json(const device_config_t* config) {
             for (int i = 0; i < g_config_manager.custom_pids_count; i++) {
                 cJSON* custom_item = cJSON_CreateObject();
                 if (custom_item) {
-                    const pid_info_t* custom = &g_config_manager.custom_pids[i];
+                    const pid_info_t* custom = &g_config_manager.custom_pids[i].info;
                     cJSON_AddStringToObject(custom_item, "name", custom->name);
                     cJSON_AddStringToObject(custom_item, "request_pid", custom->request_pid);
                     cJSON_AddStringToObject(custom_item, "response_pid", custom->response_pid);
@@ -700,6 +759,8 @@ static esp_err_t device_config_from_json(const cJSON* json, device_config_t* con
     // Re-validate configuration after loading
     config->valid = validate_device_config(config);
 
+    bool locked = config_lock();  // May run before config_init() on first load
+
     const cJSON* pid_config_node = cJSON_GetObjectItem(json, "pid_config");
     if (pid_config_node && cJSON_IsObject(pid_config_node)) {
         LOG_I(TAG, "📊 Found PID configuration in file");
@@ -712,7 +773,15 @@ static esp_err_t device_config_from_json(const cJSON* json, device_config_t* con
         g_config_manager.custom_pids_count = 0;
         g_config_manager.active_pid_index = 0;
     }
-    
+
+    // Custom PIDs must reach the OBD2 module before the display list is resolved,
+    // since display entries can reference them by table index
+    custom_pids_publish();
+
+    if (locked) {
+        config_unlock();
+    }
+
     return ESP_OK;
 }
 
@@ -881,27 +950,53 @@ static esp_err_t load_pid_config_from_json(const cJSON* pid_config, config_manag
         int array_size = cJSON_GetArraySize(item);
         config->custom_pids_count = (array_size > MAX_CUSTOM_PIDS) ? MAX_CUSTOM_PIDS : array_size;
         
+        // Keys must match device_config_to_json() exactly, or a saved custom PID
+        // comes back stripped of everything but its name
         for (int i = 0; i < config->custom_pids_count; i++) {
             cJSON* pid_item = cJSON_GetArrayItem(item, i);
             if (pid_item && cJSON_IsObject(pid_item)) {
-                pid_info_t* custom = &config->custom_pids[i];
-                memset(custom, 0, sizeof(pid_info_t));
-                
+                custom_pid_entry_t* entry = &config->custom_pids[i];
+                memset(entry, 0, sizeof(*entry));
+                custom_pid_bind(entry);
+                pid_info_t* custom = &entry->info;
+
                 cJSON* field;
                 if ((field = cJSON_GetObjectItem(pid_item, "name")) && cJSON_IsString(field)) {
-                    strncpy((char*)custom->name, field->valuestring, MAX_PID_NAME_LEN - 1);
+                    strncpy(entry->name, field->valuestring, sizeof(entry->name) - 1);
                 }
-                if ((field = cJSON_GetObjectItem(pid_item, "request")) && cJSON_IsString(field)) {
-                    strncpy((char*)custom->request_pid, field->valuestring, MAX_PID_COMMAND_LEN - 1);
+                if ((field = cJSON_GetObjectItem(pid_item, "request_pid")) && cJSON_IsString(field)) {
+                    strncpy(entry->request_pid, field->valuestring, sizeof(entry->request_pid) - 1);
                 }
-                if ((field = cJSON_GetObjectItem(pid_item, "response")) && cJSON_IsString(field)) {
-                    strncpy((char*)custom->response_pid, field->valuestring, MAX_PID_RESPONSE_LEN - 1);
+                if ((field = cJSON_GetObjectItem(pid_item, "response_pid")) && cJSON_IsString(field)) {
+                    strncpy(entry->response_pid, field->valuestring, sizeof(entry->response_pid) - 1);
+                }
+                // Older firmware stored the request code as the default response,
+                // which never matches an answer; repair such entries on load
+                if (entry->response_pid[0] == '\0' ||
+                    strcasecmp(entry->response_pid, entry->request_pid) == 0) {
+                    derive_response_pid(entry->request_pid, entry->response_pid,
+                                        sizeof(entry->response_pid));
                 }
                 if ((field = cJSON_GetObjectItem(pid_item, "unit")) && cJSON_IsString(field)) {
-                    strncpy((char*)custom->unit, field->valuestring, MAX_PID_UNIT_LEN - 1);
+                    strncpy(entry->unit, field->valuestring, sizeof(entry->unit) - 1);
                 }
                 if ((field = cJSON_GetObjectItem(pid_item, "header")) && cJSON_IsString(field)) {
-                    strncpy((char*)custom->header, field->valuestring, MAX_PID_HEADER_LEN - 1);
+                    strncpy(entry->header, field->valuestring, sizeof(entry->header) - 1);
+                }
+                if ((field = cJSON_GetObjectItem(pid_item, "data_bytes")) && cJSON_IsNumber(field)) {
+                    custom->data_bytes = (uint8_t)field->valueint;
+                }
+                if ((field = cJSON_GetObjectItem(pid_item, "pre_offset")) && cJSON_IsNumber(field)) {
+                    custom->pre_offset = field->valuedouble;
+                }
+                if ((field = cJSON_GetObjectItem(pid_item, "scale")) && cJSON_IsNumber(field)) {
+                    custom->scale = field->valuedouble;
+                }
+                if ((field = cJSON_GetObjectItem(pid_item, "post_offset")) && cJSON_IsNumber(field)) {
+                    custom->post_offset = field->valuedouble;
+                }
+                if ((field = cJSON_GetObjectItem(pid_item, "decimal_places")) && cJSON_IsNumber(field)) {
+                    custom->decimal_places = (uint8_t)field->valueint;
                 }
                 if ((field = cJSON_GetObjectItem(pid_item, "min_value")) && cJSON_IsNumber(field)) {
                     custom->min_value = field->valuedouble;
@@ -909,18 +1004,20 @@ static esp_err_t load_pid_config_from_json(const cJSON* pid_config, config_manag
                 if ((field = cJSON_GetObjectItem(pid_item, "max_value")) && cJSON_IsNumber(field)) {
                     custom->max_value = field->valuedouble;
                 }
-                if ((field = cJSON_GetObjectItem(pid_item, "scale_factor")) && cJSON_IsNumber(field)) {
+                if ((field = cJSON_GetObjectItem(pid_item, "label_scale_factor")) && cJSON_IsNumber(field)) {
                     custom->label_scale_factor = field->valuedouble;
                 }
                 if ((field = cJSON_GetObjectItem(pid_item, "needle_scale_factor")) && cJSON_IsNumber(field)) {
                     custom->needle_scale_factor = field->valuedouble;
-                } else {
-                    custom->needle_scale_factor = 1.0;  // Default if not specified
                 }
-                // Set other fields with defaults
-                custom->data_bytes = 2;
-                custom->scale = 1.0;
-                custom->decimal_places = 1;
+
+                // Apply the same bounds as config_add_custom_pid()
+                if (custom->data_bytes < 1 || custom->data_bytes > 4) custom->data_bytes = 2;
+                if (custom->decimal_places > 3) custom->decimal_places = 3;
+                if (custom->scale <= 0) custom->scale = 1.0;
+                if (custom->label_scale_factor <= 0) custom->label_scale_factor = 1.0;
+                if (custom->needle_scale_factor <= 0) custom->needle_scale_factor = 1.0;
+
                 custom->is_supported = true;
             }
         }
@@ -938,15 +1035,41 @@ uint8_t config_get_display_list_count(void) {
         LOG_W(TAG, "⚠️ Configuration not initialized - returning 0 display count");
         return 0;
     }
-    return g_config_manager.display_list_count;
+
+    if (!config_lock()) {
+        LOG_W(TAG, "⚠️ Config lock timeout - returning 0 display count");
+        return 0;
+    }
+    uint8_t count = g_config_manager.display_list_count;
+    config_unlock();
+
+    return count;
 }
 
-const pid_display_config_t* config_get_display_list(void) {
-    if (!g_config_manager.initialized) {
-        LOG_W(TAG, "⚠️ Configuration not initialized - returning NULL display list");
-        return NULL;
+uint8_t config_get_display_list_snapshot(pid_display_config_t *out, uint8_t out_capacity) {
+    if (!out || out_capacity == 0) {
+        return 0;
     }
-    return g_config_manager.display_list;
+
+    if (!g_config_manager.initialized) {
+        LOG_W(TAG, "⚠️ Configuration not initialized - returning empty display list");
+        return 0;
+    }
+
+    if (!config_lock()) {
+        LOG_W(TAG, "⚠️ Config lock timeout - returning empty display list");
+        return 0;
+    }
+
+    uint8_t count = g_config_manager.display_list_count;
+    if (count > out_capacity) {
+        count = out_capacity;
+    }
+    memcpy(out, g_config_manager.display_list, count * sizeof(pid_display_config_t));
+
+    config_unlock();
+
+    return count;
 }
 
 esp_err_t config_save_displayed_pids(cJSON *displayed_pids_array) {
@@ -967,11 +1090,17 @@ esp_err_t config_save_displayed_pids(cJSON *displayed_pids_array) {
         LOG_W(TAG, "⚠️ Too many PIDs (%d), limiting to %d", array_size, MAX_PID_LIST_SIZE);
         array_size = MAX_PID_LIST_SIZE;
     }
-    
+
+    // Hold the lock across the whole rebuild so no reader sees a half-written list
+    if (!config_lock()) {
+        LOG_E(TAG, "❌ Config lock timeout - display list not saved");
+        return ESP_ERR_TIMEOUT;
+    }
+
     // Clear existing display list
     memset(&g_config_manager.display_list, 0, sizeof(g_config_manager.display_list));
     g_config_manager.display_list_count = 0;
-    
+
     // Process each displayed PID
     for (int i = 0; i < array_size; i++) {
         cJSON *pid_item = cJSON_GetArrayItem(displayed_pids_array, i);
@@ -1008,11 +1137,72 @@ esp_err_t config_save_displayed_pids(cJSON *displayed_pids_array) {
                  pid_number->valuestring, display_type->valuestring);
     }
     
-    LOG_I(TAG, "📊 Display PIDs configuration updated: %d PIDs", 
+    LOG_I(TAG, "📊 Display PIDs configuration updated: %d PIDs",
              g_config_manager.display_list_count);
-    
+
+    config_unlock();
+
     // Save to persistent storage
     return config_save();
+}
+
+/**
+ * @brief Point a custom PID's info pointers at its own string buffers.
+ *
+ * Must run after every struct copy or move - a plain copy leaves the pointers
+ * aimed at the source entry's buffers.
+ */
+static void custom_pid_bind(custom_pid_entry_t *entry) {
+    entry->info.name = entry->name;
+    entry->info.request_pid = entry->request_pid;
+    entry->info.response_pid = entry->response_pid;
+    entry->info.unit = entry->unit;
+    entry->info.header = entry->header;
+}
+
+/**
+ * @brief Derive the expected response code from a request code
+ *
+ * An OBD2 positive response echoes the request with the mode byte + 0x40:
+ * "2180" -> "6180", "22E001" -> "62E001". Falls back to the request itself
+ * when the mode byte is not valid hex.
+ */
+static void derive_response_pid(const char *request, char *out, size_t out_size) {
+    unsigned int mode = 0;
+    if (strlen(request) >= 2 &&
+        isxdigit((unsigned char)request[0]) && isxdigit((unsigned char)request[1]) &&
+        sscanf(request, "%2x", &mode) == 1 && mode < 0x40) {
+        snprintf(out, out_size, "%02X%s", mode + 0x40, request + 2);
+    } else {
+        snprintf(out, out_size, "%s", request);
+    }
+}
+
+/**
+ * @brief Set a custom PID's response code from the request, or keep the explicit one
+ */
+static void custom_pid_set_response(custom_pid_entry_t *entry, const cJSON *response_pid) {
+    if (response_pid && cJSON_IsString(response_pid) && strlen(response_pid->valuestring) > 0) {
+        strncpy(entry->response_pid, response_pid->valuestring, sizeof(entry->response_pid) - 1);
+        entry->response_pid[sizeof(entry->response_pid) - 1] = '\0';
+    } else {
+        derive_response_pid(entry->request_pid, entry->response_pid, sizeof(entry->response_pid));
+    }
+}
+
+/**
+ * @brief Re-bind every custom PID and push the list into the OBD2 module
+ */
+static void custom_pids_publish(void) {
+    for (int i = 0; i < g_config_manager.custom_pids_count; i++) {
+        custom_pid_bind(&g_config_manager.custom_pids[i]);
+    }
+
+    esp_err_t ret = obd2_set_custom_pids(g_config_manager.custom_pids,
+                                         g_config_manager.custom_pids_count);
+    if (ret != ESP_OK) {
+        LOG_E(TAG, "❌ Failed to publish custom PIDs to OBD2: %s", esp_err_to_name(ret));
+    }
 }
 
 /**
@@ -1045,7 +1235,8 @@ esp_err_t config_add_custom_pid(cJSON *custom_pid_data) {
         return ESP_ERR_INVALID_ARG;
     }
     
-    // Check if PID already exists
+    // Check if PID already exists - including the built-in table, whose entries
+    // would otherwise be shadowed by a duplicate request code
     const char *pid_code_str = pid_code->valuestring;
     for (int i = 0; i < g_config_manager.custom_pids_count; i++) {
         if (strcmp(g_config_manager.custom_pids[i].request_pid, pid_code_str) == 0) {
@@ -1053,31 +1244,33 @@ esp_err_t config_add_custom_pid(cJSON *custom_pid_data) {
             return ESP_ERR_INVALID_ARG;
         }
     }
-    
-    // Create new custom PID with all fields
-    pid_info_t *new_pid = &g_config_manager.custom_pids[g_config_manager.custom_pids_count];
-    memset(new_pid, 0, sizeof(pid_info_t));
-    
-    // Required fields
-    strncpy(new_pid->name, name->valuestring, sizeof(new_pid->name) - 1);
-    strncpy(new_pid->request_pid, pid_code_str, sizeof(new_pid->request_pid) - 1);
-    
-    // Response PID (default to same as request if not specified)
-    if (response_pid && cJSON_IsString(response_pid) && strlen(response_pid->valuestring) > 0) {
-        strncpy(new_pid->response_pid, response_pid->valuestring, sizeof(new_pid->response_pid) - 1);
-    } else {
-        strncpy(new_pid->response_pid, pid_code_str, sizeof(new_pid->response_pid) - 1);
+    if (obd2_find_pid_by_request(pid_code_str) != SIZE_MAX) {
+        LOG_E(TAG, "❌ PID already exists in the built-in table: %s", pid_code_str);
+        return ESP_ERR_INVALID_ARG;
     }
-    
+
+    // Create new custom PID with all fields
+    custom_pid_entry_t *entry = &g_config_manager.custom_pids[g_config_manager.custom_pids_count];
+    memset(entry, 0, sizeof(*entry));
+    custom_pid_bind(entry);
+    pid_info_t *new_pid = &entry->info;
+
+    // Required fields - written into the entry's own buffers
+    strncpy(entry->name, name->valuestring, sizeof(entry->name) - 1);
+    strncpy(entry->request_pid, pid_code_str, sizeof(entry->request_pid) - 1);
+
+    // Response PID: explicit value, or derived from the request (mode + 0x40)
+    custom_pid_set_response(entry, response_pid);
+
     // Optional fields with defaults
     if (unit && cJSON_IsString(unit)) {
-        strncpy(new_pid->unit, unit->valuestring, sizeof(new_pid->unit) - 1);
+        strncpy(entry->unit, unit->valuestring, sizeof(entry->unit) - 1);
     }
-    
+
     if (header && cJSON_IsString(header) && strlen(header->valuestring) > 0) {
-        strncpy(new_pid->header, header->valuestring, sizeof(new_pid->header) - 1);
+        strncpy(entry->header, header->valuestring, sizeof(entry->header) - 1);
     }
-    
+
     // Numeric fields with validation
     new_pid->data_bytes = (data_bytes && cJSON_IsNumber(data_bytes)) ? 
         (uint8_t)data_bytes->valueint : 2;
@@ -1133,9 +1326,12 @@ esp_err_t config_add_custom_pid(cJSON *custom_pid_data) {
     LOG_I(TAG, "✅ Added custom PID: %s (%s)", new_pid->request_pid, new_pid->name);
     LOG_I(TAG, "   📊 Processing: ((raw + %.2f) × %.3f + %.2f) × %.3f", 
              new_pid->pre_offset, new_pid->scale, new_pid->post_offset, new_pid->label_scale_factor);
-    LOG_I(TAG, "   📏 Range: %.1f - %.1f %s, %d decimals", 
+    LOG_I(TAG, "   📏 Range: %.1f - %.1f %s, %d decimals",
              new_pid->min_value, new_pid->max_value, new_pid->unit, new_pid->decimal_places);
-    
+
+    // Make the new PID queryable before persisting it
+    custom_pids_publish();
+
     // Save configuration
     return config_save();
 }
@@ -1173,14 +1369,19 @@ esp_err_t config_delete_custom_pid(const char *pid_id) {
     LOG_I(TAG, "Found custom PID at index %d: %s", 
              found_index, g_config_manager.custom_pids[found_index].name);
     
+    if (!config_lock()) {
+        LOG_E(TAG, "❌ Config lock timeout - custom PID not deleted");
+        return ESP_ERR_TIMEOUT;
+    }
+
     // Remove from display list if it's there
     for (int i = 0; i < g_config_manager.display_list_count; i++) {
         size_t pid_index = g_config_manager.display_list[i].pid_table_index;
         pid_info_t *pid_info = obd2_get_pid_info(pid_index);
-        
+
         if (pid_info && strcmp(pid_info->request_pid, pid_id) == 0) {
             LOG_I(TAG, "Removing PID from display list at index %d", i);
-            
+
             // Shift remaining items down
             for (int j = i; j < g_config_manager.display_list_count - 1; j++) {
                 g_config_manager.display_list[j] = g_config_manager.display_list[j + 1];
@@ -1189,19 +1390,33 @@ esp_err_t config_delete_custom_pid(const char *pid_id) {
             break;
         }
     }
-    
+
     // Remove from custom PIDs array
     for (int i = found_index; i < g_config_manager.custom_pids_count - 1; i++) {
         g_config_manager.custom_pids[i] = g_config_manager.custom_pids[i + 1];
     }
     g_config_manager.custom_pids_count--;
-    
+
     // Clear the last slot
-    memset(&g_config_manager.custom_pids[g_config_manager.custom_pids_count], 0, sizeof(pid_info_t));
-    
+    memset(&g_config_manager.custom_pids[g_config_manager.custom_pids_count], 0,
+           sizeof(custom_pid_entry_t));
+
+    // Removing a custom PID shifts every later PID's table index, so any display
+    // entry pointing past it would now address the wrong PID
+    for (int i = 0; i < g_config_manager.display_list_count; i++) {
+        if (g_config_manager.display_list[i].pid_table_index > obd2_get_builtin_pid_count() + found_index) {
+            g_config_manager.display_list[i].pid_table_index--;
+        }
+    }
+
+    // Shifting moved the entries, so their pointers must be re-bound
+    custom_pids_publish();
+
+    config_unlock();
+
     LOG_I(TAG, "✅ Custom PID deleted successfully");
     LOG_I(TAG, "   Remaining custom PIDs: %d", g_config_manager.custom_pids_count);
-    
+
     // Save to persistent storage
     return config_save();
 }
@@ -1259,27 +1474,25 @@ esp_err_t config_update_custom_pid(cJSON *update_data) {
     }
     
     // Update the PID with all fields
-    pid_info_t *pid = &g_config_manager.custom_pids[pid_index];
-    memset(pid, 0, sizeof(pid_info_t));
-    
+    custom_pid_entry_t *entry = &g_config_manager.custom_pids[pid_index];
+    memset(entry, 0, sizeof(*entry));
+    custom_pid_bind(entry);
+    pid_info_t *pid = &entry->info;
+
     // Update all fields (same logic as add function)
-    strncpy(pid->name, name->valuestring, sizeof(pid->name) - 1);
-    strncpy(pid->request_pid, new_pid_code, sizeof(pid->request_pid) - 1);
-    
-    if (response_pid && cJSON_IsString(response_pid) && strlen(response_pid->valuestring) > 0) {
-        strncpy(pid->response_pid, response_pid->valuestring, sizeof(pid->response_pid) - 1);
-    } else {
-        strncpy(pid->response_pid, new_pid_code, sizeof(pid->response_pid) - 1);
-    }
-    
+    strncpy(entry->name, name->valuestring, sizeof(entry->name) - 1);
+    strncpy(entry->request_pid, new_pid_code, sizeof(entry->request_pid) - 1);
+
+    custom_pid_set_response(entry, response_pid);
+
     if (unit && cJSON_IsString(unit)) {
-        strncpy(pid->unit, unit->valuestring, sizeof(pid->unit) - 1);
+        strncpy(entry->unit, unit->valuestring, sizeof(entry->unit) - 1);
     }
-    
+
     if (header && cJSON_IsString(header) && strlen(header->valuestring) > 0) {
-        strncpy(pid->header, header->valuestring, sizeof(pid->header) - 1);
+        strncpy(entry->header, header->valuestring, sizeof(entry->header) - 1);
     }
-    
+
     pid->data_bytes = (data_bytes && cJSON_IsNumber(data_bytes)) ? (uint8_t)data_bytes->valueint : 2;
     pid->pre_offset = (pre_offset && cJSON_IsNumber(pre_offset)) ? pre_offset->valuedouble : 0.0;
     pid->scale = (scale && cJSON_IsNumber(scale)) ? scale->valuedouble : 1.0;
@@ -1296,9 +1509,11 @@ esp_err_t config_update_custom_pid(cJSON *update_data) {
     if (pid->label_scale_factor <= 0) pid->label_scale_factor = 1.0;
     
     pid->is_supported = true;
-    
+
     LOG_I(TAG, "✅ Updated custom PID: %s (%s)", pid->request_pid, pid->name);
-    
+
+    custom_pids_publish();
+
     // Save configuration
     return config_save();
 }
@@ -1348,13 +1563,19 @@ esp_err_t config_cycle_active_pid(bool forward) {
         return ESP_ERR_INVALID_STATE;
     }
     
+    if (!config_lock()) {
+        LOG_E(TAG, "❌ Config lock timeout - PID not cycled");
+        return ESP_ERR_TIMEOUT;
+    }
+
     if (g_config_manager.display_list_count == 0) {
         LOG_W(TAG, "⚠️ No PIDs in display list, cannot cycle");
+        config_unlock();
         return ESP_ERR_INVALID_STATE;
     }
-    
+
     uint8_t old_index = g_config_manager.active_pid_index;
-    
+
     if (forward) {
         // Cycle forward (next PID)
         g_config_manager.active_pid_index = (g_config_manager.active_pid_index + 1) % g_config_manager.display_list_count;
@@ -1376,6 +1597,8 @@ esp_err_t config_cycle_active_pid(bool forward) {
     if (pid_info) {
         LOG_I(TAG, "📊 Now showing: %s (%s)", pid_info->name, pid_info->request_pid);
     }
+
+    config_unlock();
 
     // Save to persistent storage
     return config_save();

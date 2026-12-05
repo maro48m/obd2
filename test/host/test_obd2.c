@@ -1,0 +1,667 @@
+// Host tests for the OBD2 value parser and the PID table (built-in + custom).
+//
+// obd2.c is compiled directly against the stubs in stubs/, so these tests run on
+// a workstation with no ESP32 and no hardware. Functions that talk to the ELM327
+// are stubbed out below.
+//
+// Build and run:  make -C test/host
+
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <math.h>
+
+#include "obd2.h"
+#include "types.h"
+
+// =============================================================================
+// TEST HARNESS
+// =============================================================================
+
+static int tests_run = 0;
+static int tests_failed = 0;
+
+#define CHECK(cond, fmt, ...)                                               \
+    do {                                                                    \
+        tests_run++;                                                        \
+        if (!(cond)) {                                                      \
+            tests_failed++;                                                 \
+            printf("  FAIL %s:%d: " fmt "\n", __FILE__, __LINE__, ##__VA_ARGS__); \
+        }                                                                   \
+    } while (0)
+
+#define CHECK_STR(actual, expected)                                         \
+    CHECK(strcmp((actual), (expected)) == 0,                                \
+          "expected \"%s\", got \"%s\"", (expected), (actual))
+
+// =============================================================================
+// STUBS for the ELM327 transport - commands are recorded instead of sent
+// =============================================================================
+
+#define MAX_SENT 32
+static char sent_commands[MAX_SENT][32];
+static int sent_total = 0;
+static esp_err_t stub_send_result = ESP_OK;
+static bool stub_connected = true;
+
+esp_err_t elm327_send_command(const char *cmd, uint16_t len) {
+    if (stub_send_result != ESP_OK) {
+        return stub_send_result;
+    }
+    if (sent_total < MAX_SENT) {
+        snprintf(sent_commands[sent_total], sizeof(sent_commands[0]), "%.*s", (int)len, cmd);
+    }
+    sent_total++;
+    return ESP_OK;
+}
+bool elm327_is_connected(void) { return stub_connected; }
+bool elm327_is_ready(void) { return stub_connected; }
+
+static void sent_reset(void) {
+    sent_total = 0;
+    stub_send_result = ESP_OK;
+    stub_connected = true;
+}
+
+static int sent_count(void) { return sent_total; }
+
+static const char *sent_at(int i) {
+    return (i >= 0 && i < sent_total && i < MAX_SENT) ? sent_commands[i] : "";
+}
+
+// =============================================================================
+// transform_pid_value - the universal (raw + pre) * scale + post formula
+// =============================================================================
+
+static void test_transform_single_byte(void) {
+    char out[32];
+
+    // Vehicle Speed 0x010D: raw km/h, no scaling
+    CHECK(transform_pid_value("4B", 1, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "speed parse");
+    CHECK_STR(out, "75");
+
+    // Coolant temperature 0x0105: raw - 40, in degrees C
+    CHECK(transform_pid_value("5A", 1, 0, 0, 1, -40, 0, out, sizeof(out)) == ESP_OK, "coolant parse");
+    CHECK_STR(out, "50");
+
+    // Below freezing: raw 0x00 maps to -40 C
+    CHECK(transform_pid_value("00", 1, 0, 0, 1, -40, 0, out, sizeof(out)) == ESP_OK, "coolant min");
+    CHECK_STR(out, "-40");
+
+    // Engine load 0x0104: raw * 100/255, one decimal
+    CHECK(transform_pid_value("FF", 1, 0, 0, 0.3922f, 0, 1, out, sizeof(out)) == ESP_OK, "load parse");
+    CHECK_STR(out, "100.0");
+}
+
+static void test_transform_two_bytes(void) {
+    char out[32];
+
+    // Engine RPM 0x010C: ((A*256)+B) / 4
+    CHECK(transform_pid_value("0FA0", 2, 0, 0, 0.25f, 0, 0, out, sizeof(out)) == ESP_OK, "rpm parse");
+    CHECK_STR(out, "1000");
+
+    // Idle around 750 rpm
+    CHECK(transform_pid_value("0BB8", 2, 0, 0, 0.25f, 0, 0, out, sizeof(out)) == ESP_OK, "rpm idle");
+    CHECK_STR(out, "750");
+
+    // MAF 0x0110: ((A*256)+B) / 100, two decimals
+    CHECK(transform_pid_value("1A2B", 2, 0, 0, 0.01f, 0, 2, out, sizeof(out)) == ESP_OK, "maf parse");
+    CHECK_STR(out, "66.99");
+}
+
+static void test_transform_start_byte(void) {
+    char out[32];
+
+    // start_byte skips leading bytes: read the second byte of "FF4B"
+    CHECK(transform_pid_value("FF4B", 1, 1, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "start_byte 1");
+    CHECK_STR(out, "75");
+
+    // Read bytes 2-3 of a four-byte payload
+    CHECK(transform_pid_value("00000FA0", 2, 2, 0, 0.25f, 0, 0, out, sizeof(out)) == ESP_OK, "start_byte 2");
+    CHECK_STR(out, "1000");
+}
+
+static void test_transform_four_bytes(void) {
+    char out[32];
+
+    CHECK(transform_pid_value("00000100", 4, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "4-byte parse");
+    CHECK_STR(out, "256");
+
+    // Top bit set - must not be treated as a negative number
+    CHECK(transform_pid_value("80000000", 4, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "4-byte high bit");
+    CHECK_STR(out, "2147483648");
+}
+
+static void test_transform_pre_offset(void) {
+    char out[32];
+
+    // Short fuel trim 0x0106: (raw - 128) * 100/128
+    CHECK(transform_pid_value("80", 1, 0, -128, 0.78125f, 0, 1, out, sizeof(out)) == ESP_OK, "trim zero");
+    CHECK_STR(out, "0.0");
+
+    CHECK(transform_pid_value("00", 1, 0, -128, 0.78125f, 0, 1, out, sizeof(out)) == ESP_OK, "trim min");
+    CHECK_STR(out, "-100.0");
+}
+
+static void test_transform_rejects_short_data(void) {
+    char out[32];
+
+    // Two-byte PID given one byte of data
+    CHECK(transform_pid_value("0F", 2, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_SIZE,
+          "short data must be rejected");
+    CHECK_STR(out, "ERR");
+
+    // start_byte pushes the read past the end of the payload
+    CHECK(transform_pid_value("4B", 1, 4, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_SIZE,
+          "start_byte past end must be rejected");
+    CHECK_STR(out, "ERR");
+
+    // Empty payload
+    CHECK(transform_pid_value("", 1, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_SIZE,
+          "empty data must be rejected");
+}
+
+static void test_transform_rejects_bad_width(void) {
+    char out[32];
+
+    // Only 1, 2 and 4 byte reads are defined
+    CHECK(transform_pid_value("0F0F0F", 3, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_ARG,
+          "3-byte width must be rejected");
+    CHECK(transform_pid_value("0F", 0, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_ARG,
+          "0-byte width must be rejected");
+}
+
+// =============================================================================
+// Built-in PID table lookup
+// =============================================================================
+
+static void test_builtin_table(void) {
+    size_t builtin = obd2_get_builtin_pid_count();
+    CHECK(builtin > 100, "expected a populated built-in table, got %zu", builtin);
+    CHECK(obd2_get_pid_count() == builtin, "with no custom PIDs the counts must match");
+
+    size_t rpm = obd2_find_pid_by_request("010C");
+    CHECK(rpm != SIZE_MAX, "Engine RPM must be in the table");
+
+    pid_info_t *info = obd2_get_pid_info(rpm);
+    CHECK(info != NULL, "PID info for a valid index must not be NULL");
+    if (info) {
+        CHECK_STR(info->request_pid, "010C");
+        CHECK_STR(info->response_pid, "410C");
+    }
+
+    CHECK(obd2_find_pid_by_request("ZZZZ") == SIZE_MAX, "unknown PID must not be found");
+    CHECK(obd2_find_pid_by_request(NULL) == SIZE_MAX, "NULL request must not be found");
+
+    // Out-of-range indices must be refused, not read past the table
+    CHECK(obd2_get_pid_info(builtin + 999) == NULL, "out-of-range index must return NULL");
+    CHECK(obd2_get_pid_response(builtin + 999) == NULL, "out-of-range response must return NULL");
+    CHECK(obd2_is_pid_supported(builtin + 999) == false, "out-of-range support must be false");
+}
+
+static void test_builtin_pids_are_not_custom(void) {
+    // The old heuristic reported every manufacturer PID (those with a header, or
+    // a request not starting with "01") as custom
+    size_t mode21 = obd2_find_pid_by_request("2110");
+    if (mode21 != SIZE_MAX) {
+        CHECK(obd2_is_pid_custom(mode21) == false,
+              "a built-in Mode 21 PID must not be reported as custom");
+    }
+
+    size_t rpm = obd2_find_pid_by_request("010C");
+    CHECK(obd2_is_pid_custom(rpm) == false, "a built-in Mode 01 PID must not be custom");
+}
+
+// =============================================================================
+// Custom PID registration
+// =============================================================================
+
+// Fills an entry in place and points its info fields at its own buffers, the
+// same contract config.c's custom_pid_bind() implements.
+static void init_entry(custom_pid_entry_t *e, const char *name, const char *request,
+                       const char *response, const char *unit, const char *header) {
+    memset(e, 0, sizeof(*e));
+
+    snprintf(e->name, sizeof(e->name), "%s", name);
+    snprintf(e->request_pid, sizeof(e->request_pid), "%s", request);
+    snprintf(e->response_pid, sizeof(e->response_pid), "%s", response);
+    snprintf(e->unit, sizeof(e->unit), "%s", unit);
+    snprintf(e->header, sizeof(e->header), "%s", header);
+
+    e->info.name = e->name;
+    e->info.request_pid = e->request_pid;
+    e->info.response_pid = e->response_pid;
+    e->info.unit = e->unit;
+    e->info.header = e->header;
+    e->info.data_bytes = 2;
+    e->info.scale = 1.0f;
+    e->info.decimal_places = 1;
+    e->info.is_supported = true;
+}
+
+static void test_custom_pid_registration(void) {
+    size_t builtin = obd2_get_builtin_pid_count();
+
+    // Entries must outlive the call: obd2 stores pointers into their buffers
+    static custom_pid_entry_t entries[2];
+    init_entry(&entries[0], "Boost Pressure", "2201", "6201", "kPa", "7E0");
+    init_entry(&entries[1], "Oil Temp", "2202", "6202", "C", "7E0");
+
+    CHECK(obd2_set_custom_pids(entries, 2) == ESP_OK, "registering two custom PIDs must succeed");
+    CHECK(obd2_get_pid_count() == builtin + 2, "table must grow by the custom PID count");
+    CHECK(obd2_get_builtin_pid_count() == builtin, "built-in count must not change");
+
+    // Custom PIDs are addressable like any other
+    size_t boost = obd2_find_pid_by_request("2201");
+    CHECK(boost == builtin, "first custom PID must sit right after the built-ins");
+    CHECK(obd2_is_pid_custom(boost) == true, "a registered custom PID must report as custom");
+
+    pid_info_t *info = obd2_get_pid_info(boost);
+    CHECK(info != NULL, "custom PID info must be reachable");
+    if (info) {
+        CHECK_STR(info->name, "Boost Pressure");
+        CHECK_STR(info->request_pid, "2201");
+        CHECK_STR(info->unit, "kPa");
+        CHECK_STR(info->header, "7E0");
+    }
+
+    const char *response = obd2_get_pid_response(boost);
+    CHECK(response != NULL && strcmp(response, "6201") == 0, "custom response PID must match");
+
+    // The slot just past the last custom PID is still out of range
+    CHECK(obd2_get_pid_info(builtin + 2) == NULL, "index past the custom PIDs must be NULL");
+}
+
+static void test_custom_pid_replacement(void) {
+    size_t builtin = obd2_get_builtin_pid_count();
+
+    static custom_pid_entry_t single;
+    init_entry(&single, "Only One", "2203", "6203", "V", "7E0");
+
+    // Registering again replaces the previous set rather than appending
+    CHECK(obd2_set_custom_pids(&single, 1) == ESP_OK, "re-registering must succeed");
+    CHECK(obd2_get_pid_count() == builtin + 1, "table must shrink back to one custom PID");
+    CHECK(obd2_find_pid_by_request("2201") == SIZE_MAX, "replaced custom PID must be gone");
+    CHECK(obd2_find_pid_by_request("2203") == builtin, "new custom PID must be addressable");
+
+    // Clearing them leaves only the built-ins
+    CHECK(obd2_set_custom_pids(NULL, 0) == ESP_OK, "clearing custom PIDs must succeed");
+    CHECK(obd2_get_pid_count() == builtin, "table must return to the built-in size");
+    CHECK(obd2_find_pid_by_request("2203") == SIZE_MAX, "cleared custom PID must be gone");
+}
+
+static void test_custom_pid_limits(void) {
+    static custom_pid_entry_t one;
+    init_entry(&one, "X", "2210", "6210", "", "");
+
+    CHECK(obd2_set_custom_pids(&one, MAX_CUSTOM_PIDS + 1) == ESP_ERR_INVALID_ARG,
+          "more than MAX_CUSTOM_PIDS must be rejected");
+    CHECK(obd2_set_custom_pids(NULL, 1) == ESP_ERR_INVALID_ARG,
+          "a NULL array with a non-zero count must be rejected");
+
+    // A rejected call must not have changed the table
+    CHECK(obd2_get_pid_count() == obd2_get_builtin_pid_count(),
+          "a rejected registration must leave the table untouched");
+}
+
+// =============================================================================
+// obd2_parse_response - full path from raw ELM327 text to the callback
+// =============================================================================
+
+static size_t last_cb_index;
+static char last_cb_name[64];
+static char last_cb_value[256];
+
+static void capture_response(size_t index, const char *name, const char *value) {
+    last_cb_index = index;
+    snprintf(last_cb_name, sizeof(last_cb_name), "%s", name ? name : "");
+    snprintf(last_cb_value, sizeof(last_cb_value), "%s", value ? value : "");
+}
+
+static void parse_raw(const char *raw) {
+    last_cb_index = SIZE_MAX;
+    last_cb_name[0] = '\0';
+    last_cb_value[0] = '\0';
+    obd2_parse_response((const uint8_t *)raw, (uint16_t)strlen(raw));
+}
+
+// Puts the parser into the state the firmware's init sequence leaves it in
+static void init_parser(void) {
+    obd2_init(capture_response);
+    obd2_track_elm327_command("ATE0");
+    obd2_track_elm327_command("ATL0");
+    obd2_track_elm327_command("ATS0");
+    obd2_track_elm327_command("ATH0");
+}
+
+static void test_parse_mode01(void) {
+    init_parser();
+
+    parse_raw("410C0FA0\r\r>");
+    CHECK(last_cb_index == obd2_find_pid_by_request("010C"), "Mode 01 RPM must match its table entry");
+    CHECK_STR(last_cb_name, "Engine RPM");
+    CHECK_STR(last_cb_value, "1000");
+}
+
+static void test_parse_mode22_builtin(void) {
+    init_parser();
+
+    // CVVT Oil Temp: 22E001 -> 62E001, (raw - 48) * 0.75; 0x80 = 128 -> 60
+    size_t cvvt = obd2_find_pid_by_request("22E001");
+    CHECK(cvvt != SIZE_MAX, "CVVT Oil Temp must be in the table");
+
+    parse_raw("62E00180\r\r>");
+    CHECK(last_cb_index == cvvt, "Mode 22 response must match its 2-byte DID entry (got index %zu)",
+          last_cb_index);
+    CHECK_STR(last_cb_name, "CVVT Oil Temp");
+    CHECK_STR(last_cb_value, "60");
+}
+
+static void test_parse_mode22_truncated(void) {
+    init_parser();
+
+    // "62" + only one DID byte: must not be reported as a valid PID
+    parse_raw("62E0\r\r>");
+    CHECK(last_cb_index == SIZE_MAX, "truncated Mode 22 response must not match a PID");
+}
+
+static void test_parse_custom_pids(void) {
+    init_parser();
+    size_t builtin = obd2_get_builtin_pid_count();
+
+    static custom_pid_entry_t entries[2];
+    // Lowercase on purpose - users type codes into the web form this way
+    init_entry(&entries[0], "Custom DID", "22abcd", "62abcd", "kPa", "7E0");
+    init_entry(&entries[1], "Custom Mode21", "2101", "6101", "V", "7E0");
+    CHECK(obd2_set_custom_pids(entries, 2) == ESP_OK, "registering custom PIDs must succeed");
+
+    parse_raw("62ABCD0064\r\r>");
+    CHECK(last_cb_index == builtin, "custom Mode 22 PID must match case-insensitively (got %zu)",
+          last_cb_index);
+    CHECK_STR(last_cb_value, "100.0");
+
+    parse_raw("61010064\r\r>");
+    CHECK(last_cb_index == builtin + 1, "custom Mode 21 PID must still match on 4 chars (got %zu)",
+          last_cb_index);
+    CHECK_STR(last_cb_value, "100.0");
+
+    CHECK(obd2_set_custom_pids(NULL, 0) == ESP_OK, "clearing custom PIDs must succeed");
+}
+
+// =============================================================================
+// obd2_process_support_response - "PIDs supported" bitmaps from the init sequence
+// =============================================================================
+
+static bool supported(const char *request) {
+    size_t index = obd2_find_pid_by_request(request);
+    return index != SIZE_MAX && obd2_is_pid_supported(index);
+}
+
+static void test_support_bitmap_first_range(void) {
+    init_parser();
+    last_cb_index = SIZE_MAX - 1;
+
+    // First answer after ATSP0 carries the "SEARCHING..." banner.
+    // BE1FA813: 0xBE = 1011 1110 -> 01 yes, 02 no, 03-07 yes, 08 no
+    //           0x1F = 0001 1111 -> 09-0B no, 0C-10 yes
+    CHECK(obd2_process_support_response("0100", "SEARCHING...\r4100BE1FA813\r\r>") == ESP_OK,
+          "0100 bitmap must decode");
+    CHECK(supported("0101"), "PID 01 must be marked supported");
+    CHECK(!supported("0102"), "PID 02 must stay unsupported");
+    CHECK(supported("0105"), "PID 05 must be marked supported");
+    CHECK(supported("010C"), "PID 0C must be marked supported");
+    CHECK(!supported("010A"), "PID 0A must stay unsupported");
+
+    CHECK(last_cb_index == SIZE_MAX - 1, "decoding a support bitmap must not invoke the callback");
+}
+
+static void test_support_bitmap_other_range(void) {
+    init_parser();
+
+    // Spaces on: 0x80 -> PID 21, low bit of 0x01 -> PID 40
+    CHECK(obd2_process_support_response("0120", "41 20 80 00 00 01 \r>") == ESP_OK,
+          "0120 bitmap must decode");
+    CHECK(supported("0121"), "PID 21 must be marked supported");
+    CHECK(supported("0140"), "PID 40 must be marked supported");
+    CHECK(!supported("0122"), "PID 22 must stay unsupported");
+}
+
+static void test_support_bitmap_rejects(void) {
+    init_parser();
+
+    CHECK(obd2_process_support_response("0140", "NO DATA\r\r>") == ESP_ERR_NOT_FOUND,
+          "NO DATA must be reported as not found");
+    // An answer to a different range (e.g. a late reply after a timeout) is ignored
+    CHECK(obd2_process_support_response("0160", "4140FED00400\r>") == ESP_ERR_NOT_FOUND,
+          "an answer for another range must not be decoded");
+    CHECK(obd2_process_support_response("0160", "4160FE\r>") == ESP_ERR_INVALID_SIZE,
+          "a truncated bitmap must be rejected");
+    CHECK(obd2_process_support_response("010C", "410C0FA0\r>") == ESP_ERR_INVALID_ARG,
+          "a regular PID request is not a support query");
+    CHECK(obd2_process_support_response(NULL, "4100BE1FA813") == ESP_ERR_INVALID_ARG,
+          "NULL request must be rejected");
+}
+
+// Runtime path: a "PIDs supported" query polled while READY goes through
+// obd2_parse_response(); the range must come from the response, not default to 01-20
+static void test_support_bitmap_runtime_high_ranges(void) {
+    init_parser();
+
+    // Bit 1 set -> second PID of the range. With the old 01-20 default this
+    // marked PID 02 instead (02 is left unsupported by the earlier tests).
+    CHECK(!supported("0102"), "precondition: PID 02 starts unsupported");
+
+    parse_raw("418040000000\r\r>");
+    CHECK(last_cb_index == obd2_find_pid_by_request("0180"), "0180 answer must match its entry");
+    CHECK_STR(last_cb_value, "1 PIDs");
+    CHECK(supported("0182"), "PID 82 must be marked supported from the 81-A0 bitmap");
+
+    parse_raw("41A040000000\r\r>");
+    CHECK(supported("01A2"), "PID A2 must be marked supported from the A1-C0 bitmap");
+
+    CHECK(!supported("0102"), "high-range bitmaps must not mark PID 02");
+}
+
+// =============================================================================
+// Request scheduler - one ELM327 command in flight, ATSH acknowledged first
+// =============================================================================
+
+static size_t sched_rpm;
+static size_t sched_speed;
+static size_t sched_mfr;      // custom PID behind header 7E0
+
+// Fresh parser, a link reset (header 7DF, scheduler idle) and one custom PID
+// that needs ATSH7E0
+static void init_scheduler(void) {
+    static custom_pid_entry_t mfr;
+
+    init_parser();
+    init_entry(&mfr, "Mfr Temp", "2180", "6180", "C", "7E0");
+    obd2_set_custom_pids(&mfr, 1);
+    obd2_on_link_reset();
+    sent_reset();
+
+    sched_rpm = obd2_find_pid_by_request("010C");
+    sched_speed = obd2_find_pid_by_request("010D");
+    sched_mfr = obd2_find_pid_by_request("2180");
+}
+
+static void test_scheduler_default_header(void) {
+    init_scheduler();
+
+    CHECK(obd2_request_pid(sched_rpm) == ESP_OK, "request must succeed");
+    CHECK(sent_count() == 1, "one command expected, got %d", sent_count());
+    CHECK_STR(sent_at(0), "010C");
+
+    last_cb_index = SIZE_MAX;
+    obd2_on_command_complete("410C0FA0");
+    CHECK(last_cb_index == sched_rpm, "reply must be parsed into the RPM entry");
+    CHECK_STR(last_cb_value, "1000");
+}
+
+static void test_scheduler_header_change(void) {
+    init_scheduler();
+
+    CHECK(obd2_request_pid(sched_mfr) == ESP_OK, "request must succeed");
+    CHECK(sent_count() == 1, "only ATSH may go out before its OK, got %d", sent_count());
+    CHECK_STR(sent_at(0), "ATSH7E0");
+
+    obd2_on_command_complete("OK");
+    CHECK(sent_count() == 2, "PID must follow the OK");
+    CHECK_STR(sent_at(1), "2180");
+    CHECK_STR(obd2_get_current_header(), "7E0");
+
+    obd2_on_command_complete("6180007B");
+    CHECK(last_cb_index == sched_mfr, "manufacturer reply must be parsed");
+
+    // Same header again: no second ATSH
+    obd2_request_pid(sched_mfr);
+    CHECK(sent_count() == 3 && strcmp(sent_at(2), "2180") == 0, "no ATSH when the header matches");
+    obd2_on_command_complete("6180007B");
+
+    // Back to a broadcast PID: ATSH7DF first
+    obd2_request_pid(sched_rpm);
+    CHECK_STR(sent_at(3), "ATSH7DF");
+}
+
+static void test_scheduler_header_rejected(void) {
+    init_scheduler();
+
+    obd2_request_pid(sched_mfr);
+    last_cb_index = 0;
+    last_cb_name[0] = '\0';
+    obd2_on_command_complete("?");
+    CHECK(sent_count() == 1, "PID must not be sent after a rejected ATSH");
+    CHECK(last_cb_index == SIZE_MAX, "a rejected ATSH must be reported as an error");
+    CHECK_STR(last_cb_name, "Error");
+    CHECK_STR(obd2_get_current_header(), "");
+
+    // Header is unknown now: even the broadcast PID needs ATSH7DF
+    obd2_request_pid(sched_rpm);
+    CHECK_STR(sent_at(1), "ATSH7DF");
+}
+
+static void test_scheduler_header_timeout(void) {
+    init_scheduler();
+
+    obd2_request_pid(sched_mfr);
+    obd2_on_command_timeout();
+    CHECK(sent_count() == 1, "PID must not be sent after an ATSH timeout");
+
+    obd2_request_pid(sched_mfr);
+    CHECK(sent_count() == 2, "scheduler must be idle again after the timeout");
+    CHECK_STR(sent_at(1), "ATSH7E0");
+}
+
+static void test_scheduler_busy_keeps_latest(void) {
+    init_scheduler();
+
+    obd2_request_pid(sched_rpm);
+    CHECK(obd2_request_pid(sched_speed) == ESP_OK, "a request while busy is accepted");
+    CHECK(obd2_request_pid(sched_mfr) == ESP_OK, "a newer request while busy is accepted");
+    CHECK(sent_count() == 1, "nothing may be sent while a command is in flight, got %d", sent_count());
+
+    obd2_on_command_complete("410C0FA0");
+    CHECK(sent_count() == 2, "only the latest queued request must start");
+    CHECK_STR(sent_at(1), "ATSH7E0");
+
+    obd2_on_command_complete("OK");
+    obd2_on_command_complete("6180007B");
+    CHECK(sent_count() == 3, "queue must be empty afterwards, got %d", sent_count());
+    CHECK_STR(sent_at(2), "2180");
+}
+
+static void test_scheduler_pid_timeout_starts_next(void) {
+    init_scheduler();
+
+    obd2_request_pid(sched_rpm);
+    obd2_request_pid(sched_speed);
+    obd2_on_command_timeout();
+    CHECK(sent_count() == 2, "the queued request must start after a PID timeout");
+    CHECK_STR(sent_at(1), "010D");
+}
+
+static void test_scheduler_link_reset(void) {
+    init_scheduler();
+
+    obd2_request_pid(sched_mfr);
+    obd2_on_command_complete("OK");          // header now 7E0, PID in flight
+    obd2_request_pid(sched_speed);           // queued
+    obd2_on_link_reset();
+    CHECK_STR(obd2_get_current_header(), "7DF");
+
+    // The queued request is dropped and the scheduler is idle
+    obd2_on_command_complete("6180007B");
+    CHECK(sent_count() == 2, "nothing may start from a dropped queue, got %d", sent_count());
+
+    obd2_request_pid(sched_speed);
+    CHECK(sent_count() == 3 && strcmp(sent_at(2), "010D") == 0,
+          "after reset a broadcast PID needs no ATSH");
+}
+
+static void test_scheduler_send_failure(void) {
+    init_scheduler();
+
+    stub_send_result = ESP_ERR_INVALID_STATE;
+    CHECK(obd2_request_pid(sched_rpm) == ESP_ERR_INVALID_STATE, "send error must be returned");
+
+    stub_send_result = ESP_OK;
+    CHECK(obd2_request_pid(sched_rpm) == ESP_OK, "scheduler must be idle after a failed send");
+    CHECK(sent_count() == 1 && strcmp(sent_at(0), "010C") == 0, "request must go out");
+}
+
+static void test_scheduler_rejects(void) {
+    init_scheduler();
+
+    CHECK(obd2_request_pid(obd2_get_pid_count() + 5) == ESP_ERR_INVALID_ARG, "bad index rejected");
+    stub_connected = false;
+    CHECK(obd2_request_pid(sched_rpm) == ESP_ERR_INVALID_STATE, "not connected rejected");
+    CHECK(sent_count() == 0, "nothing may be sent");
+
+    obd2_set_custom_pids(NULL, 0);
+}
+
+// =============================================================================
+
+int main(void) {
+    printf("OBD2 host tests\n");
+    printf("===============\n");
+
+    test_transform_single_byte();
+    test_transform_two_bytes();
+    test_transform_start_byte();
+    test_transform_four_bytes();
+    test_transform_pre_offset();
+    test_transform_rejects_short_data();
+    test_transform_rejects_bad_width();
+
+    test_builtin_table();
+    test_builtin_pids_are_not_custom();
+
+    test_custom_pid_registration();
+    test_custom_pid_replacement();
+    test_custom_pid_limits();
+
+    test_parse_mode01();
+    test_parse_mode22_builtin();
+    test_parse_mode22_truncated();
+    test_parse_custom_pids();
+
+    test_support_bitmap_first_range();
+    test_support_bitmap_other_range();
+    test_support_bitmap_rejects();
+    test_support_bitmap_runtime_high_ranges();
+
+    test_scheduler_default_header();
+    test_scheduler_header_change();
+    test_scheduler_header_rejected();
+    test_scheduler_header_timeout();
+    test_scheduler_busy_keeps_latest();
+    test_scheduler_pid_timeout_starts_next();
+    test_scheduler_link_reset();
+    test_scheduler_send_failure();
+    test_scheduler_rejects();
+
+    printf("\n%d checks, %d failed\n", tests_run, tests_failed);
+    return tests_failed == 0 ? 0 : 1;
+}

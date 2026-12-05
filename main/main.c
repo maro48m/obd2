@@ -345,12 +345,13 @@ static void cycle_to_next_pid(bool forward) {
     
     // Get the new active PID info
     uint8_t active_index = config_get_active_pid_index();
-    const pid_display_config_t *display_list = config_get_display_list();
-    if (!display_list) {
-        LOG_E(TAG, "❌ Display list is NULL");
+    pid_display_config_t display_list[MAX_PID_LIST_SIZE];
+    uint8_t list_count = config_get_display_list_snapshot(display_list, MAX_PID_LIST_SIZE);
+    if (active_index >= list_count) {
+        LOG_E(TAG, "❌ Active index %d outside display list (%d entries)", active_index, list_count);
         return;
     }
-    
+
     const pid_display_config_t *display_config = &display_list[active_index];
     pid_info_t *pid_info = obd2_get_pid_info(display_config->pid_table_index);
     
@@ -370,7 +371,7 @@ static void cycle_to_next_pid(bool forward) {
     // Request the new PID immediately
     if (elm327_is_connected()) {
         LOG_I(TAG, "📤 Requesting new PID: %s", pid_info->request_pid);
-        obd2_send_pid_by_index(display_config->pid_table_index);
+        obd2_request_pid(display_config->pid_table_index);
     }
 }
 
@@ -828,12 +829,12 @@ static void demo_mode_stop(void) {
     // Return to connection screen or previous state
     if (elm327_is_connected()) {
         // If still connected, show PID screen
-        uint8_t display_count = config_get_display_list_count();
+        pid_display_config_t display_list[MAX_PID_LIST_SIZE];
+        uint8_t display_count = config_get_display_list_snapshot(display_list, MAX_PID_LIST_SIZE);
         if (display_count > 0) {
             pid_display_type_t display_type = PID_DISPLAY_NUMERIC;
             uint8_t active_index = config_get_active_pid_index();
-            const pid_display_config_t *display_list = config_get_display_list();
-            if (display_list && active_index < display_count) {
+            if (active_index < display_count) {
                 display_type = display_list[active_index].display_type;
             }
             show_pid_display_screen(display_type);
@@ -921,7 +922,7 @@ static void demo_mode_tick(void) {
                               g_demo_mode.current_pid_index, total_pids,
                               g_demo_mode.request_count + 1);
 
-            esp_err_t ret = obd2_send_pid_by_index(g_demo_mode.current_pid_index);
+            esp_err_t ret = obd2_request_pid(g_demo_mode.current_pid_index);
             if (ret == ESP_OK) {
                 g_demo_mode.request_count++;
                 g_demo_mode.waiting_for_response = true;
@@ -1024,12 +1025,12 @@ void update_connection_status(const char *name,connection_status_t status) {
                 // Get the configured display type for the active PID
                 pid_display_type_t display_type = PID_DISPLAY_GAUGE;  // Default fallback
 
-                uint8_t display_count = config_get_display_list_count();
+                pid_display_config_t display_list[MAX_PID_LIST_SIZE];
+                uint8_t display_count = config_get_display_list_snapshot(display_list, MAX_PID_LIST_SIZE);
                 if (display_count > 0) {
                     uint8_t active_index = config_get_active_pid_index();
-                    const pid_display_config_t *display_list = config_get_display_list();
 
-                    if (display_list && active_index < display_count) {
+                    if (active_index < display_count) {
                         display_type = display_list[active_index].display_type;
                         LOG_I(TAG, "Using configured display type: %s",
                                  display_type == PID_DISPLAY_GAUGE ? "GAUGE" :
@@ -1136,11 +1137,12 @@ void obd2_task(void *arg) {
             vTaskDelay(pdMS_TO_TICKS(2000));
         }
         
-        // Get display list from configuration
-        uint8_t display_count = config_get_display_list_count();
-        const pid_display_config_t *display_list = config_get_display_list();
-        
-        if (display_count == 0 || !display_list) {
+        // Take a snapshot of the display list - the HTTP task can rewrite the
+        // live list at any point while this task is working through it
+        pid_display_config_t display_list[MAX_PID_LIST_SIZE];
+        uint8_t display_count = config_get_display_list_snapshot(display_list, MAX_PID_LIST_SIZE);
+
+        if (display_count == 0) {
             // No PIDs configured - wait and log periodically
             if (successful_requests + failed_requests == 0 || (successful_requests + failed_requests) % 10 == 0) {
                 LOG_W(TAG, "⚠️ NO PIDS CONFIGURED");
@@ -1198,7 +1200,7 @@ void obd2_task(void *arg) {
                  (100.0 * successful_requests / (successful_requests + failed_requests)) : 0.0);
         
         // Send PID request
-        esp_err_t ret = obd2_send_pid_by_index(pid_table_index);
+        esp_err_t ret = obd2_request_pid(pid_table_index);
         if (ret != ESP_OK) {
             failed_requests++;
             LOG_E(TAG, "❌ PID REQUEST FAILED");
@@ -1630,29 +1632,14 @@ static void start_wifi_ap_with_random_credentials(void) {
         },
     };
 
-    wifi_config_t wifi_sta_config = {
-        .sta = {
-            .ssid = "zrodlo",
-            .password = "LothLorien.#13",
-            .bssid_set = false,
-            .channel = 0,
-            .listen_interval = 0,
-            .threshold.authmode = WIFI_AUTH_WPA2_PSK,
-            .pmf_cfg = {
-                .required = false,
-            },
-        },
-    };
-    
     // Copy SSID and password
     strcpy((char*)wifi_ap_config.ap.ssid, wifi_ap_ssid);
     strcpy((char*)wifi_ap_config.ap.password, wifi_ap_password);
-    
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
+
+    // AP-only: the configuration portal must not join any external network.
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi_ap_config));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_sta_config));
     ESP_ERROR_CHECK(esp_wifi_start());
-    ESP_ERROR_CHECK(esp_wifi_connect());
     memory_track_detailed("after wifi START");
     
     wifi_ap_active = true;
