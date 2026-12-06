@@ -125,6 +125,7 @@ Rejestracja handlerów: `web_server_start()`. Każdy `POST` wymaga nagłówka `H
 - MicroPython na ESP32 z BLE (`bluetooth` + `aioble`)
 - Rozgłasza się pod nazwą `OBDII` (pasuje do filtra `OBD`/`ELM`/`327` w firmware)
 - Obsługuje **wszystkie 176 PIDów** z tabeli firmware (Mode 01, 21, 22)
+- Bloki producenta `2101` / `220101` (`BLOCK_PIDS`) – odpowiedź wieloramkowa ISO-TP; RPM na bajtach 20–21, temp. płynu na 45, napięcie na 56–57 (`start_byte` własnego PID-u)
 - Symulowane dane: RPM/prędkość sinusoidalnie, temp z rozgrzewką, napięcie
 - Serwis BLE: FFF0/FFF1/FFF2/FFF3 (identyczne UUID jak prawdziwy ELM327)
 - Uruchomienie: wgraj `obd2_emulator.py` jako `main.py` na płytkę emulatora albo w REPL `import obd2_emulator`
@@ -162,7 +163,7 @@ Znalezione przy pisaniu dokumentacji (2026-12-04, szczegóły: `docs/obd2-commun
 - [x] **Własny PID bez `responsePid`** (`config.c`) – kod odpowiedzi wyliczany z żądania (tryb + 0x40) przy dodaniu/edycji; stare wpisy naprawiane przy wczytaniu (2026-12-05).
 - [x] **`vTaskDelay` w kontekście NimBLE** – usunięte z wszystkich wywoływanych ścieżek (2026-12-05): timery `init_step_timer` (`elm327.c`) i `ble_retry` (`ble.c`), łańcuch zapisów CCCD w `enable_all_notifications`. Do sprawdzenia na emulatorze – szczegóły w `docs/obd2-communication.md` sekcja 6 pkt 5.
 - [x] **Martwy kod w `ble.c`** – usunięte nieużywane `ble_deinit`, `ble_reinit`, `ble_cleanup_subscriptions`, `ble_subscribe_to_final_characteristic` (2026-12-05; sprawdzone: plan `docs/plans/elm327-command-serialization.md` ich nie używa).
-- [ ] **Odpowiedzi wieloliniowe sklejane** – brak rozróżnienia ramek wielu ECU.
+- [x] **Odpowiedzi wieloliniowe sklejane** – odpowiedź dzielona na linie, ramki ISO-TP (`03E`, `0:…`) składane w jeden blok, przy kilku ECU liczy się pierwsza linia; nie obsługuje wieloramkowych przy `ATH1` (2026-12-06, plan: `docs/plans/isotp-multiframe.md`, `docs/obd2-communication.md` sekcja 3.4.1).
 - [ ] **Brak `sdkconfig.c3.defaults`** w repozytorium.
 
 ### Wysoki priorytet

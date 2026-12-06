@@ -160,7 +160,7 @@ nie zwalnia; `elm327_disconnect()` tylko zeruje wskaźnik.
 | Wysyłanie (planista) | `obd2_request_pid` (ATSH → OK → PID, slot „następne żądanie”) |
 | Zakończenie komendy (woła `elm327.c`) | `obd2_on_command_complete`, `obd2_on_command_timeout`, `obd2_on_link_reset` |
 | Nagłówki CAN | `obd2_get_current_header`, `obd2_init_header_state` |
-| Parsowanie | `obd2_parse_response`, `parse_based_on_state` (static), `transform_pid_value`, `parse_*` |
+| Parsowanie | `obd2_parse_response`, `parse_based_on_state` i `assemble_response` (static – podział na linie, składanie ramek ISO-TP), `transform_pid_value`, `parse_*` |
 | Śledzenie ELM327 | `obd2_track_elm327_command` |
 | Obsługiwane PID-y | `obd2_process_support_response` (bitmapy z inicjalizacji, bez callbacku), `mark_supported_pids` (static) |
 | Bufory | `clear_obd2_static_buffers` |

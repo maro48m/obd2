@@ -463,6 +463,255 @@ static void test_support_bitmap_runtime_high_ranges(void) {
 }
 
 // =============================================================================
+// Multi-line and multi-frame (ISO-TP) responses
+// =============================================================================
+
+// Payload of a block answer: response code bytes, then data bytes
+// d[k] = (k + 0x10) & 0xFF, so every offset in the block has a distinct value
+static size_t mf_payload(uint8_t *payload, const uint8_t *code, size_t code_len, size_t total_len) {
+    for (size_t i = 0; i < total_len; i++) {
+        payload[i] = (i < code_len) ? code[i] : (uint8_t)((i - code_len + 0x10) & 0xFF);
+    }
+    return total_len;
+}
+
+// Value a 2-byte big-endian read at data offset k returns for mf_payload() data
+static unsigned int mf_word_at(size_t k) {
+    return (((k + 0x10) & 0xFF) << 8) | ((k + 0x11) & 0xFF);
+}
+
+#define MF_MAX_FRAMES 32
+
+// Frames as an ELM327 prints them with ATCAF1/ATH0: "N:" + 6 bytes in frame 0,
+// 7 bytes in every next one, the last frame padded with AA
+static int mf_frames(char frames[][64], const uint8_t *payload, size_t len, bool spaces) {
+    int count = 0;
+    size_t pos = 0;
+    while (pos < len && count < MF_MAX_FRAMES) {
+        size_t chunk = (count == 0) ? 6 : 7;
+        int o = sprintf(frames[count], spaces ? "%X: " : "%X:", count & 0xF);
+        for (size_t i = 0; i < chunk; i++) {
+            uint8_t b = (pos + i < len) ? payload[pos + i] : 0xAA;
+            o += sprintf(frames[count] + o, spaces ? "%02X " : "%02X", b);
+        }
+        pos += chunk;
+        count++;
+    }
+    return count;
+}
+
+// Length line, the frames listed in order[] and the prompt
+static void mf_join(char *out, size_t declared_len, bool spaces,
+                    char frames[][64], const int *order, int n) {
+    int o = sprintf(out, spaces ? "%03X \r" : "%03X\r", (unsigned int)declared_len);
+    for (int i = 0; i < n; i++) {
+        o += sprintf(out + o, "%s\r", frames[order[i]]);
+    }
+    sprintf(out + o, "\r>");
+}
+
+// Raw answer with every frame in order
+static void mf_build(char *out, const uint8_t *payload, size_t len, bool spaces) {
+    char frames[MF_MAX_FRAMES][64];
+    int order[MF_MAX_FRAMES];
+    int n = mf_frames(frames, payload, len, spaces);
+    for (int i = 0; i < n; i++) {
+        order[i] = i;
+    }
+    mf_join(out, len, spaces, frames, order, n);
+}
+
+// Registers a single 2-byte custom PID reading the block at start_byte
+static size_t set_block_pid(const char *request, const char *response, uint8_t start_byte) {
+    static custom_pid_entry_t entry;
+    init_entry(&entry, "Block", request, response, "", "7E0");
+    entry.info.start_byte = start_byte;
+    entry.info.decimal_places = 0;
+    obd2_set_custom_pids(&entry, 1);
+    return obd2_get_builtin_pid_count();
+}
+
+static void check_block_value(size_t expected_index, size_t k) {
+    char expected[16];
+    snprintf(expected, sizeof(expected), "%u", mf_word_at(k));
+    CHECK(last_cb_index == expected_index, "block PID must match (got %zu)", last_cb_index);
+    CHECK_STR(last_cb_value, expected);
+}
+
+static const uint8_t CODE_6101[] = { 0x61, 0x01 };
+static const uint8_t CODE_620101[] = { 0x62, 0x01, 0x01 };
+
+static void test_multiframe_mode21(void) {
+    static char raw[1024];
+    uint8_t payload[128];
+    size_t len = mf_payload(payload, CODE_6101, 2, 0x3E);
+
+    init_parser();
+    mf_build(raw, payload, len, false);
+
+    // Data offset 20 lies in frame 3, offset 40 in frame 6
+    size_t pid = set_block_pid("2101", "6101", 20);
+    parse_raw(raw);
+    check_block_value(pid, 20);
+
+    pid = set_block_pid("2101", "6101", 40);
+    parse_raw(raw);
+    check_block_value(pid, 40);
+
+    // Same answer with spaces (ATS1)
+    obd2_track_elm327_command("ATS1");
+    mf_build(raw, payload, len, true);
+    parse_raw(raw);
+    check_block_value(pid, 40);
+
+    obd2_set_custom_pids(NULL, 0);
+}
+
+static void test_multiframe_mode22(void) {
+    static char raw[1024];
+    uint8_t payload[128];
+    size_t len = mf_payload(payload, CODE_620101, 3, 0x3E);
+
+    init_parser();
+    mf_build(raw, payload, len, false);
+
+    size_t pid = set_block_pid("220101", "620101", 50);
+    parse_raw(raw);
+    check_block_value(pid, 50);
+
+    obd2_set_custom_pids(NULL, 0);
+}
+
+static void test_multiframe_padding(void) {
+    static char raw[1024];
+    uint8_t payload[128];
+    // 0x3C bytes: the last frame carries 5 real bytes and 2 bytes of AA padding
+    size_t len = mf_payload(payload, CODE_6101, 2, 0x3C);
+
+    init_parser();
+    mf_build(raw, payload, len, false);
+
+    // Last two data bytes (offsets 56, 57)
+    size_t pid = set_block_pid("2101", "6101", 56);
+    parse_raw(raw);
+    check_block_value(pid, 56);
+
+    // Offset 57 + 1 is padding beyond the declared length
+    set_block_pid("2101", "6101", 57);
+    parse_raw(raw);
+    CHECK(last_cb_index == pid, "block PID must still match");
+    CHECK_STR(last_cb_value, "ERR");
+
+    obd2_set_custom_pids(NULL, 0);
+}
+
+static void test_multiframe_sequence_wrap(void) {
+    static char raw[1024];
+    uint8_t payload[128];
+    // 127 bytes = 19 frames, frame numbers wrap F -> 0
+    size_t len = mf_payload(payload, CODE_6101, 2, 127);
+
+    init_parser();
+    mf_build(raw, payload, len, false);
+
+    size_t pid = set_block_pid("2101", "6101", 123);
+    parse_raw(raw);
+    check_block_value(pid, 123);
+
+    obd2_set_custom_pids(NULL, 0);
+}
+
+static void test_multiframe_rejects(void) {
+    static char raw[1024];
+    char frames[MF_MAX_FRAMES][64];
+    uint8_t payload[160];
+    size_t len = mf_payload(payload, CODE_6101, 2, 0x3E);
+    int n = mf_frames(frames, payload, len, false);   // 9 frames
+
+    init_parser();
+    set_block_pid("2101", "6101", 0);
+
+    const int missing[] = { 0, 1, 2, 4, 5, 6, 7, 8 };
+    mf_join(raw, len, false, frames, missing, 8);
+    parse_raw(raw);
+    CHECK(last_cb_index == SIZE_MAX, "a missing frame must not produce a value");
+
+    const int swapped[] = { 0, 1, 3, 2, 4, 5, 6, 7, 8 };
+    mf_join(raw, len, false, frames, swapped, 9);
+    parse_raw(raw);
+    CHECK(last_cb_index == SIZE_MAX, "frames out of order must not produce a value");
+
+    const int truncated[] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+    mf_join(raw, len, false, frames, truncated, n - 1);
+    parse_raw(raw);
+    CHECK(last_cb_index == SIZE_MAX, "fewer bytes than declared must not produce a value");
+
+    const int no_first[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    mf_join(raw, len, false, frames, no_first, 8);
+    parse_raw(raw);
+    CHECK(last_cb_index == SIZE_MAX, "frames without frame 0 must not produce a value");
+
+    // Over the 127-byte limit
+    len = mf_payload(payload, CODE_6101, 2, 128);
+    mf_build(raw, payload, len, false);
+    parse_raw(raw);
+    CHECK(last_cb_index == SIZE_MAX, "a block over the size limit must be rejected");
+
+    obd2_set_custom_pids(NULL, 0);
+}
+
+// Answers captured from obd2_emulator.py (BLOCK_PIDS): RPM 800 at data offsets 20-21,
+// coolant 70 C (raw 0x6E) at 45, battery 12.60 V (raw 0x04EC) at 56-57
+static void test_multiframe_emulator_capture(void) {
+    init_parser();
+
+    size_t pid = set_block_pid("2101", "6101", 20);
+    parse_raw("03E\r0:610100010203\r1:0405060708090A\r2:0B0C0D0E0F1011\r3:12130320161718\r"
+              "4:191A1B1C1D1E1F\r5:20212223242526\r6:2728292A2B2C6E\r7:2E2F3031323334\r"
+              "8:35363704EC3A3B\r>");
+    CHECK(last_cb_index == pid, "emulator 2101 block must match (got %zu)", last_cb_index);
+    CHECK_STR(last_cb_value, "800");
+
+    pid = set_block_pid("220101", "620101", 56);
+    obd2_track_elm327_command("ATS1");
+    parse_raw("03E\r0: 62 01 01 00 01 02\r1: 03 04 05 06 07 08 09\r2: 0A 0B 0C 0D 0E 0F 10\r"
+              "3: 11 12 13 03 20 16 17\r4: 18 19 1A 1B 1C 1D 1E\r5: 1F 20 21 22 23 24 25\r"
+              "6: 26 27 28 29 2A 2B 2C\r7: 6E 2E 2F 30 31 32 33\r8: 34 35 36 37 04 EC 3A\r>");
+    CHECK(last_cb_index == pid, "emulator 220101 block must match (got %zu)", last_cb_index);
+    CHECK_STR(last_cb_value, "1260");
+
+    obd2_set_custom_pids(NULL, 0);
+}
+
+static void test_multiline_single_frames(void) {
+    size_t rpm = obd2_find_pid_by_request("010C");
+
+    // Two ECUs answer a broadcast request: the first line wins
+    init_parser();
+    parse_raw("410C0FA0\r410C1000\r\r>");
+    CHECK(last_cb_index == rpm, "two-ECU answer must match RPM");
+    CHECK_STR(last_cb_value, "1000");
+
+    obd2_track_elm327_command("ATS1");
+    parse_raw("41 0C 0F A0 \r41 0C 10 00 \r\r>");
+    CHECK(last_cb_index == rpm, "two-ECU answer with spaces must match RPM");
+    CHECK_STR(last_cb_value, "1000");
+
+    // Echo on its own line
+    init_parser();
+    obd2_track_elm327_command("ATE1");
+    parse_raw("010C\r410C0FA0\r\r>");
+    CHECK(last_cb_index == rpm, "echoed request must be skipped (got %zu)", last_cb_index);
+    CHECK_STR(last_cb_value, "1000");
+
+    // Protocol search banner before the first answer
+    init_parser();
+    parse_raw("SEARCHING...\r410C0FA0\r\r>");
+    CHECK(last_cb_index == rpm, "SEARCHING banner must be skipped (got %zu)", last_cb_index);
+    CHECK_STR(last_cb_value, "1000");
+}
+
+// =============================================================================
 // Request scheduler - one ELM327 command in flight, ATSH acknowledged first
 // =============================================================================
 
@@ -651,6 +900,14 @@ int main(void) {
     test_support_bitmap_other_range();
     test_support_bitmap_rejects();
     test_support_bitmap_runtime_high_ranges();
+
+    test_multiframe_mode21();
+    test_multiframe_mode22();
+    test_multiframe_padding();
+    test_multiframe_sequence_wrap();
+    test_multiframe_rejects();
+    test_multiframe_emulator_capture();
+    test_multiline_single_frames();
 
     test_scheduler_default_header();
     test_scheduler_header_change();

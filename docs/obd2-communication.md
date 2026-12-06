@@ -302,18 +302,54 @@ Zakres bitmapy „PIDs supported” parser bierze z kodu odpowiedzi.
 1. **Wykrycie błędów** – jeśli odpowiedź zawiera `NO DATA`, `ERROR`, `UNABLE TO CONNECT`, `BUS INIT`,
    `CAN ERROR` lub `?` → callback z indeksem `SIZE_MAX`, nazwą `"Error"` i treścią odpowiedzi.
 2. **Pominięcie odpowiedzi informacyjnych** – `ELM327…`, krótkie `OK`, puste.
-3. **Normalizacja wg śledzonego stanu adaptera** (`parse_based_on_state`). `obd2_track_elm327_command()`
-   śledzi wysłane `ATZ/ATE/ATL/ATS/ATH/ATSP`, więc parser wie, czego się spodziewać:
-   - zamiana `\r`, `\n`, `>` na spacje,
-   - przy włączonym echu – usunięcie echa komendy,
-   - usunięcie spacji i zamiana na wielkie litery,
-   - usunięcie 5-znakowego nagłówka CAN (`7E8` + długość), jeśli występuje (`7E0–7EF`, `7DF`).
+3. **Złożenie odpowiedzi z linii** (`assemble_response`, wołane z `parse_based_on_state`). Odpowiedź
+   jest dzielona na linie po `\r`/`\n` (niezależnie od `ATL`); w każdej linii: usunięcie `>`, spacji,
+   wielkie litery, zdjęcie 5-znakowego nagłówka CAN (`7E8` + długość, zakres `7E0–7EF`, `7DF`).
+   Linie są klasyfikowane:
+   - **długość** – dokładnie 3 znaki hex (`03E`) – początek odpowiedzi wieloramkowej,
+   - **ramka** – `N:` + hex (`0:6101…`) – kolejna ramka ISO-TP,
+   - **pojedyncza** – reszta; liczy się pierwsza linia pasująca do `41/42/61/62…`, pozostałe (echo
+     komendy, `SEARCHING...`, odpowiedzi kolejnych ECU) są pomijane.
+
+   Wynik to jeden ciągły ciąg hex (szczegóły formatu wieloramkowego – sekcja 3.4.1). Brak odpowiedzi
+   albo uszkodzona odpowiedź wieloramkowa → callback `"Parse Error"`.
 4. **Podział**: początek musi pasować do `41xx`, `42xx`, `61xx` lub `62xxxx` → `pid_code`
    (4 znaki; dla trybu 22 – 6 znaków, bo identyfikator DID jest 2-bajtowy); reszta → `data_part`.
    Inaczej callback `"Parse Error"`.
 5. **Dopasowanie** `pid_code` do `response_pid` w tabeli (wbudowane + własne), bez rozróżniania wielkości liter.
 6. **Przeliczenie** – `parse_fn` albo uniwersalny wzór (`transform_pid_value`).
 7. Callback `response_callback(index, name, value)`; nieznany kod → `"Unknown PID"`.
+
+#### 3.4.1. Odpowiedzi wieloramkowe (ISO-TP)
+
+Bloki producenta (Kia/Hyundai `2101`, `220101`…) mają kilkadziesiąt bajtów i nie mieszczą się w jednej
+ramce CAN (7 bajtów danych). ELM327 przy `ATH0` i domyślnym `ATCAF1` (ustawienia firmware'u) wypisuje je
+tak (`ATS0`; przy `ATS1` bajty są rozdzielone spacjami):
+
+```
+03E                 ← długość całej odpowiedzi w bajtach (0x3E = 62)
+0:610100010203      ← ramka 0: 6 bajtów (kod odpowiedzi + pierwsze dane)
+1:0405060708090A    ← ramki 1…F, 0, 1…: po 7 bajtów
+…
+8:35363704EC3A3B    ← ostatnia ramka, dopełniona bajtami wypełnienia
+>
+```
+
+Parser skleja dane ramek w kolejności numerów (z kontrolą ciągłości, numer zawija się po `F`) i obcina
+wynik do zadeklarowanej długości (usuwa wypełnienie). `start_byte` liczy się od pierwszego bajtu po
+kodzie odpowiedzi (`6101` / `620101`) przez cały blok, bez względu na podział na ramki.
+
+Odpowiedź jest odrzucana (log `Multi-frame answer rejected`, callback `"Parse Error"`), gdy: brakuje
+ramki lub kolejność jest zła, nie ma ramki `0:`, danych jest mniej niż deklaruje linia długości, ramka
+zawiera znaki spoza hex albo całość przekracza 127 bajtów (`OBD2_MAX_MESSAGE_BYTES`). Brak linii
+długości jest tolerowany (wtedy bez obcinania wypełnienia).
+
+Nieobsługiwane: odpowiedzi wieloramkowe przy `ATH1` (ELM327 pokazuje wtedy surowe bajty PCI `10 3E`,
+`21`… zamiast `0:`, `1:`), odpowiedzi wieloliniowe K-Line/KWP2000.
+
+Emulator (`obd2_emulator.py`, `BLOCK_PIDS`) odpowiada w tym formacie na `2101` i `220101`: RPM na
+bajtach 20–21 (1 rpm/bit), temperatura płynu na bajcie 45 (raw − 40), napięcie akumulatora na
+bajtach 56–57 (0,01 V/bit); pozostałe bajty mają wartość równą swojemu przesunięciu.
 
 ### 3.5. Uniwersalny wzór przeliczenia
 
@@ -354,7 +390,8 @@ Brak wystarczającej liczby bajtów → `"ERR"`.
 | `parse_engine_percent_torque` | `0164` | Punkty momentu obrotowego |
 | `parse_auxiliary_io` | `0165` | Pomocnicze wejścia/wyjścia |
 
-`parse_tire_pressures` i `parse_dtc_list` są zdefiniowane, ale nie są przypięte do żadnego wpisu tabeli.
+`parse_dtc_list` jest zdefiniowane, ale nie jest przypięte do żadnego wpisu tabeli
+(martwe `parse_tire_pressures` usunięte 2026-12-06 – czytało zgadywane przesunięcia).
 
 ---
 
@@ -467,10 +504,13 @@ Poniższe obserwacje wynikają z lektury kodu – wymagają weryfikacji na sprz�
    Parsowanie odpowiedzi i callback do `main.c` nadal wykonują się w kontekście NimBLE.
 6. **Filtr RSSI wyłączony** w `is_potential_elm327_device()` – urządzenie połączy się z dowolnym
    adapterem o pasującej nazwie.
-7. **Odpowiedzi wieloramkowe / wiele ECU** nie są rozdzielane. Parser zamienia znaki końca linii (CR/LF)
-   na spacje i usuwa spacje, więc kilka linii odpowiedzi skleja się w jeden ciąg – `pid_code` pochodzi z pierwszej linii,
-   a `data_part` zawiera dane wszystkich linii. Przy wzorze uniwersalnym liczą się tylko pierwsze bajty,
-   ale parsery specjalne mogą dostać nadmiarowe dane.
+7. ~~**Odpowiedzi wieloramkowe / wiele ECU nie są rozdzielane.**~~ **Naprawione (2026-12-06).** Parser
+   zamieniał CR/LF na spacje tylko przy `ATL1` (firmware wysyła `ATL0`, więc `\r` zostawały w danych)
+   i sklejał wszystkie linie w jeden ciąg; odpowiedź wieloramkowa (`03E`, `0:…`) kończyła się
+   „Parse Error”. Teraz odpowiedź jest dzielona na linie i składana (sekcja 3.4.1); przy kilku ECU
+   liczy się pierwsza poprawna linia; echo i `SEARCHING...` są pomijane. Pokryte testami w
+   `test/host/test_obd2.c`. Pozostaje: przy `ATH0` nie da się wskazać, które ECU odpowiedziało –
+   PID-y producenta idą na adres fizyczny (`ATSH7E0`), więc odpowiada jeden sterownik.
 8. ~~**Bitmapy `0180`, `01A0`, `01C0`.**~~ **Naprawione (2026-12-05).** Baza zakresu była zapamiętywana
    w `obd2_send_pid()` tylko dla `0100–0160`, więc wyższe zakresy oznaczały PID-y z `01–20`. Teraz
    `obd2_parse_response()` wylicza bazę z dopasowanego kodu odpowiedzi (`41A0` → PID-y A1–C0) przed

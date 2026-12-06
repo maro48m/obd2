@@ -47,9 +47,14 @@ static elm327_config_t elm327_state = {
 static parse_stats_t parse_stats = {0};
 
 // Static buffers to avoid stack overflow
-static char g_working_buffer[512];
+static char g_line_buffer[512];     // raw response split into lines in place
+static char g_working_buffer[512];  // assembled answer as continuous hex
 static char g_pid_code[8];
 static char g_data_part[256];
+
+// Largest assembled answer (response code + data) the parser accepts, in bytes.
+// Keeps the data part, stored as hex text, within g_data_part.
+#define OBD2_MAX_MESSAGE_BYTES 127
 
 // Range base for parse_supported_pids(), which only receives the data bytes
 static uint8_t current_support_base_pid = 0;
@@ -546,6 +551,162 @@ static bool pid_code_equals(const char *code, const char *expected) {
     return *code == '\0' && *expected == '\0';
 }
 
+static bool is_hex_string(const char *s) {
+    if (*s == '\0') {
+        return false;
+    }
+    for (; *s; s++) {
+        if (!isxdigit((unsigned char)*s)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// "41XX" / "42XX" / "61XX" / "62XX..." - an answer to one of the supported modes.
+// Echoed requests (01/02/21/22...) and banners like "SEARCHING..." never match.
+static bool looks_like_response(const char *line) {
+    return strlen(line) >= 4 && is_hex_string(line) &&
+           (line[0] == '4' || line[0] == '6') && (line[1] == '1' || line[1] == '2');
+}
+
+// Drops spaces, tabs and the prompt and uppercases the line, in place
+static void normalize_line(char *line) {
+    char *w = line;
+    for (const char *r = line; *r; r++) {
+        if (*r == ' ' || *r == '\t' || *r == '>') {
+            continue;
+        }
+        *w++ = (char)toupper((unsigned char)*r);
+    }
+    *w = '\0';
+}
+
+// Removes an 11-bit CAN header (ID + length byte, 5 hex chars) from the start of a line
+static void strip_can_header(char *line) {
+    if (strlen(line) < 5) {
+        return;
+    }
+    unsigned int can_id, length;
+    if (sscanf(line, "%3X%2X", &can_id, &length) != 2 ||
+        !((can_id >= 0x7E0 && can_id <= 0x7EF) || can_id == 0x7DF)) {
+        return;
+    }
+    if (!elm327_state.headers_enabled) {
+        LOG_W(TAG, "    ⚠️ Headers disabled but found: ID=0x%03X, Length=0x%02X - removing", can_id, length);
+    }
+    memmove(line, line + 5, strlen(line + 5) + 1);
+}
+
+// Turns the raw ELM327 text into one continuous hex answer in g_working_buffer.
+//
+// Lines that are not part of an answer (echo, "SEARCHING...") are skipped. When
+// several ECUs answer a broadcast with single frames, the first answer wins (with
+// ATH0 there is no way to tell them apart). ISO-TP multi-frame answers, printed
+// by the ELM327 with ATCAF1/ATH0 as
+//     03E              <- total length in bytes
+//     0:6101FFFFFFFF   <- frame 0: 6 bytes
+//     1:FFFFFFFFFFFFFF <- frames 1..F, 0, 1...: 7 bytes each, the last one padded
+// are joined in sequence and cut to the declared length.
+//
+// Returns false when there is no answer or a multi-frame answer is incomplete
+// or malformed - a partial block would put values at wrong offsets.
+static bool assemble_response(const char *raw_response) {
+    strncpy(g_line_buffer, raw_response, sizeof(g_line_buffer) - 1);
+    g_line_buffer[sizeof(g_line_buffer) - 1] = '\0';
+    g_working_buffer[0] = '\0';
+
+    bool multiframe = false;
+    unsigned int declared_len = 0;   // bytes, 0 = no length line
+    unsigned int expected_seq = 0;
+    int frames = 0;
+    size_t assembled = 0;            // hex chars collected from frames
+    const char *single = NULL;
+    const char *error = NULL;
+
+    char *line = g_line_buffer;
+    while (line) {
+        char *end = strpbrk(line, "\r\n");
+        if (end) {
+            *end = '\0';
+        }
+        normalize_line(line);
+        strip_can_header(line);
+        size_t len = strlen(line);
+
+        if (len == 3 && is_hex_string(line)) {
+            multiframe = true;
+            if (declared_len == 0) {
+                sscanf(line, "%3X", &declared_len);
+            }
+        } else if (len >= 2 && line[1] == ':' && isxdigit((unsigned char)line[0])) {
+            multiframe = true;
+            unsigned int seq = isdigit((unsigned char)line[0]) ? (unsigned int)(line[0] - '0')
+                                                               : (unsigned int)(line[0] - 'A' + 10);
+            const char *payload = line + 2;
+            size_t payload_len = strlen(payload);
+
+            if (error) {
+                // Keep the first reason
+            } else if (seq != (expected_seq & 0xF)) {
+                error = (frames == 0) ? "first frame missing" : "frame out of sequence";
+            } else if (payload_len == 0 || (payload_len % 2) != 0 || !is_hex_string(payload)) {
+                error = "malformed frame";
+            } else if (assembled + payload_len >= sizeof(g_working_buffer)) {
+                error = "answer too long";
+            } else {
+                memcpy(g_working_buffer + assembled, payload, payload_len);
+                assembled += payload_len;
+                g_working_buffer[assembled] = '\0';
+                expected_seq++;
+                frames++;
+            }
+        } else if (!single && looks_like_response(line)) {
+            single = line;
+        } else if (len > 0) {
+            #if OBD2_VERBOSE_LOGS == 2
+            LOG_I(TAG, "    Skipping line: '%s'", line);
+            #endif
+        }
+
+        line = end ? end + 1 : NULL;
+    }
+
+    if (multiframe) {
+        if (!error && frames == 0) {
+            error = "no frames";
+        }
+        if (!error && declared_len > 0) {
+            if (declared_len > OBD2_MAX_MESSAGE_BYTES) {
+                error = "answer too long";
+            } else if (assembled < declared_len * 2) {
+                error = "fewer bytes than declared";
+            } else {
+                g_working_buffer[declared_len * 2] = '\0';   // drop padding
+            }
+        }
+        if (!error && declared_len == 0 && assembled > OBD2_MAX_MESSAGE_BYTES * 2) {
+            error = "answer too long";
+        }
+        if (error) {
+            LOG_W(TAG, "⚠️ Multi-frame answer rejected: %s (%d frames, %u bytes declared)",
+                  error, frames, declared_len);
+            g_working_buffer[0] = '\0';
+            return false;
+        }
+        #if OBD2_VERBOSE_LOGS == 2
+        LOG_I(TAG, "    Multi-frame answer: %d frames, %zu bytes", frames, strlen(g_working_buffer) / 2);
+        #endif
+        return true;
+    }
+
+    if (single) {
+        strcpy(g_working_buffer, single);   // same size as g_line_buffer
+        return true;
+    }
+    return false;
+}
+
 // STATE-AWARE PARSER: Parse based on known configuration
 static void parse_based_on_state(const char *raw_response, char *pid_code, char *data_part,
                                  size_t pid_size, size_t data_size) {
@@ -556,12 +717,8 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
     LOG_I(TAG, "  Raw response length: %zu", strlen(raw_response));
     #endif
     
-    // Use static buffer instead of stack allocation
-    strncpy(g_working_buffer, raw_response, sizeof(g_working_buffer) - 1);
-    g_working_buffer[sizeof(g_working_buffer) - 1] = '\0';
     #if OBD2_VERBOSE_LOGS > 0
-    
-    LOG_I(TAG, "  📥 Input: '%s'", g_working_buffer);
+    LOG_I(TAG, "  📥 Input: '%s'", raw_response);
     #if OBD2_VERBOSE_LOGS ==2
     LOG_I(TAG, "  📊 Current parser state:");
     LOG_I(TAG, "    Echo: %s", elm327_state.echo_enabled ? "ON" : "OFF");
@@ -572,208 +729,20 @@ static void parse_based_on_state(const char *raw_response, char *pid_code, char 
     LOG_I(TAG, "    State initialized: %s", elm327_state.initialized ? "YES" : "NO");
     #endif
     #endif
-    // Step 1: Remove line feeds if enabled
-    #if OBD2_VERBOSE_LOGS == 2
-    LOG_I(TAG, "  🔧 STEP 1: Line feed processing");
-    #endif
-    if (elm327_state.linefeeds_enabled) {
-        char *pos;
-        int removed = 0;
-        while ((pos = strchr(g_working_buffer, '\r')) != NULL) { *pos = ' '; removed++; }
-        while ((pos = strchr(g_working_buffer, '\n')) != NULL) { *pos = ' '; removed++; }
-        #if OBD2_VERBOSE_LOGS ==2
-        LOG_I(TAG, "    Line feeds enabled - removed %d LF characters", removed);
+    // Lines -> one continuous uppercase hex answer (echo, banners, extra ECUs
+    // and multi-frame framing removed) in g_working_buffer
+    if (!assemble_response(raw_response)) {
+        #if OBD2_VERBOSE_LOGS > 0
+        LOG_W(TAG, "    ❌ No usable answer in response");
         #endif
-    } else {
-        #if OBD2_VERBOSE_LOGS ==2
-        LOG_I(TAG, "    Line feeds disabled - no removal needed");
-        #endif
+        pid_code[0] = '\0';
+        data_part[0] = '\0';
+        return;
     }
-    #if OBD2_VERBOSE_LOGS ==2
-    LOG_I(TAG, "    After LF processing: '%s'", g_working_buffer);
-    #endif
 
-    // Step 2: Remove prompt character
-    #if OBD2_VERBOSE_LOGS ==2
-    LOG_I(TAG, "  🔧 STEP 2: Prompt character removal");
-    #endif
-
-    char *pos;
-    int prompts_removed = 0;
-    while ((pos = strchr(g_working_buffer, '>')) != NULL) { 
-        *pos = ' '; 
-        prompts_removed++; 
-    }
-    #if OBD2_VERBOSE_LOGS ==2
-    LOG_I(TAG, "    Removed %d prompt characters", prompts_removed);
-    LOG_I(TAG, "    After prompt removal: '%s'", g_working_buffer);
-    #endif
-
-    // Step 3: Remove echo if enabled
-    #if OBD2_VERBOSE_LOGS ==2
-    LOG_I(TAG, "  🔧 STEP 3: Echo removal processing");
-    #endif
-
-    if (elm327_state.echo_enabled) {
-        #if OBD2_VERBOSE_LOGS ==2
-        LOG_I(TAG, "    Echo enabled - checking for echo patterns");
-        #endif
-
-        // Check against all known PID requests
-        bool echo_found = false;
-        for (size_t i = 0; i < pid_table_size; i++) {
-            const pid_info_t *entry = pid_at(i);
-            if (!entry) continue;
-            const char *request = entry->request_pid;
-
-            // Check with spaces if spaces are enabled
-            if (elm327_state.spaces_enabled) {
-                char spaced_request[16];
-                if (strlen(request) == 4) {
-                    snprintf(spaced_request, sizeof(spaced_request), "%c%c %c%c", 
-                            request[0], request[1], request[2], request[3]);
-                    
-                    char *echo_pos = strstr(g_working_buffer, spaced_request);
-                    if (echo_pos) {
-                        size_t echo_len = strlen(spaced_request);
-                        memmove(echo_pos, echo_pos + echo_len, strlen(echo_pos + echo_len) + 1);
-                        #if OBD2_VERBOSE_LOGS ==2
-                        LOG_I(TAG, "    ✅ Removed spaced echo: '%s'", spaced_request);
-                        #endif
-                        echo_found = true;
-                        break;
-                    }
-                }
-            }
-            
-            // Check for non-spaced echo
-            char *echo_pos = strstr(g_working_buffer, request);
-            if (echo_pos) {
-                size_t echo_len = strlen(request);
-                memmove(echo_pos, echo_pos + echo_len, strlen(echo_pos + echo_len) + 1);
-                #if OBD2_VERBOSE_LOGS ==2
-                LOG_I(TAG, "    ✅ Removed echo: '%s'", request);
-                #endif
-                echo_found = true;
-                break;
-            }
-        }
-        #if OBD2_VERBOSE_LOGS == 2
-        if (!echo_found) {
-            LOG_I(TAG, "    No recognized echo pattern found");
-        }
-        #endif
-
-    } else {
-        #if OBD2_VERBOSE_LOGS == 2
-        LOG_I(TAG, "    Echo disabled - no echo removal");
-        #endif
-    }
+    // Extract PID and data
     #if OBD2_VERBOSE_LOGS == 2
-    LOG_I(TAG, "    After echo removal: '%s'", g_working_buffer);
-    #endif
-    
-    // Step 4: Handle spaces in response
-    #if OBD2_VERBOSE_LOGS == 2
-    LOG_I(TAG, "  🔧 STEP 4: Space processing");
-    #endif
-    if (elm327_state.spaces_enabled) {
-        #if OBD2_VERBOSE_LOGS == 2
-        LOG_I(TAG, "    Spaces enabled - normalizing by removing spaces");
-        #endif
-        
-        // Remove spaces to normalize - use static buffer to avoid stack allocation
-        static char no_spaces[512];
-        int write_pos = 0;
-        int spaces_removed = 0;
-        
-        for (int read_pos = 0; g_working_buffer[read_pos] && write_pos < sizeof(no_spaces) - 1; read_pos++) {
-            if (g_working_buffer[read_pos] != ' ') {
-                no_spaces[write_pos++] = toupper((unsigned char)g_working_buffer[read_pos]);
-            } else {
-                spaces_removed++;
-            }
-        }
-        no_spaces[write_pos] = '\0';
-        strcpy(g_working_buffer, no_spaces);
-        #if OBD2_VERBOSE_LOGS == 2
-        LOG_I(TAG, "    Removed %d spaces and converted to uppercase", spaces_removed);
-        #endif
-    } else {
-        #if OBD2_VERBOSE_LOGS == 2
-        LOG_I(TAG, "    Spaces disabled - just converting to uppercase");
-        #endif
-        for (int i = 0; g_working_buffer[i]; i++) {
-            g_working_buffer[i] = toupper((unsigned char)g_working_buffer[i]);
-        }
-    }
-    #if OBD2_VERBOSE_LOGS == 2
-    LOG_I(TAG, "    After space processing: '%s'", g_working_buffer);
-    #endif
-    
-    // Step 5: Handle CAN headers if enabled
-    #if OBD2_VERBOSE_LOGS == 2
-    LOG_I(TAG, "  🔧 STEP 5: CAN header processing");
-    #endif
-    if (elm327_state.headers_enabled) {
-        #if OBD2_VERBOSE_LOGS == 2
-        LOG_I(TAG, "    Headers enabled - checking for CAN header removal");
-        #endif
-        
-        if (strlen(g_working_buffer) >= 5) {
-            unsigned int can_id, length;
-            int parsed = sscanf(g_working_buffer, "%3X%2X", &can_id, &length);
-            
-            #if OBD2_VERBOSE_LOGS == 2
-            LOG_I(TAG, "    Header parse attempt: ID=0x%03X, Length=0x%02X, parsed=%d", 
-                     can_id, length, parsed);
-            #endif
-            
-            if (parsed == 2 && ((can_id >= 0x7E0 && can_id <= 0x7EF) || can_id == 0x7DF)) {
-                
-                memmove(g_working_buffer, g_working_buffer + 5, strlen(g_working_buffer) - 5 + 1);
-                #if OBD2_VERBOSE_LOGS == 2
-                LOG_I(TAG, "    ✅ Valid CAN header detected - removing 5 characters");
-                LOG_I(TAG, "    After header removal: '%s'", g_working_buffer);
-                #endif
-            } else {
-                #if OBD2_VERBOSE_LOGS == 2
-                LOG_I(TAG, "    No valid CAN header pattern found");
-                #endif
-            }
-        } else {
-            #if OBD2_VERBOSE_LOGS == 2
-            LOG_I(TAG, "    Response too short for CAN header");
-            #endif
-        }
-    } else {
-        #if OBD2_VERBOSE_LOGS == 2
-        LOG_I(TAG, "    Headers disabled - checking for unexpected headers");
-        #endif
-        
-        if (strlen(g_working_buffer) >= 5) {
-            unsigned int can_id, length;
-            int parsed = sscanf(g_working_buffer, "%3X%2X", &can_id, &length);
-            
-            if (parsed == 2 && ((can_id >= 0x7E0 && can_id <= 0x7EF) || can_id == 0x7DF)) {
-                LOG_W(TAG, "    ⚠️ UNEXPECTED CAN HEADER DETECTED!");
-                LOG_W(TAG, "    Headers disabled but found: ID=0x%03X, Length=0x%02X", can_id, length);
-                LOG_W(TAG, "    State tracking may be incorrect - forcing removal");
-                memmove(g_working_buffer, g_working_buffer + 5, strlen(g_working_buffer) - 5 + 1);
-                #if OBD2_VERBOSE_LOGS == 2
-                LOG_I(TAG, "    After forced header removal: '%s'", g_working_buffer);
-                #endif
-            } else {
-                #if OBD2_VERBOSE_LOGS == 2
-                LOG_I(TAG, "    No headers found (as expected)");
-                #endif
-            }
-        }
-    }
-    
-    // Step 6: Extract PID and data
-    #if OBD2_VERBOSE_LOGS == 2
-    LOG_I(TAG, "  🔧 STEP 6: PID and data extraction");
+    LOG_I(TAG, "  🔧 PID and data extraction");
     LOG_I(TAG, "    Final normalized response: '%s'", g_working_buffer);
     LOG_I(TAG, "    Response length: %zu", strlen(g_working_buffer));
     #endif
@@ -1388,6 +1357,7 @@ void clear_obd2_static_buffers(void) {
     // extern char g_data_part[256];
     
     // If you can't access them as extern, add this function inside obd2.c:
+    memset(g_line_buffer, 0, sizeof(g_line_buffer));
     memset(g_working_buffer, 0, sizeof(g_working_buffer));
     memset(g_pid_code, 0, sizeof(g_pid_code));
     memset(g_data_part, 0, sizeof(g_data_part));
@@ -1694,18 +1664,6 @@ static void parse_oxygen_sensor_lambda(const char *value, char *output, size_t o
         float lambda = ((lambda_high * 256) + lambda_low) / 32768.0f;
         float voltage = ((volt_high * 256) + volt_low) / 8192.0f;
         snprintf(output, output_size, "λ%.3f %.3fV", lambda, voltage);
-    } else {
-        snprintf(output, output_size, "Parse Error");
-    }
-}
-
-static void parse_tire_pressures(const char *value, char *output, size_t output_size) {
-    // Complex multi-token parsing for Hyundai/Kia tire pressure system
-    // This is a simplified version - full implementation would parse all 32 bytes
-    unsigned int fl, fr, rl, rr;
-    if (sscanf(value, "%*18s%2x%*6s%2x%*6s%2x%*6s%2x", &fl, &fr, &rl, &rr) == 4) {
-        snprintf(output, output_size, "FL:%.1f FR:%.1f RL:%.1f RR:%.1f", 
-                 fl/5.0f, fr/5.0f, rl/5.0f, rr/5.0f);
     } else {
         snprintf(output, output_size, "Parse Error");
     }
