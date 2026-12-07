@@ -40,6 +40,19 @@ size_t obd2_get_pid_count(void);
 size_t obd2_get_builtin_pid_count(void);
 
 /**
+ * @brief Translate a table index saved with an older built-in table
+ *
+ * Built-in entries are only ever added or removed at the end of the table, so
+ * indices below both counts are unchanged, indices of removed built-ins have no
+ * equivalent and custom PIDs move by the difference in the built-in count.
+ *
+ * @param index               Index saved in the configuration
+ * @param saved_builtin_count Built-in count when the index was saved
+ * @return Index in the current table, or SIZE_MAX if the built-in PID was removed
+ */
+size_t obd2_migrate_pid_index(size_t index, size_t saved_builtin_count);
+
+/**
  * @brief Register the user-defined PIDs with the OBD2 module
  *
  * Appends the given entries after the built-in table so they can be requested

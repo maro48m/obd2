@@ -47,6 +47,15 @@ static config_manager_t g_config_manager = {
 // act on it: it sends the revision it loaded and stale requests are refused.
 static uint32_t s_custom_pids_rev = 0;
 
+// Display list entries store raw table indices, which depend on the size of the
+// built-in table. Files saved before "builtin_pid_count" was written come from
+// the 176-entry table (which still had 11 unverified Kia PIDs at its end).
+#define BUILTIN_PID_COUNT_LEGACY 176
+
+// Set when the loaded display list was translated to the current table, so
+// config_load() writes the migrated indices back
+static bool s_pid_indices_migrated = false;
+
 // Guards the PID display list against concurrent access: the HTTP server task
 // rewrites it while obd2_task and display_task read it.
 static SemaphoreHandle_t s_config_mutex = NULL;
@@ -165,7 +174,15 @@ esp_err_t config_load(void) {
     
     LOG_I(TAG, "✅ Configuration loaded successfully");
     config_print_current();
-    
+
+    if (s_pid_indices_migrated) {
+        s_pid_indices_migrated = false;
+        if (config_save() != ESP_OK) {
+            // Not fatal: the file keeps its old count and is migrated again next boot
+            LOG_E(TAG, "❌ Failed to save migrated PID indices");
+        }
+    }
+
     return ESP_OK;
 }
 
@@ -702,6 +719,9 @@ static cJSON* device_config_to_json(const device_config_t* config) {
         
         // Add active PID index
         cJSON_AddNumberToObject(pid_config, "active_pid_index", g_config_manager.active_pid_index);
+
+        // Table layout the pid_index values refer to (see BUILTIN_PID_COUNT_LEGACY)
+        cJSON_AddNumberToObject(pid_config, "builtin_pid_count", (double)obd2_get_builtin_pid_count());
         
         // Add PID config to main JSON
         cJSON_AddItemToObject(json, "pid_config", pid_config);
@@ -932,6 +952,42 @@ static pid_display_type_t config_pid_display_type_from_string(const char* type_s
 }
 
 
+/**
+ * @brief Translate the loaded display list to the current built-in table
+ *
+ * Entries showing a built-in PID that no longer exists are dropped; the active
+ * position stays on the same PID where possible.
+ */
+static void migrate_display_list(config_manager_t* config, size_t saved_builtin_count) {
+    LOG_W(TAG, "⚠️ Built-in PID table changed (%u -> %u entries) - migrating display list",
+          (unsigned)saved_builtin_count, (unsigned)obd2_get_builtin_pid_count());
+
+    uint8_t old_count = config->display_list_count;
+    uint8_t active = config->active_pid_index;
+    uint8_t kept = 0;
+    for (uint8_t i = 0; i < old_count; i++) {
+        pid_display_config_t item = config->display_list[i];
+        size_t index = obd2_migrate_pid_index(item.pid_table_index, saved_builtin_count);
+        if (index == SIZE_MAX || index > UINT16_MAX) {
+            LOG_W(TAG, "⚠️ Display position %u: built-in PID #%u was removed - dropped",
+                  (unsigned)i, (unsigned)item.pid_table_index);
+            if (i < config->active_pid_index && active > 0) {
+                active--;   // Keep the active position on the same PID
+            }
+            continue;
+        }
+        item.pid_table_index = (uint16_t)index;
+        config->display_list[kept++] = item;
+    }
+    for (uint8_t i = kept; i < old_count; i++) {
+        memset(&config->display_list[i], 0, sizeof(pid_display_config_t));
+    }
+    config->display_list_count = kept;
+    config->active_pid_index = (active < kept) ? active : 0;
+
+    s_pid_indices_migrated = true;
+}
+
 static esp_err_t load_pid_config_from_json(const cJSON* pid_config, config_manager_t* config) {
     if (!pid_config || !config) return ESP_ERR_INVALID_ARG;
     const cJSON* item;
@@ -1076,7 +1132,16 @@ static esp_err_t load_pid_config_from_json(const cJSON* pid_config, config_manag
     if ((item = cJSON_GetObjectItem(pid_config, "active_pid_index")) && cJSON_IsNumber(item)) {
         config->active_pid_index = item->valueint;
     }
-    
+
+    size_t saved_builtin_count = BUILTIN_PID_COUNT_LEGACY;
+    if ((item = cJSON_GetObjectItem(pid_config, "builtin_pid_count")) && cJSON_IsNumber(item) &&
+        item->valuedouble >= 0) {
+        saved_builtin_count = (size_t)item->valuedouble;
+    }
+    if (saved_builtin_count != obd2_get_builtin_pid_count()) {
+        migrate_display_list(config, saved_builtin_count);
+    }
+
     return ESP_OK;
 }
 

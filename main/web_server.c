@@ -1277,6 +1277,25 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "<div id=\"app\"></div>\n"
 "</div>\n"
 "<script>\n"
+"// Custom PID templates, only from documented sources. Start bytes count from\n"
+"// the first data byte after the response code (Torque letter A = 0).\n"
+"// Source: github.com/JejuSoul/OBD-PIDs-for-HKMC-EVs, 003_Kona&Niro_EV_BMS.csv\n"
+"const KONA_NIRO_SOURCE = 'Hyundai Kona EV / Kia Niro EV 64 kWh, BMS 7E4 (JejuSoul/OBD-PIDs-for-HKMC-EVs). Unverified on other models and BMS software versions - check before saving.';\n"
+"const PID_TEMPLATES = [\n"
+"{ name: 'Kona/Niro EV SOC BMS', pid: '220101', header: '7E4', unit: '%', start: 4, bytes: 1, signed: false, mask: '', scale: 0.5, min: 0, max: 100, dec: 1, source: KONA_NIRO_SOURCE },\n"
+"{ name: 'Kona/Niro EV Batt Current', pid: '220101', header: '7E4', unit: 'A', start: 10, bytes: 2, signed: true, mask: '', scale: 0.1, min: -230, max: 230, dec: 1, source: KONA_NIRO_SOURCE },\n"
+"{ name: 'Kona/Niro EV Batt Voltage', pid: '220101', header: '7E4', unit: 'V', start: 12, bytes: 2, signed: false, mask: '', scale: 0.1, min: 250, max: 420, dec: 1, source: KONA_NIRO_SOURCE },\n"
+"{ name: 'Kona/Niro EV Batt Max Temp', pid: '220101', header: '7E4', unit: '°C', start: 14, bytes: 1, signed: true, mask: '', scale: 1, min: -40, max: 80, dec: 0, source: KONA_NIRO_SOURCE },\n"
+"{ name: 'Kona/Niro EV Batt Min Temp', pid: '220101', header: '7E4', unit: '°C', start: 15, bytes: 1, signed: true, mask: '', scale: 1, min: -40, max: 80, dec: 0, source: KONA_NIRO_SOURCE },\n"
+"{ name: 'Kona/Niro EV Batt Inlet Temp', pid: '220101', header: '7E4', unit: '°C', start: 22, bytes: 1, signed: true, mask: '', scale: 1, min: -40, max: 80, dec: 0, source: KONA_NIRO_SOURCE },\n"
+"{ name: 'Kona/Niro EV Max Cell Voltage', pid: '220101', header: '7E4', unit: 'V', start: 23, bytes: 1, signed: false, mask: '', scale: 0.02, min: 2.8, max: 4.2, dec: 2, source: KONA_NIRO_SOURCE },\n"
+"{ name: 'Kona/Niro EV Min Cell Voltage', pid: '220101', header: '7E4', unit: 'V', start: 25, bytes: 1, signed: false, mask: '', scale: 0.02, min: 2.8, max: 4.2, dec: 2, source: KONA_NIRO_SOURCE },\n"
+"{ name: 'Kona/Niro EV Aux Battery 12V', pid: '220101', header: '7E4', unit: 'V', start: 29, bytes: 1, signed: false, mask: '', scale: 0.1, min: 10, max: 15, dec: 1, source: KONA_NIRO_SOURCE },\n"
+"{ name: 'Kona/Niro EV HV Charging', pid: '220101', header: '7E4', unit: '', start: 9, bytes: 1, signed: false, mask: '0x80', scale: 1, min: 0, max: 1, dec: 0, source: KONA_NIRO_SOURCE },\n"
+"{ name: 'Kona/Niro EV SOC Display', pid: '220105', header: '7E4', unit: '%', start: 31, bytes: 1, signed: false, mask: '', scale: 0.5, min: 0, max: 100, dec: 1, source: KONA_NIRO_SOURCE },\n"
+"{ name: 'Kona/Niro EV SOH', pid: '220105', header: '7E4', unit: '%', start: 25, bytes: 2, signed: false, mask: '', scale: 0.1, min: 0, max: 100, dec: 1, source: KONA_NIRO_SOURCE }\n"
+"];\n"
+"\n"
 "class ConfigApp {\n"
 "constructor() {\n"
 "this.state = {\n"
@@ -1913,6 +1932,17 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `<form id=\"customPidForm\" onsubmit=\"return configApp.handleCustomPidSubmit(event)\">`;\n"
 "\n"
 "html += `<div class=\"form-section\">`;\n"
+"html += `<h4>📦 Template (optional)</h4>`;\n"
+"html += `<div class=\"form-group\">`;\n"
+"html += `<select onchange=\"configApp.applyPidTemplate(this.value)\">`;\n"
+"html += `<option value=\"\">None - fill in manually</option>`;\n"
+"PID_TEMPLATES.forEach((t, i) => { html += `<option value=\"${i}\">${t.name} (${t.pid})</option>`; });\n"
+"html += `</select>`;\n"
+"html += `<small id=\"pidTemplateSource\">Fills in the form; nothing is saved until you press Create.</small>`;\n"
+"html += `</div>`;\n"
+"html += `</div>`;\n"
+"\n"
+"html += `<div class=\"form-section\">`;\n"
 "html += `<h4>📋 Basic Information</h4>`;\n"
 "\n"
 "html += `<div class=\"form-group\">`;\n"
@@ -2184,6 +2214,28 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "this.state.showNewCustom = false;\n"
 "this.state.editingCustomPid = null;\n"
 "this.render();\n"
+"}\n"
+"\n"
+"// Fills the add form from PID_TEMPLATES; the user still reviews and submits\n"
+"applyPidTemplate(index) {\n"
+"const form = document.getElementById('customPidForm');\n"
+"const source = document.getElementById('pidTemplateSource');\n"
+"const t = PID_TEMPLATES[parseInt(index)];\n"
+"if (!form || !t) {\n"
+"if (source) source.textContent = 'Fills in the form; nothing is saved until you press Create.';\n"
+"return;\n"
+"}\n"
+"const values = {\n"
+"pidCode: t.pid, name: t.name, unit: t.unit, responsePid: '', header: t.header,\n"
+"dataBytes: t.bytes, startByte: t.start, bitMask: t.mask,\n"
+"preOffset: 0, scale: t.scale, postOffset: 0, labelScaleFactor: 1,\n"
+"minValue: t.min, maxValue: t.max, decimalPlaces: t.dec\n"
+"};\n"
+"for (const [field, value] of Object.entries(values)) {\n"
+"if (form.elements[field]) form.elements[field].value = value;\n"
+"}\n"
+"if (form.elements.isSigned) form.elements.isSigned.checked = t.signed;\n"
+"if (source) source.textContent = t.source;\n"
 "}\n"
 "\n"
 "renderLayoutFields(pid) {\n"
@@ -2929,7 +2981,7 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
             bool isCustom = obd2_is_pid_custom(i);
             cJSON_AddBoolToObject(pid_obj, "isCustom", isCustom);
             if (isCustom) {
-                // Layout fields only for custom PIDs - keeps the 176-entry
+                // Layout fields only for custom PIDs - keeps the 165-entry
                 // response small while the WiFi AP squeezes the heap
                 cJSON_AddNumberToObject(pid_obj, "startByte", pid->start_byte);
                 cJSON_AddBoolToObject(pid_obj, "isSigned", pid->is_signed);
@@ -2950,7 +3002,7 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
     cJSON_AddNumberToObject(response, "listedPids", listed_count);
     cJSON_AddNumberToObject(response, "customRev", custom_rev);
 
-    // Unformatted output roughly halves the payload for a 176-entry table
+    // Unformatted output roughly halves the payload for a 165-entry table
     char *json_string = cJSON_PrintUnformatted(response);
     cJSON_Delete(response);
     

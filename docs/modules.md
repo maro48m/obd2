@@ -7,7 +7,7 @@ Wszystkie pliki znajdują się w `main/`. Liczby linii są przybliżone (stan 20
 | `main.c` / `main.h` | ~1950 | aplikacja | `app_main`, taski, wyświetlacz i dotyk, WiFi AP, tryb demo, kolejka UI |
 | `ble.c` / `ble.h` | ~2700 | transport | NimBLE central: skanowanie, łączenie, GATT discovery, subskrypcje |
 | `elm327.c` / `elm327.h` | ~1800 | protokół | Maszyna stanów ELM327, smart detection, inicjalizacja, bufory odpowiedzi |
-| `obd2.c` / `obd2.h` | ~1970 | protokół | Tabela 176 PID, nagłówki CAN, parser odpowiedzi, przeliczanie wartości |
+| `obd2.c` / `obd2.h` | ~1970 | protokół | Tabela 165 PID (tryb 01), nagłówki CAN, parser odpowiedzi, przeliczanie wartości |
 | `config.c` / `config.h` | ~1590 | dane | Konfiguracja JSON w SPIFFS, lista wyświetlania, własne PID-y |
 | `web_server.c` / `web_server.h` | ~3460 | prezentacja | HTTP API + osadzona strona konfiguracyjna |
 | `logger.c` / `logger.h` | ~520 | dane | Logowanie odczytów do CSV w SPIFFS |
@@ -158,7 +158,7 @@ nie zwalnia; `elm327_disconnect()` tylko zeruje wskaźnik.
 | Grupa | Funkcje |
 |-------|---------|
 | Inicjalizacja | `obd2_init(callback)` |
-| Tabela PID | `obd2_get_pid_count`, `obd2_get_builtin_pid_count`, `obd2_get_pid_info`, `obd2_set_custom_pids`, `obd2_find_pid_by_request`, `obd2_is_pid_supported`, `obd2_is_pid_custom`, `obd2_get_supported_pid_count` |
+| Tabela PID | `obd2_get_pid_count`, `obd2_get_builtin_pid_count`, `obd2_migrate_pid_index`, `obd2_get_pid_info`, `obd2_set_custom_pids`, `obd2_find_pid_by_request`, `obd2_is_pid_supported`, `obd2_is_pid_custom`, `obd2_get_supported_pid_count` |
 | Wysyłanie (planista) | `obd2_request_pid` (ATSH → OK → PID, slot „następne żądanie”) |
 | Zakończenie komendy (woła `elm327.c`) | `obd2_on_command_complete`, `obd2_on_command_timeout`, `obd2_on_link_reset` |
 | Nagłówki CAN | `obd2_get_current_header`, `obd2_init_header_state` |
@@ -172,13 +172,16 @@ stosu hosta NimBLE – parser **nie jest reentrantny**.
 
 ### Jak dodać nowy wbudowany PID
 
-1. Dopisz wiersz w `pid_table[]` (`obd2.c`) – kolejność pól jak w komentarzu nad tabelą.
-2. Dla PID-u producenta ustaw `header` (np. `"7E0"`).
-3. Jeśli wartość nie da się wyrazić wzorem `(raw + pre) × scale + post`, napisz `parse_xxx()` i podaj ją jako `parse_fn`.
-4. Ustaw `min/max_value` oraz `label_scale_factor` / `needle_scale_factor` dla zegara (`needle_scale × max` musi być liczbą całkowitą o rozsądnym zakresie).
-5. Uwaga: dodanie wpisu **przesuwa indeksy** kolejnych PID-ów i własnych PID-ów, a `display_list` w konfiguracji
-   przechowuje indeksy – istniejące konfiguracje mogą wskazywać na inne PID-y. Bezpieczniej dopisywać na końcu tabeli.
-6. Dodaj obsługę PID-u w emulatorze, aby przetestować go w trybie demo.
+Tabela wbudowana zawiera tylko PID-y trybu 01. PID-y producenta (tryby 21/22) dodaje się jako własne,
+ewentualnie z szablonem na stronie www (`PID_TEMPLATES` w `web_server.c`, tylko z udokumentowanych źródeł).
+
+1. Dopisz wiersz **na końcu** `pid_table[]` (`obd2.c`) – kolejność pól jak w komentarzu nad tabelą.
+   `display_list` w konfiguracji przechowuje indeksy. Migracja (`obd2_migrate_pid_index()`) zakłada, że wpisy
+   wbudowane dodaje się i usuwa tylko na końcu tabeli. Wstawienie w środek przesunie zapisane indeksy na inne PID-y.
+2. Jeśli wartość nie da się wyrazić wzorem `(raw + pre) × scale + post`, napisz `parse_xxx()` i podaj ją jako `parse_fn`.
+3. Ustaw `min/max_value` oraz `label_scale_factor` / `needle_scale_factor` dla zegara (`needle_scale × max` musi być liczbą całkowitą o rozsądnym zakresie).
+4. Zaktualizuj oczekiwaną liczbę wpisów w `test_builtin_table_is_mode01_only()` (`test/host/test_obd2.c`).
+5. Dodaj obsługę PID-u w emulatorze, aby przetestować go w trybie demo.
 
 ---
 

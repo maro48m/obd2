@@ -22,11 +22,17 @@ Proponowana kolejność: 1 → 2 → 3 (weryfikacja na aucie), reszta wg potrzeb
    - Brak masek bitowych (stany typu sprężarka A/C wł./wył.).
    - Jedno żądanie = jedna wartość – kilka parametrów z tego samego bloku to kilka odczytów całego bloku.
 
-3. **Wbudowane PID-y Kia niezweryfikowane** (`obd2.c:286-300`, Ceed 2014: `2105`, `2106`, `2111`…)
-   - Oznaczone „verify with actual vehicle”; Kia/Hyundai benzyna w trybie 21 zwraca bloki
-     (`2101`, `2102`…), nie pojedyncze wartości.
-   - Zweryfikować na aucie lub zastąpić danymi ze znanych źródeł (otwarte bazy PID-ów Torque,
-     EVNotify, OVMS – Ioniq/Kona/Niro).
+3. ~~**Wbudowane PID-y Kia niezweryfikowane**~~ **Zrobione (2026-12-07)**: 11 wpisów usuniętych (tabela =
+   165 PID-ów trybu 01) z migracją indeksów listy wyświetlania. Na stronie www są szablony EV Kona/Niro
+   (BMS `7E4`, źródło JejuSoul). Szczegóły w `docs/plans/kia-builtin-pids/tasks.md`. Do sprawdzenia ręcznie:
+   migracja na Ceedzie, szablony na emulatorze.
+   - **Ceed 1.4 benzyna** – nie ma publicznej listy PID-ów silnika. Trzeba je ustalić na aucie:
+     1. Dodać własny PID `2101` (nagłówek `7E0`, 1 bajt, `startByte` 0) i włączyć logger.
+     2. W `raw_response` w CSV jest cały blok. Porównać bajty przy zmianie warunków (bieg jałowy/gaz,
+        zimny/ciepły silnik).
+     3. Dla zidentyfikowanych pól dodać własne PID-y z odpowiednim `startByte`.
+     4. To samo dla `2102`…`2105`.
+     5. Opisane pola można dopisać jako szablon `PID_TEMPLATES`.
 
 4. **Adresy ECU spoza 7E0–7E7**
    - BMS (`7E4`) i sterownik hybrydy/napędu elektrycznego (`7E2`) – samo `ATSH` powinno wystarczyć.

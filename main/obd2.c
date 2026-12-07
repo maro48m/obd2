@@ -291,24 +291,11 @@ static pid_info_t pid_table[] = {
     {"Odometer",                 "01A6", "41A6", "km",    NULL, 4, 0, 0, 0.1, 0, 1, NULL, false, 0, 429496729.5, 0.000001, 0.00001, false, 0},
     {"PIDs Supported C1-E0",     "01C0", "41C0", "",      NULL, 4, 0, 0, 0, 0, 0, parse_supported_pids, true, 0, 0, 1.0, 1.0, false, 0},
 
-    // ==================== COMMON MANUFACTURER-SPECIFIC EXAMPLES ====================
-    // Note: Add manufacturer-specific PIDs here as needed
-    // Example Kia/Hyundai PIDs:
-    {"Transmission Temp",        "21A0", "61A0", "°F",    "7E1", 1, 0, 0, 0.75, -48, 1, NULL, false, -48, 144, 1.0, 1.0, false, 0},    // -48°F to 144°F
-    {"Oil Temperature",          "2180", "6180", "°C",    "7E0", 1, 0, 0, 1, -40, 0, NULL, false, -40, 215, 1.0, 1.0, false, 0},       // -40°C to 215°C
-
-    // ==================== KIA CEED 2014 1.4L PETROL SPECIFIC PIDs ====================
-    // Manufacturer-specific PIDs for Kia Ceed JD 2014 with 1.4L Gamma petrol engine
-    // Mode 22 PIDs - verify with actual vehicle
-    {"CVVT Oil Temp",            "22E001", "62E001", "°C", "7E0", 1, 0, -48, 0.75, 0, 0, NULL, false, -40, 150, 1.0, 1.0, false, 0},   // Engine CVVT oil temperature
-    {"Battery Voltage",          "2105", "6105", "V",     "7E0", 1, 0, 0, 0.1, 0, 1, NULL, false, 8, 16, 1.0, 1.0, false, 0},          // 12V system voltage
-    {"Fuel Level",               "2106", "6106", "L",     "7E0", 1, 0, 0, 0.5, 0, 0, NULL, false, 0, 50, 1.0, 1.0, false, 0},          // ~50L tank capacity
-    {"Knock Retard Cyl1",        "2111", "6111", "°",     "7E0", 1, 0, 0, 0.5, 0, 1, NULL, false, 0, 25, 1.0, 1.0, false, 0},          // Knock retard cylinder 1
-    {"Knock Retard Cyl2",        "2112", "6112", "°",     "7E0", 1, 0, 0, 0.5, 0, 1, NULL, false, 0, 25, 1.0, 1.0, false, 0},          // Knock retard cylinder 2
-    {"Knock Retard Cyl3",        "2113", "6113", "°",     "7E0", 1, 0, 0, 0.5, 0, 1, NULL, false, 0, 25, 1.0, 1.0, false, 0},          // Knock retard cylinder 3
-    {"Knock Retard Cyl4",        "2114", "6114", "°",     "7E0", 1, 0, 0, 0.5, 0, 1, NULL, false, 0, 25, 1.0, 1.0, false, 0},          // Knock retard cylinder 4
-    {"Fuel Injector PW",         "2120", "6120", "ms",    "7E0", 2, 0, 0, 0.01, 0, 2, NULL, false, 0, 25, 1.0, 1.0, false, 0},         // Fuel injector pulse width
-    {"Fuel Injector Duty",       "2121", "6121", "%",     "7E0", 1, 0, 0, 0.5, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},         // Fuel injector duty cycle
+    // Manufacturer PIDs (Mode 21/22) are not built in: their data blocks differ
+    // between models and ECU software versions. Users define them as custom PIDs
+    // (the web UI offers templates from documented sources).
+    // Removing entries changes builtin_pid_count - config.c migrates the saved
+    // display list (see BUILTIN_PID_COUNT_LEGACY there).
 
     // ==================== END OF TABLE ====================
 };
@@ -363,6 +350,15 @@ esp_err_t obd2_set_custom_pids(const custom_pid_entry_t *entries, size_t count) 
 
 size_t obd2_get_builtin_pid_count(void) {
     return builtin_pid_count;
+}
+
+size_t obd2_migrate_pid_index(size_t index, size_t saved_builtin_count) {
+    if (index < saved_builtin_count) {
+        // Built-in PID: kept if it is still in the (possibly shorter) table
+        return (index < builtin_pid_count) ? index : SIZE_MAX;
+    }
+    // Custom PID: follows the end of the built-in table
+    return index - saved_builtin_count + builtin_pid_count;
 }
 
 // Helper function to log hex data

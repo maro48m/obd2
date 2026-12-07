@@ -37,7 +37,8 @@
         "label_scale_factor": 1, "needle_scale_factor": 1, "is_supported": true
       }
     ],
-    "active_pid_index": 0
+    "active_pid_index": 0,
+    "builtin_pid_count": 165
   }
 }
 ```
@@ -52,6 +53,7 @@
 | `display_list[].display_type` | `gauge`, `numeric`, `bar` |
 | `display_list[].update_interval` | Odstęp między żądaniami w ms (0 → 3000 ms w `obd2_task`) |
 | `active_pid_index` | Pozycja na `display_list` aktualnie wyświetlana (zmieniana swipe'em) |
+| `builtin_pid_count` | Liczba wpisów wbudowanych, do której odnoszą się `pid_index` (brak = 176, tabela sprzed 2026-12-07) |
 | `custom_pids[].data_bytes` | Szerokość pola 1–4 bajty (big-endian) |
 | `custom_pids[].start_byte` | Przesunięcie pola w danych odpowiedzi (0 = pierwszy bajt po kodzie odpowiedzi) |
 | `custom_pids[].is_signed` | Pole w kodzie U2 (szerokość = bity maski albo `data_bytes × 8`) |
@@ -62,6 +64,18 @@
 (cJSON nasyca `valueint` do `INT_MAX`, co zepsułoby np. `0x80000000`).
 
 Limity: `MAX_PID_LIST_SIZE = 5` pozycji wyświetlania, `MAX_CUSTOM_PIDS = 20` własnych PID-ów.
+
+**Migracja indeksów** (`migrate_display_list()`, `obd2_migrate_pid_index()`): `pid_index` to surowy
+indeks tabeli, a indeksy własnych PID-ów zaczynają się za wbudowanymi. Gdy zapisany `builtin_pid_count`
+różni się od bieżącego (np. 176 → 165 po usunięciu niezweryfikowanych PID-ów Kia), przy wczytaniu:
+
+- indeks wbudowanego PID-u poniżej obu liczb – bez zmian (wpisy wbudowane dodaje się i usuwa tylko na
+  końcu tabeli),
+- indeks usuniętego wbudowanego PID-u – pozycja listy wyświetlania jest usuwana (`LOG_W`),
+- indeks własnego PID-u – przesunięty o różnicę liczby wbudowanych,
+- `active_pid_index` zostaje na tym samym PID-ie, jeśli ten jest nadal na liście,
+- po udanym wczytaniu `config_load()` zapisuje plik z nowym `builtin_pid_count` (przy błędzie zapisu
+  migracja powtórzy się przy następnym starcie).
 
 ### 1.3. Własne PID-y – wiązanie wskaźników
 
@@ -193,6 +207,29 @@ Pola układu własnego PID-u w API: `dataBytes` 1–4, `startByte` liczba całko
 bool, `bitMask` liczba (0..4294967295) albo string hex (`"0x08"`, `"08"`, `""` = brak maski,
 maks. 8 cyfr). Strona trzyma maskę jako `Number` i pokazuje ją jako tekst hex (bez operatorów
 bitowych JS, które obcinają do int32). Wzór w UI: `((signed(NB@S & 0xM) + pre) × scale + post) × label`.
+
+**Szablony własnych PID-ów** (`PID_TEMPLATES` w JS strony): lista „Template” w formularzu dodawania
+wypełnia pola formularza, ale niczego nie zapisuje. Użytkownik sprawdza wartości i zatwierdza je
+przyciskiem Create. Pod listą widać źródło wybranego szablonu. Szablony pochodzą tylko z udokumentowanych
+źródeł; obecnie jest to Hyundai Kona EV / Kia Niro EV 64 kWh, BMS `7E4`, plik
+`003_Kona&Niro_EV_BMS.csv` z repozytorium JejuSoul/OBD-PIDs-for-HKMC-EVs:
+
+| Szablon | Żądanie | `startByte` | Bajty | Znak / maska | Skala | Jednostka |
+|---------|---------|-------------|-------|--------------|-------|-----------|
+| SOC BMS | `220101` | 4 | 1 | – | 0,5 | % |
+| Batt Current | `220101` | 10 | 2 | signed | 0,1 | A |
+| Batt Voltage | `220101` | 12 | 2 | – | 0,1 | V |
+| Batt Max / Min Temp | `220101` | 14 / 15 | 1 | signed | 1 | °C |
+| Batt Inlet Temp | `220101` | 22 | 1 | signed | 1 | °C |
+| Max / Min Cell Voltage | `220101` | 23 / 25 | 1 | – | 0,02 | V |
+| Aux Battery 12V | `220101` | 29 | 1 | – | 0,1 | V |
+| HV Charging | `220101` | 9 | 1 | maska `0x80` | 1 | 0/1 |
+| SOC Display | `220105` | 31 | 1 | – | 0,5 | % |
+| SOH | `220105` | 25 | 2 | – | 0,1 | % |
+
+Litery Torque (`A`, `B`, … `Z`, `AA`…) to kolejne bajty po kodzie odpowiedzi, więc `start_byte` =
+pozycja litery licząc od `A` = 0. Zawartość bloków może się różnić między wersjami oprogramowania BMS
+(np. część pól z `220101` przeniesiona do `220105`).
 
 > Tabela endpointów w `CLAUDE.md` (np. `/api/pids/supported`, `/api/device/clear`) nie odpowiada
 > aktualnym ścieżkom – właściwe są te powyżej (z `web_server_start()`).

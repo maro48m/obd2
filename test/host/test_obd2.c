@@ -507,18 +507,41 @@ static void test_parse_mode01(void) {
     CHECK_STR(last_cb_value, "1000");
 }
 
-static void test_parse_mode22_builtin(void) {
-    init_parser();
+static void test_builtin_table_is_mode01_only(void) {
+    // Manufacturer PIDs are custom-only; the removed Kia entries must stay gone
+    size_t builtin = obd2_get_builtin_pid_count();
+    CHECK(builtin == 165, "built-in table must hold the 165 Mode 01 PIDs, got %zu", builtin);
+    for (size_t i = 0; i < builtin; i++) {
+        pid_info_t *info = obd2_get_pid_info(i);
+        CHECK(info && strncmp(info->request_pid, "01", 2) == 0,
+              "built-in PID #%zu must be Mode 01 (got %s)", i, info ? info->request_pid : "NULL");
+        CHECK(info && info->header == NULL, "built-in PID #%zu must use the default header", i);
+    }
+    CHECK(obd2_find_pid_by_request("22E001") == SIZE_MAX, "removed Kia PID must not be found");
+    CHECK(obd2_find_pid_by_request("2180") == SIZE_MAX, "removed Kia PID must not be found");
+}
 
-    // CVVT Oil Temp: 22E001 -> 62E001, (raw - 48) * 0.75; 0x80 = 128 -> 60
-    size_t cvvt = obd2_find_pid_by_request("22E001");
-    CHECK(cvvt != SIZE_MAX, "CVVT Oil Temp must be in the table");
+static void test_migrate_pid_index(void) {
+    size_t builtin = obd2_get_builtin_pid_count();   // 165
+    size_t legacy = builtin + 11;                    // 176-entry table
 
-    parse_raw("62E00180\r\r>");
-    CHECK(last_cb_index == cvvt, "Mode 22 response must match its 2-byte DID entry (got index %zu)",
-          last_cb_index);
-    CHECK_STR(last_cb_name, "CVVT Oil Temp");
-    CHECK_STR(last_cb_value, "60");
+    // Same table: identity
+    CHECK(obd2_migrate_pid_index(12, builtin) == 12, "unchanged table must keep built-in indices");
+    CHECK(obd2_migrate_pid_index(builtin + 3, builtin) == builtin + 3,
+          "unchanged table must keep custom indices");
+
+    // Legacy 176-entry table
+    CHECK(obd2_migrate_pid_index(0, legacy) == 0, "first built-in must stay");
+    CHECK(obd2_migrate_pid_index(builtin - 1, legacy) == builtin - 1, "last kept built-in must stay");
+    CHECK(obd2_migrate_pid_index(builtin, legacy) == SIZE_MAX, "first removed built-in must be dropped");
+    CHECK(obd2_migrate_pid_index(legacy - 1, legacy) == SIZE_MAX, "last removed built-in must be dropped");
+    CHECK(obd2_migrate_pid_index(legacy, legacy) == builtin, "first custom PID must follow the built-ins");
+    CHECK(obd2_migrate_pid_index(legacy + 19, legacy) == builtin + 19, "last custom PID must shift too");
+
+    // Built-ins appended later: custom PIDs move up, built-ins stay
+    CHECK(obd2_migrate_pid_index(5, builtin - 2) == 5, "built-in must stay when the table grew");
+    CHECK(obd2_migrate_pid_index(builtin - 2, builtin - 2) == builtin,
+          "custom PID must move up when the table grew");
 }
 
 static void test_parse_mode22_truncated(void) {
@@ -1168,7 +1191,8 @@ int main(void) {
     test_custom_pid_limits();
 
     test_parse_mode01();
-    test_parse_mode22_builtin();
+    test_builtin_table_is_mode01_only();
+    test_migrate_pid_index();
     test_parse_mode22_truncated();
     test_parse_custom_pids();
     test_parse_sibling_pids();

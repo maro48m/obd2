@@ -20,7 +20,7 @@ main/
   main.c          – Rdzeń aplikacji: taski, ekrany, WiFi AP, demo mode
   ble.c           – Stos NimBLE: skanowanie, GATT discovery, połączenie
   elm327.c        – Protokół ELM327: smart detection, state machine
-  obd2.c          – Tabela 176 PIDów, parsowanie odpowiedzi
+  obd2.c          – Tabela 165 PIDów (tryb 01), parsowanie odpowiedzi
   lvgl_ui.c/.h    – Ekrany LVGL: gauge, numeric, bar, demo, QR
   config.c/.h     – Zapis konfiguracji SPIFFS (JSON)
   web_server.c    – HTTP API + mobilny interfejs www
@@ -90,7 +90,7 @@ Smart detection testuje wszystkie kombinacje characteristic (write/notify/read) 
 |----------|------|
 | `GET /` | Interfejs konfiguracyjny (mobile) |
 | `GET /api/config/status` | Stan konfiguracji |
-| `GET /api/pids/supported` | Wszystkie PIDy OBD2 (176 szt.) |
+| `GET /api/pids/supported` | Wszystkie PIDy OBD2 (165 szt.) |
 | `GET /api/pids/displayed` | Aktualnie wyświetlane PIDy |
 | `POST /api/config/save` | Zapisz konfigurację urządzenia |
 | `POST /api/pids/save` | Zapisz listę PIDów |
@@ -111,7 +111,7 @@ Smart detection testuje wszystkie kombinacje characteristic (write/notify/read) 
   (UWAGA: `main.py` w tym katalogu to inny projekt — czytnik kamery MLX90640, NIE emulator OBD2)
 - MicroPython na ESP32 z BLE (`bluetooth` + `aioble`)
 - Rozgłasza się pod nazwą `OBDII` (pasuje do filtra `OBD`/`ELM`/`327` w firmware)
-- Obsługuje **wszystkie 176 PIDów** z tabeli firmware (Mode 01, 21, 22)
+- Obsługuje **wszystkie 165 PIDów** z tabeli firmware (Mode 01)
 - Symulowane dane: RPM/prędkość sinusoidalnie, temp z rozgrzewką, napięcie
 - Serwis BLE: FFF0/FFF1/FFF2/FFF3 (identyczne UUID jak prawdziwy ELM327)
 - Uruchomienie: wgraj `obd2_emulator.py` jako `main.py` na płytkę emulatora albo w REPL `import obd2_emulator`
@@ -204,7 +204,7 @@ Pozostałe do rozważenia z bug huntu:
   Komentarze „MODIFIED on_ble_sync" są mylące – albo usunąć komentarze albo dodać wyjaśnienie co zostało zmienione i dlaczego.
 
 - [ ] **Testy integracyjne z emulatorem**
-  Uruchomić firmware Demo Mode i przeiterowac przez wszystkie 176 PIDów z emulatorze, zweryfikować które parsują poprawnie, które zwracają `NO DATA`.
+  Uruchomić firmware Demo Mode i przeiterowac przez wszystkie 165 PIDów z emulatorze, zweryfikować które parsują poprawnie, które zwracają `NO DATA`.
 
 - [ ] **OTA (Over-The-Air update)**
   Partycja factory zajmuje 8 MB. Można dodać drugą partycję OTA i mechanizm aktualizacji przez web UI (upload .bin).

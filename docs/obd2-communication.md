@@ -239,8 +239,10 @@ Odpowiedź = tryb + 0x40, powtórzony numer PID, potem bajty danych oznaczane w 
 
 ### 3.2. Tabela PID (`pid_table[]`)
 
-176 wpisów wbudowanych: **165 PID-ów trybu 01** (pełny zakres 0x00–0xC0, w tym bitmapy „PIDs supported”)
-i **11 PID-ów producenta** (tryby 21/22, Kia/Hyundai, z nagłówkiem `7E0`/`7E1`).
+165 wpisów wbudowanych – wyłącznie **PID-y trybu 01** (pełny zakres 0x00–0xC0, w tym bitmapy „PIDs supported”).
+PID-y producenta (tryby 21/22) są wyłącznie własne, bo zawartość bloków (`2101`, `220101`…) zależy od modelu
+i wersji oprogramowania ECU. 11 niezweryfikowanych wpisów Kia usunięto 2026-12-07 (migracja indeksów:
+`docs/configuration-and-web.md`). Strona www podpowiada szablony z udokumentowanych źródeł.
 Do nich dochodzi do 20 PID-ów użytkownika (`custom_pid_table`), adresowanych indeksami
 `[builtin_pid_count, builtin_pid_count + custom_pid_count)`.
 
@@ -453,7 +455,7 @@ flowchart TD
    → UI_CMD_UPDATE_PID_VALUE {value="1726", unit="rpm", min=0, max=8000, label_scale=0.001, needle_scale=0.1}
 ```
 
-PID producenta (np. `2180` Oil Temperature, nagłówek `7E0`):
+Własny PID producenta (np. `2180`, nagłówek `7E0`, 1 bajt, przesunięcie −40):
 
 ```
 → "ATSH7E0\r"           (tylko gdy bieżący nagłówek ≠ 7E0)
