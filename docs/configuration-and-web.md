@@ -96,6 +96,11 @@ Reguły przy dodawaniu i edycji (`config_add_custom_pid`, `config_update_custom_
 - wymagane `pidCode` i `name`; kod żądania ani kod odpowiedzi (podany lub wyliczony) nie może
   należeć do PID-u **wbudowanego** (porównanie bez rozróżniania wielkości liter); kolizje między
   własnymi PID-ami są dozwolone,
+- `header` – puste (adres funkcjonalny `7DF`) albo 11-bitowe ID: dokładnie 3 znaki hex, `000`–`7F7`
+  (`obd2_rx_filter_for_header()`); inaczej błąd. Odpowiedź jest czytana z ID nagłówek + 8 – dla nagłówków
+  spoza `7E0`–`7E7` firmware ustawia filtr odbioru `ATCRA` (`docs/obd2-communication.md` sekcja 3.3).
+  Wpis z pliku z nieprawidłowym nagłówkiem (np. 29-bitowym ze starszego firmware'u) jest wczytywany z
+  ostrzeżeniem w logu, ale planista nie wysyła dla niego żądań,
 - edycja zastępuje **całą** definicję – pominięte pola wracają do wartości domyślnych (formularz
   edycji wypełnia wszystkie pola z `/api/all-pids`),
 - wpis jest budowany i walidowany w kopii lokalnej – odrzucone żądanie nie zmienia zapisanego PID-u,

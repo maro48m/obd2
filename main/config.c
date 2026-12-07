@@ -1060,6 +1060,12 @@ static esp_err_t load_pid_config_from_json(const cJSON* pid_config, config_manag
                 if ((field = cJSON_GetObjectItem(pid_item, "header")) && cJSON_IsString(field)) {
                     strncpy(entry->header, field->valuestring, sizeof(entry->header) - 1);
                 }
+                // Kept as-is (the API rejects it now); the request scheduler
+                // refuses to send such a PID
+                if (entry->header[0] != '\0' && !obd2_rx_filter_for_header(entry->header, NULL)) {
+                    LOG_W(TAG, "⚠️ Custom PID '%s': header '%s' is not an 11-bit CAN ID (3 hex chars, max 7F7)",
+                          entry->name, entry->header);
+                }
                 uint32_t number;
                 if ((field = cJSON_GetObjectItem(pid_item, "data_bytes")) && cJSON_IsNumber(field)) {
                     // Out-of-range values become 0 and are repaired by the layout check below
@@ -1661,6 +1667,10 @@ static esp_err_t custom_pid_from_request(const cJSON *data, custom_pid_entry_t *
         strncpy(entry->unit, unit->valuestring, sizeof(entry->unit) - 1);
     }
     if (cJSON_IsString(header) && header->valuestring && header->valuestring[0] != '\0') {
+        if (!obd2_rx_filter_for_header(header->valuestring, NULL)) {
+            if (err) snprintf(err, err_size, "Header must be an 11-bit CAN ID: 3 hex chars, 000-7F7 (e.g. 7E0, 7C6)");
+            return ESP_ERR_INVALID_ARG;
+        }
         strncpy(entry->header, header->valuestring, sizeof(entry->header) - 1);
         str_to_upper(entry->header);
     }

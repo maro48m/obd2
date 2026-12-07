@@ -499,7 +499,7 @@ static void handle_operational_response(const char* response) {
     LOG_I(TAG, "  📤 Forwarding to OBD2 parser: \"%s\"", response);
     #endif
     
-    // The OBD2 request scheduler decides what the reply means (ATSH ack or PID
+    // The OBD2 request scheduler decides what the reply means (ATSH/ATCRA ack or PID
     // data) and sends the next command
     obd2_on_command_complete(response);
 }

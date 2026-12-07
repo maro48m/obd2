@@ -1009,22 +1009,28 @@ static void test_multiline_single_frames(void) {
 static size_t sched_rpm;
 static size_t sched_speed;
 static size_t sched_mfr;      // custom PID behind header 7E0
+static size_t sched_bms;      // custom PID behind header 7E4 (answers on 7EC - default filter)
+static size_t sched_cluster;  // custom PID behind header 7C6 (answers on 7CE - needs ATCRA)
 
-// Fresh parser, a link reset (header 7DF, scheduler idle) and one custom PID
-// that needs ATSH7E0
+// Fresh parser, a link reset (header 7DF, default receive filter, scheduler
+// idle) and custom PIDs behind 7E0, 7E4 and 7C6
 static void init_scheduler(void) {
-    static custom_pid_entry_t mfr;
+    static custom_pid_entry_t pids[3];
 
     init_parser();
-    // 21F0 is not a built-in code: a custom PID may not reuse a built-in request (config.c)
-    init_entry(&mfr, "Mfr Temp", "21F0", "61F0", "C", "7E0");
-    obd2_set_custom_pids(&mfr, 1);
+    // Codes are not built-in: a custom PID may not reuse a built-in request (config.c)
+    init_entry(&pids[0], "Mfr Temp", "21F0", "61F0", "C", "7E0");
+    init_entry(&pids[1], "BMS SOC", "220101", "620101", "%", "7E4");
+    init_entry(&pids[2], "Odometer", "22B002", "62B002", "km", "7C6");
+    obd2_set_custom_pids(pids, 3);
     obd2_on_link_reset();
     sent_reset();
 
     sched_rpm = obd2_find_pid_by_request("010C");
     sched_speed = obd2_find_pid_by_request("010D");
     sched_mfr = obd2_find_pid_by_request("21F0");
+    sched_bms = obd2_find_pid_by_request("220101");
+    sched_cluster = obd2_find_pid_by_request("22B002");
 }
 
 static void test_scheduler_default_header(void) {
@@ -1164,6 +1170,212 @@ static void test_scheduler_rejects(void) {
 }
 
 // =============================================================================
+// Receive filter (ATCRA) for ECUs outside 7E0-7E7
+// =============================================================================
+
+static void check_rx_filter(const char *header, bool valid, const char *expected) {
+    char out[OBD2_RX_FILTER_LEN] = "-";
+    bool ok = obd2_rx_filter_for_header(header, out);
+    CHECK(ok == valid, "header '%s' validity: expected %d", header, valid);
+    if (valid) {
+        CHECK(strcmp(out, expected) == 0, "header '%s': filter '%s', expected '%s'",
+              header, out, expected);
+    }
+}
+
+static void test_rx_filter_for_header(void) {
+    check_rx_filter("7DF", true, "");
+    check_rx_filter("7E0", true, "");
+    check_rx_filter("7E4", true, "");
+    check_rx_filter("7E7", true, "");
+    check_rx_filter("7C6", true, "7CE");
+    check_rx_filter("7c6", true, "7CE");
+    check_rx_filter("7A0", true, "7A8");
+    check_rx_filter("770", true, "778");
+    check_rx_filter("7E8", true, "7F0");
+    check_rx_filter("7F7", true, "7FF");
+    check_rx_filter("7F8", false, NULL);
+    check_rx_filter("800", false, NULL);
+    check_rx_filter("7E", false, NULL);
+    check_rx_filter("7E00", false, NULL);
+    check_rx_filter("18DA10F1", false, NULL);
+    check_rx_filter("7G0", false, NULL);
+    check_rx_filter("", false, NULL);
+    CHECK(!obd2_rx_filter_for_header(NULL, NULL), "NULL header is invalid");
+    CHECK(obd2_rx_filter_for_header("7C6", NULL), "out may be NULL");
+}
+
+static void test_scheduler_rx_filter(void) {
+    init_scheduler();
+
+    // 7C6: ATSH, then ATCRA with the answer ID, then the PID
+    obd2_request_pid(sched_cluster);
+    CHECK(sent_count() == 1, "only ATSH may go out first, got %d", sent_count());
+    CHECK_STR(sent_at(0), "ATSH7C6");
+    obd2_on_command_complete("OK");
+    CHECK(sent_count() == 2, "ATCRA must follow the ATSH OK");
+    CHECK_STR(sent_at(1), "ATCRA7CE");
+    obd2_on_command_complete("OK");
+    CHECK(sent_count() == 3, "PID must follow the ATCRA OK");
+    CHECK_STR(sent_at(2), "22B002");
+    CHECK_STR(obd2_get_current_rx_filter(), "7CE");
+    last_cb_index = SIZE_MAX;
+    obd2_on_command_complete("62B0020186A0");
+    CHECK(last_cb_index == sched_cluster, "cluster reply must be parsed");
+
+    // Same header again: neither ATSH nor ATCRA
+    obd2_request_pid(sched_cluster);
+    CHECK(sent_count() == 4 && strcmp(sent_at(3), "22B002") == 0, "no setup when header and filter match");
+    obd2_on_command_complete("62B0020186A0");
+
+    // 7E0: ATSH, then a plain ATCRA restores the default filter
+    obd2_request_pid(sched_mfr);
+    CHECK_STR(sent_at(4), "ATSH7E0");
+    obd2_on_command_complete("OK");
+    CHECK_STR(sent_at(5), "ATCRA");
+    obd2_on_command_complete("OK");
+    CHECK_STR(sent_at(6), "21F0");
+    CHECK_STR(obd2_get_current_rx_filter(), "");
+    obd2_on_command_complete("61F0007B");
+
+    // 7E4 and 7DF keep the default filter: no ATCRA
+    obd2_request_pid(sched_bms);
+    CHECK_STR(sent_at(7), "ATSH7E4");
+    obd2_on_command_complete("OK");
+    CHECK_STR(sent_at(8), "220101");
+    obd2_on_command_complete("NO DATA");
+    obd2_request_pid(sched_rpm);
+    CHECK_STR(sent_at(9), "ATSH7DF");
+    obd2_on_command_complete("OK");
+    CHECK_STR(sent_at(10), "010C");
+    CHECK(sent_count() == 11, "no extra commands, got %d", sent_count());
+}
+
+static void test_scheduler_rx_filter_back_to_broadcast(void) {
+    init_scheduler();
+
+    obd2_request_pid(sched_cluster);
+    obd2_on_command_complete("OK");
+    obd2_on_command_complete("OK");
+    obd2_on_command_complete("62B0020186A0");
+
+    obd2_request_pid(sched_rpm);
+    CHECK_STR(sent_at(3), "ATSH7DF");
+    obd2_on_command_complete("OK");
+    CHECK_STR(sent_at(4), "ATCRA");
+    obd2_on_command_complete("OK");
+    CHECK_STR(sent_at(5), "010C");
+}
+
+static void test_scheduler_rx_filter_rejected(void) {
+    init_scheduler();
+
+    obd2_request_pid(sched_cluster);
+    obd2_on_command_complete("OK");          // ATSH7C6 accepted
+    last_cb_index = 0;
+    last_cb_name[0] = '\0';
+    obd2_on_command_complete("?");           // ATCRA7CE rejected
+    CHECK(sent_count() == 2, "PID must not be sent after a rejected ATCRA");
+    CHECK(last_cb_index == SIZE_MAX, "a rejected ATCRA must be reported as an error");
+    CHECK_STR(last_cb_name, "Error");
+    CHECK_STR(obd2_get_current_header(), "7C6");
+    CHECK_STR(obd2_get_current_rx_filter(), "?");
+
+    // Header is set, filter unknown: only ATCRA is repeated
+    obd2_request_pid(sched_cluster);
+    CHECK(sent_count() == 3, "scheduler must be idle again");
+    CHECK_STR(sent_at(2), "ATCRA7CE");
+    obd2_on_command_complete("OK");
+    CHECK_STR(sent_at(3), "22B002");
+    obd2_on_command_complete("62B0020186A0");
+
+    // Unknown filter also forces the default to be restored explicitly
+    init_scheduler();
+    obd2_request_pid(sched_cluster);
+    obd2_on_command_complete("OK");
+    obd2_on_command_complete("?");
+    obd2_request_pid(sched_bms);
+    CHECK_STR(sent_at(2), "ATSH7E4");
+    obd2_on_command_complete("OK");
+    CHECK_STR(sent_at(3), "ATCRA");
+}
+
+static void test_scheduler_rx_filter_timeout(void) {
+    init_scheduler();
+
+    obd2_request_pid(sched_cluster);
+    obd2_on_command_complete("OK");
+    last_cb_index = 0;
+    obd2_on_command_timeout();
+    CHECK(sent_count() == 2, "PID must not be sent after an ATCRA timeout");
+    CHECK(last_cb_index == SIZE_MAX, "an ATCRA timeout must be reported as an error");
+    CHECK_STR(obd2_get_current_rx_filter(), "?");
+
+    obd2_request_pid(sched_cluster);
+    CHECK_STR(sent_at(2), "ATCRA7CE");
+}
+
+static void test_scheduler_rx_filter_link_reset(void) {
+    init_scheduler();
+
+    obd2_request_pid(sched_cluster);
+    obd2_on_command_complete("OK");
+    obd2_on_command_complete("OK");
+    CHECK_STR(obd2_get_current_rx_filter(), "7CE");
+
+    obd2_on_link_reset();
+    CHECK_STR(obd2_get_current_rx_filter(), "");
+    obd2_request_pid(sched_rpm);
+    CHECK(sent_count() == 4 && strcmp(sent_at(3), "010C") == 0,
+          "after reset a broadcast PID needs neither ATSH nor ATCRA");
+}
+
+static void test_scheduler_invalid_header(void) {
+    static custom_pid_entry_t bad;
+
+    init_scheduler();
+    init_entry(&bad, "29-bit", "22F190", "62F190", "", "18DA10F1");
+    obd2_set_custom_pids(&bad, 1);
+    size_t index = obd2_find_pid_by_request("22F190");
+    CHECK(obd2_request_pid(index) == ESP_ERR_INVALID_ARG, "a non 11-bit header must be rejected");
+    CHECK(sent_count() == 0, "nothing may be sent for an invalid header");
+    obd2_set_custom_pids(NULL, 0);
+}
+
+// With ATH1 every line starts with the CAN ID of the answering ECU - also IDs
+// outside 7E8-7EF
+static void test_parse_headers_on(void) {
+    static custom_pid_entry_t cluster;
+
+    init_parser();
+    init_entry(&cluster, "Odometer", "22B002", "62B002", "km", "7C6");
+    cluster.info.data_bytes = 3;
+    obd2_set_custom_pids(&cluster, 1);
+    size_t odo = obd2_find_pid_by_request("22B002");
+    size_t rpm = obd2_find_pid_by_request("010C");
+
+    obd2_track_elm327_command("ATH1");
+    last_cb_index = SIZE_MAX;
+    parse_raw("7CE0662B0020186A0\r\r>");
+    CHECK(last_cb_index == odo, "answer from 7CE must be parsed (got %zu)", last_cb_index);
+    CHECK_STR(last_cb_value, "100000.0");
+
+    last_cb_index = SIZE_MAX;
+    parse_raw("7E804410C0FA0\r\r>");
+    CHECK(last_cb_index == rpm, "answer from 7E8 must be parsed (got %zu)", last_cb_index);
+    CHECK_STR(last_cb_value, "1000");
+
+    // ATH0: a data line is never mistaken for a header
+    obd2_track_elm327_command("ATH0");
+    last_cb_index = SIZE_MAX;
+    parse_raw("410C0FA0\r\r>");
+    CHECK(last_cb_index == rpm, "plain answer must still parse with ATH0");
+    CHECK_STR(last_cb_value, "1000");
+
+    obd2_set_custom_pids(NULL, 0);
+}
+
+// =============================================================================
 
 int main(void) {
     printf("OBD2 host tests\n");
@@ -1219,6 +1431,14 @@ int main(void) {
     test_scheduler_link_reset();
     test_scheduler_send_failure();
     test_scheduler_rejects();
+    test_rx_filter_for_header();
+    test_scheduler_rx_filter();
+    test_scheduler_rx_filter_back_to_broadcast();
+    test_scheduler_rx_filter_rejected();
+    test_scheduler_rx_filter_timeout();
+    test_scheduler_rx_filter_link_reset();
+    test_scheduler_invalid_header();
+    test_parse_headers_on();
 
     printf("\n%d checks, %d failed\n", tests_run, tests_failed);
     return tests_failed == 0 ? 0 : 1;

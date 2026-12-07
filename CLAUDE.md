@@ -78,6 +78,7 @@ Smart detection testuje wszystkie kombinacje characteristic (write/notify/read) 
 - Lista wyświetlanych PIDów: indeks, typ wyświetlania (gauge/numeric/bar), interwał ms
 - Maks. 5 PIDów na liście wyświetlania, 20 własnych PIDów
 - Własny PID: `start_byte`, `data_bytes` 1–4, `is_signed`, `bit_mask` (ciągła); identyfikowany po `id` (indeks tabeli) – kilka własnych PID-ów może czytać ten sam blok (np. `2101`), parser woła callback dla każdego dopasowania, ekran pokazuje tylko aktywny PID
+- Nagłówek własnego PID-u: puste (`7DF`) albo 11-bit (3 znaki hex, `000`–`7F7`). Dla nagłówków spoza `7DF`/`7E0`–`7E7` planista po `ATSH` ustawia filtr odbioru `ATCRA<nagłówek+8>` (np. `7C6` → `7CE`), przy powrocie – `ATCRA` (domyślny)
 - Tabela wbudowana = tylko tryb 01; PID-y producenta wyłącznie jako własne (szablony EV na stronie www). `builtin_pid_count` w pliku – przy zmianie tabeli `pid_index` listy wyświetlania jest migrowany (wpisy wbudowane dodawać/usuwać tylko na końcu tabeli)
 
 ## Sterowanie dotykiem
@@ -129,6 +130,7 @@ Rejestracja handlerów: `web_server_start()`. Każdy `POST` wymaga nagłówka `H
 - Obsługuje **wszystkie 165 PIDów** z tabeli firmware (Mode 01)
 - Bloki producenta `2101` / `220101` (`BLOCK_PIDS`) – odpowiedź wieloramkowa ISO-TP; RPM na bajtach 20–21, prąd baterii int16 ze znakiem (0,1 A/bit) na 30–31, flagi na 40 (bit 0 ładowanie, bit 3 sprężarka A/C), temp. płynu na 45, napięcie na 56–57 (`start_byte` własnego PID-u)
 - Bloki BMS Kona/Niro EV `220101` / `220105` tylko po `ATSH7E4` (`EV_BLOCK_PIDS`, odpowiedź `7EC`) – układ zgodny z szablonami EV na stronie www (temp. wlotu ujemna/dodatnia – test znaku)
+- Rygorystyczny filtr odbioru: odpowiedź z ID spoza `7E8`–`7EF` tylko po `ATCRA<id>` (inaczej `NO DATA`); ID odpowiedzi = nagłówek + 8. Blok zegarów `22B002` po `ATSH7C6` (`CLUSTER_BLOCK_PIDS`, odpowiedź `7CE`): przebieg 24-bit na `start_byte` 8–10 (układ emulatora, nie auta)
 - Symulowane dane: RPM/prędkość sinusoidalnie, temp z rozgrzewką, napięcie
 - Serwis BLE: FFF0/FFF1/FFF2/FFF3 (identyczne UUID jak prawdziwy ELM327)
 - Uruchomienie: wgraj `obd2_emulator.py` jako `main.py` na płytkę emulatora albo w REPL `import obd2_emulator`

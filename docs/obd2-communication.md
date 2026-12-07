@@ -271,16 +271,21 @@ Struktura wpisu (`pid_info_t`, `types.h`):
 
 ### 3.3. Wysyłanie żądania – planista (`obd2_request_pid`)
 
-Żądanie PID to jedna lub dwie komendy: `ATSH<nagłówek>` (tylko przy zmianie nagłówka) i sam PID.
-Następna komenda wychodzi dopiero po odpowiedzi na poprzednią albo po timeoucie. Funkcja nie blokuje.
+Żądanie PID to do trzech komend: `ATSH<nagłówek>` (tylko przy zmianie nagłówka), `ATCRA<id>` / `ATCRA`
+(tylko przy zmianie filtra odbioru) i sam PID. Następna komenda wychodzi dopiero po odpowiedzi na
+poprzednią albo po timeoucie. Funkcja nie blokuje.
 
 ```mermaid
 stateDiagram-v2
     [*] --> IDLE
     IDLE --> WAIT_HEADER_OK: obd2_request_pid()\nnagłówek ≠ current_active_header\n→ "ATSH7E0"
     IDLE --> WAIT_PID: obd2_request_pid()\nnagłówek bez zmian → "2180"
+    IDLE --> WAIT_FILTER_OK: nagłówek bez zmian,\nfiltr ≠ current_rx_filter → "ATCRA7CE"
     WAIT_HEADER_OK --> WAIT_PID: odpowiedź "OK"\n→ current_active_header = 7E0, wyślij PID
+    WAIT_HEADER_OK --> WAIT_FILTER_OK: "OK", filtr ≠ current_rx_filter\n→ "ATCRA7CE" albo "ATCRA"
     WAIT_HEADER_OK --> IDLE: inna odpowiedź / timeout\n→ nagłówek nieznany, callback "Error"
+    WAIT_FILTER_OK --> WAIT_PID: odpowiedź "OK"\n→ current_rx_filter = 7CE, wyślij PID
+    WAIT_FILTER_OK --> IDLE: inna odpowiedź / timeout\n→ filtr nieznany ("?"), callback "Error"
     WAIT_PID --> IDLE: odpowiedź → obd2_parse_response()\nalbo timeout
 ```
 
@@ -290,16 +295,27 @@ stateDiagram-v2
 - **Błąd wysyłki** (`elm327_send_command` ≠ `ESP_OK`) → `IDLE`, oczekujące żądanie porzucone
   (pętla `obd2_task` zapyta ponownie).
 - **Nieznany nagłówek** (`current_active_header = ""`) po nieudanym `ATSH` wymusza `ATSH` przy
-  następnym żądaniu, niezależnie od potrzebnego nagłówka.
+  następnym żądaniu, niezależnie od potrzebnego nagłówka. Tak samo nieznany filtr
+  (`current_rx_filter = "?"`) po nieudanym `ATCRA` wymusza `ATCRA` – także powrót do domyślnego.
 - **`obd2_on_link_reset()`** – wołane przy rozłączeniu i po zakończeniu inicjalizacji (`ATZ`
-  przywraca w adapterze nagłówek domyślny): planista → `IDLE`, nagłówek → `7DF`.
+  przywraca w adapterze nagłówek i filtr domyślny): planista → `IDLE`, nagłówek → `7DF`, filtr → domyślny.
+- **Nieprawidłowy nagłówek** (inny niż 3 znaki hex `000`–`7F7`, np. 29-bitowy) → `ESP_ERR_INVALID_ARG`,
+  nic nie jest wysyłane.
 - **Odpowiedź w `IDLE`** (spóźniona, po timeoucie) jest parsowana, ale nie zmienia stanu planisty.
 - Stan planisty i `current_active_header` są chronione `portMUX` (żądania z `obd2_task` i
   `display_task`, zakończenia z hosta NimBLE i z taska timerów); komendy są wysyłane poza sekcją krytyczną.
 
 **Nagłówki CAN.** Standardowe PID-y idą na adres funkcjonalny `7DF` (broadcast do wszystkich ECU).
-PID-y producenta wymagają adresu fizycznego konkretnego sterownika (`7E0` – silnik, `7E1` – skrzynia).
+PID-y producenta wymagają adresu fizycznego konkretnego sterownika (`7E0` – silnik, `7E1` – skrzynia,
+`7E4` – BMS, `7C6` – zegary, `7A0` – BCM). Obsługiwane są tylko nagłówki 11-bitowe.
 Zakres bitmapy „PIDs supported” parser bierze z kodu odpowiedzi.
+
+**Filtr odbioru (`obd2_rx_filter_for_header()`).** Sterownik odpowiada na ID = nagłówek + 8 (konwencja
+ISO 15765-4 i Kia/Hyundai). ELM327 domyślnie przyjmuje odpowiedzi `7E8`–`7EF`, więc dla `7DF` i
+`7E0`–`7E7` filtr zostaje domyślny. Dla innych nagłówków (`7C6` → `7CE`, `7A0` → `7A8`) planista wysyła
+`ATCRA<nagłówek+8>` – bez tego część klonów ELM327 zwraca `NO DATA`. Powrót na standardowy nagłówek
+przywraca filtr domyślny gołym `ATCRA`. Ramkę Flow Control przy odpowiedziach wieloramkowych adapter
+wysyła sam (tryb `ATFCSM0`, ID odpowiedzi − 8) – do sprawdzenia na aucie dla `7C6`/`7A0`.
 
 ### 3.4. Parsowanie odpowiedzi (`obd2_parse_response`)
 
@@ -308,7 +324,9 @@ Zakres bitmapy „PIDs supported” parser bierze z kodu odpowiedzi.
 2. **Pominięcie odpowiedzi informacyjnych** – `ELM327…`, krótkie `OK`, puste.
 3. **Złożenie odpowiedzi z linii** (`assemble_response`, wołane z `parse_based_on_state`). Odpowiedź
    jest dzielona na linie po `\r`/`\n` (niezależnie od `ATL`); w każdej linii: usunięcie `>`, spacji,
-   wielkie litery, zdjęcie 5-znakowego nagłówka CAN (`7E8` + długość, zakres `7E0–7EF`, `7DF`).
+   wielkie litery, zdjęcie 5-znakowego nagłówka CAN (ID + długość). Przy `ATH1` dowolne 11-bitowe ID
+   (`7E8`, `7CE`, `7A8`…); przy `ATH0` tylko `7E0–7EF`/`7DF` (adaptery ignorujące `ATH0`) – szerszy
+   zakres uciąłby początek zwykłej odpowiedzi `410C…`.
    Linie są klasyfikowane:
    - **długość** – dokładnie 3 znaki hex (`03E`) – początek odpowiedzi wieloramkowej,
    - **ramka** – `N:` + hex (`0:6101…`) – kolejna ramka ISO-TP,
@@ -463,6 +481,19 @@ Własny PID producenta (np. `2180`, nagłówek `7E0`, 1 bajt, przesunięcie −4
 → "2180\r"
 ← "6180xx…\r>"           → pid_code "6180" → wzór (raw × 1 − 40) °C
 ```
+
+Własny PID zegarów (`22B002`, nagłówek `7C6`) – sterownik spoza `7E0`–`7E7`:
+
+```
+→ "ATSH7C6\r"           (tylko gdy bieżący nagłówek ≠ 7C6)
+← "OK\r\r>"              → current_active_header = 7C6
+→ "ATCRA7CE\r"          (tylko gdy bieżący filtr ≠ 7CE)
+← "OK\r\r>"              → current_rx_filter = 7CE
+→ "22B002\r"
+← "00F\r0:62B002…\r…>"   → odpowiedź wieloramkowa z 7CE
+```
+
+Następny PID na `7DF`/`7E0`–`7E7`: `ATSH…` → `ATCRA` (filtr domyślny) → PID.
 
 ---
 

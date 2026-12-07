@@ -159,9 +159,9 @@ nie zwalnia; `elm327_disconnect()` tylko zeruje wskaźnik.
 |-------|---------|
 | Inicjalizacja | `obd2_init(callback)` |
 | Tabela PID | `obd2_get_pid_count`, `obd2_get_builtin_pid_count`, `obd2_migrate_pid_index`, `obd2_get_pid_info`, `obd2_set_custom_pids`, `obd2_find_pid_by_request`, `obd2_is_pid_supported`, `obd2_is_pid_custom`, `obd2_get_supported_pid_count` |
-| Wysyłanie (planista) | `obd2_request_pid` (ATSH → OK → PID, slot „następne żądanie”) |
+| Wysyłanie (planista) | `obd2_request_pid` (ATSH → OK → [ATCRA → OK] → PID, slot „następne żądanie”) |
 | Zakończenie komendy (woła `elm327.c`) | `obd2_on_command_complete`, `obd2_on_command_timeout`, `obd2_on_link_reset` |
-| Nagłówki CAN | `obd2_get_current_header`, `obd2_init_header_state` |
+| Nagłówki CAN | `obd2_get_current_header`, `obd2_rx_filter_for_header` (walidacja nagłówka 11-bit + filtr `ATCRA`), `obd2_get_current_rx_filter`, `obd2_init_header_state` |
 | Parsowanie | `obd2_parse_response`, `parse_based_on_state` i `assemble_response` (static – podział na linie, składanie ramek ISO-TP), `transform_pid_value` (1–4 bajty, maska bitowa, znak; callback dla każdego pasującego wpisu), `parse_*` |
 | Śledzenie ELM327 | `obd2_track_elm327_command` |
 | Obsługiwane PID-y | `obd2_process_support_response` (bitmapy z inicjalizacji, bez callbacku), `mark_supported_pids` (static) |

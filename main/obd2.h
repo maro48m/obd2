@@ -78,7 +78,9 @@ pid_info_t* obd2_get_pid_info(size_t index);
  * @brief Request a PID value by index
  *
  * Non-blocking. When the PID needs a different CAN header, "ATSH<header>" is
- * sent first and the PID only after the adapter answers "OK". While a request
+ * sent first; when it needs a different receive filter (see
+ * obd2_rx_filter_for_header), "ATCRA<id>" or a plain "ATCRA" follows. Each
+ * setup command must be answered "OK" before the next one. While a request
  * is in progress the index is stored as the next one to send; a newer call
  * replaces it, so only the latest request is kept.
  *
@@ -181,6 +183,27 @@ size_t obd2_find_pid_by_request(const char* request_pid);
 size_t obd2_get_supported_pid_count(void);
 
 const char* obd2_get_current_header(void);
+
+/** Size of a receive filter string: 3 hex chars + NUL */
+#define OBD2_RX_FILTER_LEN 4
+
+/**
+ * @brief CAN receive filter needed for a request header
+ *
+ * Only 11-bit headers (exactly 3 hex chars, 000-7F7) are valid. 7DF and the
+ * physical ECU addresses 7E0-7E7 answer on 7E8-7EF, which the ELM327 accepts
+ * by default: out = "". Any other header answers on header + 8 (Kia/Hyundai and
+ * ISO 15765-4 convention): out = that ID, e.g. "7C6" -> "7CE".
+ *
+ * @param header Request header (case-insensitive)
+ * @param out    OBD2_RX_FILTER_LEN bytes, may be NULL (validation only)
+ * @return false for an invalid header (out untouched)
+ */
+bool obd2_rx_filter_for_header(const char *header, char *out);
+
+/** Receive filter the adapter uses now ("" = default, "?" = unknown) */
+const char* obd2_get_current_rx_filter(void);
+
 void obd2_init_header_state(void);
 #ifdef __cplusplus
 }

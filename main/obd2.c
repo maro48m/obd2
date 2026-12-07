@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 #include "freertos/FreeRTOS.h"
@@ -31,6 +32,12 @@ static obd2_response_cb_t response_callback = NULL;
 // CAN header the adapter currently sends to; "" = unknown (a failed ATSH), which
 // forces an ATSH before the next request. Guarded by req_mux.
 static char current_active_header[8] = DEFAULT_BROADCAST_HEADER;
+
+// CAN receive filter the adapter currently uses: "" = default (ATZ / plain
+// "ATCRA" - answers from 7E8-7EF), "7CE" etc. = set by "ATCRA<id>",
+// RX_FILTER_UNKNOWN after a failed ATCRA. Guarded by req_mux.
+#define RX_FILTER_UNKNOWN "?"
+static char current_rx_filter[OBD2_RX_FILTER_LEN] = "";
 
 // Default ELM327 settings (after ATZ reset)
 static elm327_config_t elm327_state = {
@@ -584,17 +591,32 @@ static void normalize_line(char *line) {
     *w = '\0';
 }
 
-// Removes an 11-bit CAN header (ID + length byte, 5 hex chars) from the start of a line
+// Removes an 11-bit CAN header (ID + length byte, 5 hex chars) from the start of a line.
+// With ATH1 every answer line starts with one, whatever ECU answered (7E8, 7CE,
+// 7A8...). With ATH0 only the 7DF/7E0-7EF range is taken as a header (adapters
+// that ignore ATH0) - any wider and a data line such as "410C0FA0" would lose
+// its first 5 chars.
 static void strip_can_header(char *line) {
     if (strlen(line) < 5) {
         return;
     }
+    for (int i = 0; i < 5; i++) {
+        if (!isxdigit((unsigned char)line[i])) {
+            return;
+        }
+    }
     unsigned int can_id, length;
-    if (sscanf(line, "%3X%2X", &can_id, &length) != 2 ||
-        !((can_id >= 0x7E0 && can_id <= 0x7EF) || can_id == 0x7DF)) {
+    if (sscanf(line, "%3X%2X", &can_id, &length) != 2) {
         return;
     }
-    if (!elm327_state.headers_enabled) {
+    if (elm327_state.headers_enabled) {
+        if (can_id > 0x7FF) {
+            return;
+        }
+    } else {
+        if (!((can_id >= 0x7E0 && can_id <= 0x7EF) || can_id == 0x7DF)) {
+            return;
+        }
         LOG_W(TAG, "    ⚠️ Headers disabled but found: ID=0x%03X, Length=0x%02X - removing", can_id, length);
     }
     memmove(line, line + 5, strlen(line + 5) + 1);
@@ -923,8 +945,9 @@ pid_info_t* obd2_get_pid_info(size_t index) {
 // REQUEST SCHEDULER - one ELM327 command in flight
 // =============================================================================
 //
-// A PID request is one or two commands: "ATSH<header>" (only when the CAN
-// header must change) and then the PID itself. The next command goes out only
+// A PID request is up to three commands: "ATSH<header>" (only when the CAN
+// header must change), "ATCRA<id>" / "ATCRA" (only when the receive filter must
+// change - ECUs outside 7E0-7E7) and then the PID itself. The next command goes out only
 // after the previous one got its reply or timed out. A request made while
 // another is in progress is kept as the next one; newer requests replace it,
 // because a live display only cares about the latest PID.
@@ -936,6 +959,7 @@ pid_info_t* obd2_get_pid_info(size_t index) {
 typedef enum {
     REQ_IDLE,
     REQ_WAIT_HEADER_OK,   // "ATSH..." sent, waiting for "OK"
+    REQ_WAIT_FILTER_OK,   // "ATCRA..." sent, waiting for "OK"
     REQ_WAIT_PID,         // PID request sent, waiting for data
 } req_state_t;
 
@@ -943,7 +967,31 @@ static portMUX_TYPE req_mux = portMUX_INITIALIZER_UNLOCKED;
 static req_state_t req_state = REQ_IDLE;
 static size_t req_index = SIZE_MAX;     // PID of the request in progress
 static size_t req_next = SIZE_MAX;      // PID to request once idle (SIZE_MAX = none)
-static char req_header[sizeof(current_active_header)];  // Header the ATSH in flight sets
+static char req_header[sizeof(current_active_header)];  // Header the request needs
+static char req_filter[OBD2_RX_FILTER_LEN];             // Receive filter the request needs
+
+bool obd2_rx_filter_for_header(const char *header, char *out) {
+    if (!header || strlen(header) != 3 || !is_hex_string(header)) {
+        return false;
+    }
+    unsigned int id = (unsigned int)strtoul(header, NULL, 16);
+    if (id > 0x7F7) {
+        return false;   // header + 8 would not be an 11-bit ID
+    }
+    if (out) {
+        if (id == 0x7DF || (id >= 0x7E0 && id <= 0x7E7)) {
+            out[0] = '\0';
+        } else {
+            snprintf(out, OBD2_RX_FILTER_LEN, "%03X", id + 8);
+        }
+    }
+    return true;
+}
+
+// Writes the receive filter command for `filter` ("" = back to the default)
+static void format_filter_command(char *cmd, size_t size, const char *filter) {
+    snprintf(cmd, size, "ATCRA%s", filter);
+}
 
 // Sends a command for the request in progress; on failure the scheduler goes
 // back to idle and drops the queued request (the poll loop asks again)
@@ -968,7 +1016,8 @@ esp_err_t obd2_request_pid(size_t index) {
     }
 
     const char *header = get_effective_header(pid_info);
-    if (strlen(header) >= sizeof(req_header)) {
+    char filter[OBD2_RX_FILTER_LEN];
+    if (!obd2_rx_filter_for_header(header, filter)) {
         LOG_E(TAG, "❌ Invalid header for %s: %s", pid_info->name, header);
         return ESP_ERR_INVALID_ARG;
     }
@@ -978,6 +1027,7 @@ esp_err_t obd2_request_pid(size_t index) {
     }
 
     bool header_change;
+    bool filter_change;
     portENTER_CRITICAL(&req_mux);
     if (req_state != REQ_IDLE) {
         req_next = index;
@@ -988,10 +1038,14 @@ esp_err_t obd2_request_pid(size_t index) {
         return ESP_OK;
     }
     req_index = index;
+    strcpy(req_header, header);
+    strcpy(req_filter, filter);
     header_change = strcmp(current_active_header, header) != 0;
+    filter_change = strcmp(current_rx_filter, filter) != 0;
     if (header_change) {
-        strcpy(req_header, header);
         req_state = REQ_WAIT_HEADER_OK;
+    } else if (filter_change) {
+        req_state = REQ_WAIT_FILTER_OK;
     } else {
         req_state = REQ_WAIT_PID;
     }
@@ -1004,6 +1058,8 @@ esp_err_t obd2_request_pid(size_t index) {
               current_active_header[0] ? current_active_header : "?", header, pid_info->request_pid);
         #endif
         snprintf(cmd, sizeof(cmd), "ATSH%s", header);
+    } else if (filter_change) {
+        format_filter_command(cmd, sizeof(cmd), filter);
     } else {
         snprintf(cmd, sizeof(cmd), "%s", pid_info->request_pid);
     }
@@ -1038,6 +1094,35 @@ static void header_change_failed(const char *reason) {
     }
 }
 
+// The ATCRA in flight failed: the adapter's receive filter is now unknown, so
+// the next request re-sends ATCRA whatever filter it needs
+static void filter_change_failed(const char *reason) {
+    portENTER_CRITICAL(&req_mux);
+    strcpy(current_rx_filter, RX_FILTER_UNKNOWN);
+    portEXIT_CRITICAL(&req_mux);
+
+    LOG_E(TAG, "❌ Receive filter change to %s failed: %s",
+          req_filter[0] ? req_filter : "default", reason);
+    if (response_callback) {
+        response_callback(SIZE_MAX, "Error", reason);
+    }
+}
+
+// Sends the PID of the request in progress, or ends the request when the PID
+// is gone (custom PIDs replaced while the setup commands were in flight)
+static void send_request_pid(size_t index) {
+    pid_info_t *pid_info = pid_at(index);
+    portENTER_CRITICAL(&req_mux);
+    req_state = REQ_WAIT_PID;
+    portEXIT_CRITICAL(&req_mux);
+
+    if (!pid_info) {
+        finish_request();
+        return;
+    }
+    send_request_command(pid_info->request_pid);
+}
+
 void obd2_on_command_complete(const char *response) {
     if (!response) {
         response = "";
@@ -1058,20 +1143,36 @@ void obd2_on_command_complete(const char *response) {
                 return;
             }
 
-            pid_info_t *pid_info = pid_at(index);
+            bool filter_change;
             portENTER_CRITICAL(&req_mux);
             strcpy(current_active_header, req_header);
-            req_state = REQ_WAIT_PID;
+            filter_change = strcmp(current_rx_filter, req_filter) != 0;
+            if (filter_change) {
+                req_state = REQ_WAIT_FILTER_OK;
+            }
             portEXIT_CRITICAL(&req_mux);
 
-            if (!pid_info) {
-                // Custom PIDs were replaced while the header was changing
+            if (filter_change) {
+                char cmd[24];
+                format_filter_command(cmd, sizeof(cmd), req_filter);
+                send_request_command(cmd);
+            } else {
+                send_request_pid(index);
+            }
+            return;
+        }
+
+        case REQ_WAIT_FILTER_OK:
+            if (!strstr(response, "OK")) {
+                filter_change_failed(response[0] ? response : "no reply");
                 finish_request();
                 return;
             }
-            send_request_command(pid_info->request_pid);
+            portENTER_CRITICAL(&req_mux);
+            strcpy(current_rx_filter, req_filter);
+            portEXIT_CRITICAL(&req_mux);
+            send_request_pid(index);
             return;
-        }
 
         case REQ_WAIT_PID:
             obd2_parse_response((const uint8_t *)response, (uint16_t)strlen(response));
@@ -1098,6 +1199,8 @@ void obd2_on_command_timeout(void) {
     }
     if (state == REQ_WAIT_HEADER_OK) {
         header_change_failed("TIMEOUT");
+    } else if (state == REQ_WAIT_FILTER_OK) {
+        filter_change_failed("TIMEOUT");
     } else {
         LOG_W(TAG, "⏰ PID request timed out");
     }
@@ -2104,10 +2207,16 @@ const char* obd2_get_current_header(void) {
     return current_active_header;
 }
 
-// After ATZ (and before any ATSH) the adapter sends to the functional broadcast address
+const char* obd2_get_current_rx_filter(void) {
+    return current_rx_filter;
+}
+
+// After ATZ (and before any ATSH/ATCRA) the adapter sends to the functional
+// broadcast address and uses the default receive filter
 void obd2_init_header_state(void) {
     portENTER_CRITICAL(&req_mux);
     strcpy(current_active_header, DEFAULT_BROADCAST_HEADER);
+    current_rx_filter[0] = '\0';
     portEXIT_CRITICAL(&req_mux);
 
     #if OBD2_VERBOSE_LOGS > 0

@@ -34,10 +34,12 @@ Proponowana kolejność: 1 → 2 → 3 (weryfikacja na aucie), reszta wg potrzeb
      4. To samo dla `2102`…`2105`.
      5. Opisane pola można dopisać jako szablon `PID_TEMPLATES`.
 
-4. **Adresy ECU spoza 7E0–7E7**
-   - BMS (`7E4`) i sterownik hybrydy/napędu elektrycznego (`7E2`) – samo `ATSH` powinno wystarczyć.
-   - Zegary (`7C6`→`7CE`), BCM (`7A0`→`7A8`) – może być potrzebny filtr odbioru `ATCRA`, którego
-     firmware nie ustawia. Do sprawdzenia na konkretnym adapterze (klony ELM327 różnią się).
+4. ~~**Adresy ECU spoza 7E0–7E7**~~ **Zrobione (2026-12-07)**: dla nagłówków spoza `7DF`/`7E0`–`7E7`
+   planista po `ATSH` ustawia filtr odbioru `ATCRA<nagłówek+8>` (`7C6` → `7CE`), przy powrocie `ATCRA`.
+   Nagłówek własnego PID-u tylko 11-bit (3 znaki hex). Emulator: rygorystyczny filtr + blok zegarów
+   `22B002` na `7C6`. Szczegóły w `docs/plans/ecu-addresses/tasks.md`. Do sprawdzenia ręcznie: emulator,
+   na aucie `7C6`/`7A0` i odpowiedzi wieloramkowe (Flow Control).
+   - BMS (`7E4`) i sterownik hybrydy/napędu elektrycznego (`7E2`) – samo `ATSH` wystarcza (bez `ATCRA`).
 
 5. **Protokół i czasy**
    - Kia/Hyundai od ~2008 (UE): CAN 11-bit 500k – `ATSP6` zamiast `ATSP0` pomija wyszukiwanie
