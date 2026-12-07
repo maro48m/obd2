@@ -77,19 +77,19 @@ static void test_transform_single_byte(void) {
     char out[32];
 
     // Vehicle Speed 0x010D: raw km/h, no scaling
-    CHECK(transform_pid_value("4B", 1, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "speed parse");
+    CHECK(transform_pid_value("4B", 1, 0, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "speed parse");
     CHECK_STR(out, "75");
 
     // Coolant temperature 0x0105: raw - 40, in degrees C
-    CHECK(transform_pid_value("5A", 1, 0, 0, 1, -40, 0, out, sizeof(out)) == ESP_OK, "coolant parse");
+    CHECK(transform_pid_value("5A", 1, 0, false, 0, 0, 1, -40, 0, out, sizeof(out)) == ESP_OK, "coolant parse");
     CHECK_STR(out, "50");
 
     // Below freezing: raw 0x00 maps to -40 C
-    CHECK(transform_pid_value("00", 1, 0, 0, 1, -40, 0, out, sizeof(out)) == ESP_OK, "coolant min");
+    CHECK(transform_pid_value("00", 1, 0, false, 0, 0, 1, -40, 0, out, sizeof(out)) == ESP_OK, "coolant min");
     CHECK_STR(out, "-40");
 
     // Engine load 0x0104: raw * 100/255, one decimal
-    CHECK(transform_pid_value("FF", 1, 0, 0, 0.3922f, 0, 1, out, sizeof(out)) == ESP_OK, "load parse");
+    CHECK(transform_pid_value("FF", 1, 0, false, 0, 0, 0.3922f, 0, 1, out, sizeof(out)) == ESP_OK, "load parse");
     CHECK_STR(out, "100.0");
 }
 
@@ -97,15 +97,15 @@ static void test_transform_two_bytes(void) {
     char out[32];
 
     // Engine RPM 0x010C: ((A*256)+B) / 4
-    CHECK(transform_pid_value("0FA0", 2, 0, 0, 0.25f, 0, 0, out, sizeof(out)) == ESP_OK, "rpm parse");
+    CHECK(transform_pid_value("0FA0", 2, 0, false, 0, 0, 0.25f, 0, 0, out, sizeof(out)) == ESP_OK, "rpm parse");
     CHECK_STR(out, "1000");
 
     // Idle around 750 rpm
-    CHECK(transform_pid_value("0BB8", 2, 0, 0, 0.25f, 0, 0, out, sizeof(out)) == ESP_OK, "rpm idle");
+    CHECK(transform_pid_value("0BB8", 2, 0, false, 0, 0, 0.25f, 0, 0, out, sizeof(out)) == ESP_OK, "rpm idle");
     CHECK_STR(out, "750");
 
     // MAF 0x0110: ((A*256)+B) / 100, two decimals
-    CHECK(transform_pid_value("1A2B", 2, 0, 0, 0.01f, 0, 2, out, sizeof(out)) == ESP_OK, "maf parse");
+    CHECK(transform_pid_value("1A2B", 2, 0, false, 0, 0, 0.01f, 0, 2, out, sizeof(out)) == ESP_OK, "maf parse");
     CHECK_STR(out, "66.99");
 }
 
@@ -113,22 +113,22 @@ static void test_transform_start_byte(void) {
     char out[32];
 
     // start_byte skips leading bytes: read the second byte of "FF4B"
-    CHECK(transform_pid_value("FF4B", 1, 1, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "start_byte 1");
+    CHECK(transform_pid_value("FF4B", 1, 1, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "start_byte 1");
     CHECK_STR(out, "75");
 
     // Read bytes 2-3 of a four-byte payload
-    CHECK(transform_pid_value("00000FA0", 2, 2, 0, 0.25f, 0, 0, out, sizeof(out)) == ESP_OK, "start_byte 2");
+    CHECK(transform_pid_value("00000FA0", 2, 2, false, 0, 0, 0.25f, 0, 0, out, sizeof(out)) == ESP_OK, "start_byte 2");
     CHECK_STR(out, "1000");
 }
 
 static void test_transform_four_bytes(void) {
     char out[32];
 
-    CHECK(transform_pid_value("00000100", 4, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "4-byte parse");
+    CHECK(transform_pid_value("00000100", 4, 0, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "4-byte parse");
     CHECK_STR(out, "256");
 
     // Top bit set - must not be treated as a negative number
-    CHECK(transform_pid_value("80000000", 4, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "4-byte high bit");
+    CHECK(transform_pid_value("80000000", 4, 0, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "4-byte high bit");
     CHECK_STR(out, "2147483648");
 }
 
@@ -136,10 +136,10 @@ static void test_transform_pre_offset(void) {
     char out[32];
 
     // Short fuel trim 0x0106: (raw - 128) * 100/128
-    CHECK(transform_pid_value("80", 1, 0, -128, 0.78125f, 0, 1, out, sizeof(out)) == ESP_OK, "trim zero");
+    CHECK(transform_pid_value("80", 1, 0, false, 0, -128, 0.78125f, 0, 1, out, sizeof(out)) == ESP_OK, "trim zero");
     CHECK_STR(out, "0.0");
 
-    CHECK(transform_pid_value("00", 1, 0, -128, 0.78125f, 0, 1, out, sizeof(out)) == ESP_OK, "trim min");
+    CHECK(transform_pid_value("00", 1, 0, false, 0, -128, 0.78125f, 0, 1, out, sizeof(out)) == ESP_OK, "trim min");
     CHECK_STR(out, "-100.0");
 }
 
@@ -147,28 +147,192 @@ static void test_transform_rejects_short_data(void) {
     char out[32];
 
     // Two-byte PID given one byte of data
-    CHECK(transform_pid_value("0F", 2, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_SIZE,
+    CHECK(transform_pid_value("0F", 2, 0, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_SIZE,
           "short data must be rejected");
     CHECK_STR(out, "ERR");
 
     // start_byte pushes the read past the end of the payload
-    CHECK(transform_pid_value("4B", 1, 4, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_SIZE,
+    CHECK(transform_pid_value("4B", 1, 4, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_SIZE,
           "start_byte past end must be rejected");
     CHECK_STR(out, "ERR");
 
     // Empty payload
-    CHECK(transform_pid_value("", 1, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_SIZE,
+    CHECK(transform_pid_value("", 1, 0, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_SIZE,
           "empty data must be rejected");
+    CHECK_STR(out, "ERR");
 }
 
 static void test_transform_rejects_bad_width(void) {
     char out[32];
 
-    // Only 1, 2 and 4 byte reads are defined
-    CHECK(transform_pid_value("0F0F0F", 3, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_ARG,
-          "3-byte width must be rejected");
-    CHECK(transform_pid_value("0F", 0, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_ARG,
+    // Only 1-4 byte reads are defined
+    snprintf(out, sizeof(out), "stale");
+    CHECK(transform_pid_value("0F", 0, 0, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_ARG,
           "0-byte width must be rejected");
+    CHECK_STR(out, "ERR");
+
+    snprintf(out, sizeof(out), "stale");
+    CHECK(transform_pid_value("0F0F0F0F0F", 5, 0, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_ARG,
+          "5-byte width must be rejected");
+    CHECK_STR(out, "ERR");
+
+    // Not hex: sscanf reads nothing
+    snprintf(out, sizeof(out), "stale");
+    CHECK(transform_pid_value("ZZ", 1, 0, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_ARG,
+          "non-hex data must be rejected");
+    CHECK_STR(out, "ERR");
+}
+
+static void test_transform_three_bytes(void) {
+    char out[32];
+
+    CHECK(transform_pid_value("0F0F0F", 3, 0, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK,
+          "3-byte width must be accepted");
+    CHECK_STR(out, "986895");
+
+    CHECK(transform_pid_value("00FFFFFF", 3, 1, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK,
+          "3-byte read at start_byte 1");
+    CHECK_STR(out, "16777215");
+}
+
+static void test_transform_signed(void) {
+    char out[32];
+
+    // int8
+    CHECK(transform_pid_value("FF", 1, 0, true, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "int8 -1");
+    CHECK_STR(out, "-1");
+    CHECK(transform_pid_value("80", 1, 0, true, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "int8 min");
+    CHECK_STR(out, "-128");
+    CHECK(transform_pid_value("7F", 1, 0, true, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "int8 max");
+    CHECK_STR(out, "127");
+
+    // int16, e.g. BMS current x0.1 A
+    CHECK(transform_pid_value("FF38", 2, 0, true, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "int16 -200");
+    CHECK_STR(out, "-200");
+    CHECK(transform_pid_value("FF38", 2, 0, true, 0, 0, 0.1f, 0, 1, out, sizeof(out)) == ESP_OK, "int16 scaled");
+    CHECK_STR(out, "-20.0");
+    CHECK(transform_pid_value("0064", 2, 0, true, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "int16 positive");
+    CHECK_STR(out, "100");
+
+    // int24
+    CHECK(transform_pid_value("FFFFFE", 3, 0, true, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "int24 -2");
+    CHECK_STR(out, "-2");
+    CHECK(transform_pid_value("800000", 3, 0, true, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "int24 min");
+    CHECK_STR(out, "-8388608");
+    CHECK(transform_pid_value("7FFFFF", 3, 0, true, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "int24 max");
+    CHECK_STR(out, "8388607");
+
+    // int32 without a mask (width 32: no 1u << 32)
+    CHECK(transform_pid_value("80000000", 4, 0, true, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "int32 min");
+    CHECK_STR(out, "-2147483648");
+    CHECK(transform_pid_value("FFFFFFFF", 4, 0, true, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "int32 -1");
+    CHECK_STR(out, "-1");
+    CHECK(transform_pid_value("00000064", 4, 0, true, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "int32 positive");
+    CHECK_STR(out, "100");
+
+    // Offsets apply to the signed value
+    CHECK(transform_pid_value("FF", 1, 0, true, 0, 1, 2, 3, 0, out, sizeof(out)) == ESP_OK, "signed + formula");
+    CHECK_STR(out, "3");   // (-1 + 1) * 2 + 3
+}
+
+static void test_transform_bit_mask(void) {
+    char out[32];
+
+    // Single bit flag 0x08
+    CHECK(transform_pid_value("08", 1, 0, false, 0x08, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "bit set");
+    CHECK_STR(out, "1");
+    CHECK(transform_pid_value("F7", 1, 0, false, 0x08, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "bit clear");
+    CHECK_STR(out, "0");
+    CHECK(transform_pid_value("FF0C", 1, 1, false, 0x08, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "bit at start_byte");
+    CHECK_STR(out, "1");
+
+    // Multi-bit field shifted down: nibble 0x0F00 of a 2-byte read
+    CHECK(transform_pid_value("0A50", 2, 0, false, 0x0F00, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "nibble");
+    CHECK_STR(out, "10");
+    CHECK(transform_pid_value("F3FF", 2, 0, false, 0x0F00, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "nibble other bits");
+    CHECK_STR(out, "3");
+
+    // Mask + sign: 4-bit two's complement field
+    CHECK(transform_pid_value("0A50", 2, 0, true, 0x0F00, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "signed nibble neg");
+    CHECK_STR(out, "-6");
+    CHECK(transform_pid_value("0750", 2, 0, true, 0x0F00, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "signed nibble pos");
+    CHECK_STR(out, "7");
+
+    // Full 32-bit mask behaves like no mask
+    CHECK(transform_pid_value("80000000", 4, 0, false, 0xFFFFFFFFu, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "mask32");
+    CHECK_STR(out, "2147483648");
+    CHECK(transform_pid_value("80000000", 4, 0, true, 0xFFFFFFFFu, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "mask32 signed");
+    CHECK_STR(out, "-2147483648");
+    CHECK(transform_pid_value("FFFFFFFF", 4, 0, true, 0xFFFFFFFFu, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "mask32 signed -1");
+    CHECK_STR(out, "-1");
+
+    // Top bit only
+    CHECK(transform_pid_value("80000000", 4, 0, false, 0x80000000u, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "top bit");
+    CHECK_STR(out, "1");
+
+    // Mask with a gap (config rejects it): bits are cut out and shifted, not compacted
+    CHECK(transform_pid_value("0F", 1, 0, false, 0x0A, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "gapped mask");
+    CHECK_STR(out, "5");
+    // ... signed: width 3 (bit length of 0b101), sign bit set -> -3
+    CHECK(transform_pid_value("0F", 1, 0, true, 0x0A, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "gapped mask signed");
+    CHECK_STR(out, "-3");
+
+    // Mask wider than the data: clipped to the 16 read bits, sign bit is bit 15
+    CHECK(transform_pid_value("FFFF", 2, 0, true, 0xFFFFFFFFu, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK,
+          "mask clipped to data width");
+    CHECK_STR(out, "-1");
+
+    // Mask entirely above the data selects nothing
+    snprintf(out, sizeof(out), "stale");
+    CHECK(transform_pid_value("FF", 1, 0, false, 0x0100, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_ARG,
+          "mask outside the data must be rejected");
+    CHECK_STR(out, "ERR");
+}
+
+static void test_transform_rejects_non_hex(void) {
+    char out[32];
+
+    snprintf(out, sizeof(out), "stale");
+    CHECK(transform_pid_value("001Z", 2, 0, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_ARG,
+          "half-hex byte must be rejected");
+    CHECK_STR(out, "ERR");
+
+    snprintf(out, sizeof(out), "stale");
+    CHECK(transform_pid_value("-1", 1, 0, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_ARG,
+          "sign character must be rejected");
+    CHECK_STR(out, "ERR");
+
+    snprintf(out, sizeof(out), "stale");
+    CHECK(transform_pid_value(" F", 1, 0, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_ERR_INVALID_ARG,
+          "space must be rejected");
+    CHECK_STR(out, "ERR");
+}
+
+static void test_transform_negative_zero(void) {
+    char out[32];
+
+    // -3 * 0.1 = -0.3 rounds to zero: no "-0"
+    CHECK(transform_pid_value("FFFD", 2, 0, true, 0, 0, 0.1f, 0, 0, out, sizeof(out)) == ESP_OK, "-0.3 -> 0");
+    CHECK_STR(out, "0");
+
+    CHECK(transform_pid_value("FFFF", 2, 0, true, 0, 0, 0.01f, 0, 1, out, sizeof(out)) == ESP_OK, "-0.01 -> 0.0");
+    CHECK_STR(out, "0.0");
+
+    // A real negative value keeps its sign
+    CHECK(transform_pid_value("FFF6", 2, 0, true, 0, 0, 0.1f, 0, 1, out, sizeof(out)) == ESP_OK, "-1.0 stays");
+    CHECK_STR(out, "-1.0");
+}
+
+static void test_transform_double_precision(void) {
+    char out[32];
+
+    // Above 2^24 a float would round these
+    CHECK(transform_pid_value("7FFFFFFF", 4, 0, true, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "int32 max");
+    CHECK_STR(out, "2147483647");
+    CHECK(transform_pid_value("FFFFFFFF", 4, 0, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "uint32 max");
+    CHECK_STR(out, "4294967295");
+    CHECK(transform_pid_value("01000001", 4, 0, false, 0, 0, 1, 0, 0, out, sizeof(out)) == ESP_OK, "2^24 + 1");
+    CHECK_STR(out, "16777217");
 }
 
 // =============================================================================
@@ -386,6 +550,110 @@ static void test_parse_custom_pids(void) {
     CHECK_STR(last_cb_value, "100.0");
 
     CHECK(obd2_set_custom_pids(NULL, 0) == ESP_OK, "clearing custom PIDs must succeed");
+}
+
+// Several values from one answer: every matching entry gets its own callback
+
+#define MAX_CB_RECORDS 8
+
+typedef struct {
+    size_t index;
+    char value[64];
+} cb_record_t;
+
+static cb_record_t cb_records[MAX_CB_RECORDS];
+static int cb_record_count;
+
+static void record_response(size_t index, const char *name, const char *value) {
+    (void)name;
+    if (cb_record_count < MAX_CB_RECORDS) {
+        cb_records[cb_record_count].index = index;
+        snprintf(cb_records[cb_record_count].value, sizeof(cb_records[0].value), "%s", value ? value : "");
+    }
+    cb_record_count++;
+}
+
+// Same as the firmware callback used to do: clear the parser buffers right away
+static void record_and_clear_response(size_t index, const char *name, const char *value) {
+    record_response(index, name, value);
+    clear_obd2_static_buffers();
+}
+
+// Three custom PIDs on one block answer "6101":
+//   [0] int16 at byte 0, x0.1          FF38 -> -20.0
+//   [1] bit 0x08 of byte 2             0C   -> 1
+//   [2] signed nibble 0xF0 of byte 3   E5   -> -2
+static size_t set_sibling_pids(void) {
+    static custom_pid_entry_t entries[3];
+    init_entry(&entries[0], "BMS Current", "2101", "6101", "A", "7E4");
+    entries[0].info.is_signed = true;
+    entries[0].info.scale = 0.1f;
+
+    init_entry(&entries[1], "Charging Flag", "2101", "6101", "", "7E4");
+    entries[1].info.data_bytes = 1;
+    entries[1].info.start_byte = 2;
+    entries[1].info.bit_mask = 0x08;
+    entries[1].info.decimal_places = 0;
+
+    init_entry(&entries[2], "Signed Nibble", "2101", "6101", "", "7E4");
+    entries[2].info.data_bytes = 1;
+    entries[2].info.start_byte = 3;
+    entries[2].info.is_signed = true;
+    entries[2].info.bit_mask = 0xF0;
+    entries[2].info.decimal_places = 0;
+
+    obd2_set_custom_pids(entries, 3);
+    return obd2_get_builtin_pid_count();
+}
+
+static void check_sibling_records(size_t first, const char *what) {
+    CHECK(cb_record_count == 3, "%s: expected 3 callbacks, got %d", what, cb_record_count);
+    if (cb_record_count < 3) {
+        return;
+    }
+    CHECK(cb_records[0].index == first, "%s: first entry index (got %zu)", what, cb_records[0].index);
+    CHECK_STR(cb_records[0].value, "-20.0");
+    CHECK(cb_records[1].index == first + 1, "%s: second entry index (got %zu)", what, cb_records[1].index);
+    CHECK_STR(cb_records[1].value, "1");
+    CHECK(cb_records[2].index == first + 2, "%s: third entry index (got %zu)", what, cb_records[2].index);
+    CHECK_STR(cb_records[2].value, "-2");
+}
+
+static void parse_recorded(obd2_response_cb_t cb, const char *raw) {
+    obd2_init(cb);
+    obd2_track_elm327_command("ATE0");
+    obd2_track_elm327_command("ATL0");
+    obd2_track_elm327_command("ATS0");
+    obd2_track_elm327_command("ATH0");
+    cb_record_count = 0;
+    obd2_parse_response((const uint8_t *)raw, (uint16_t)strlen(raw));
+}
+
+static void test_parse_sibling_pids(void) {
+    size_t first = set_sibling_pids();
+
+    parse_recorded(record_response, "6101FF380CE5\r\r>");
+    check_sibling_records(first, "plain callback");
+
+    // A callback that clears the parser buffers must not break later matches
+    parse_recorded(record_and_clear_response, "6101FF380CE5\r\r>");
+    check_sibling_records(first, "clearing callback");
+
+    // Same answer as an ISO-TP block
+    parse_recorded(record_and_clear_response,
+                   "008\r0:6101FF380CE5\r1:AAAAAAAAAAAAAA\r\r>");
+    check_sibling_records(first, "multi-frame block");
+
+    // One field past the data: only that sibling reports ERR
+    parse_recorded(record_response, "6101FF380C\r\r>");
+    CHECK(cb_record_count == 3, "short block: every sibling still gets a callback (got %d)", cb_record_count);
+    if (cb_record_count == 3) {
+        CHECK_STR(cb_records[0].value, "-20.0");
+        CHECK_STR(cb_records[1].value, "1");
+        CHECK_STR(cb_records[2].value, "ERR");
+    }
+
+    obd2_set_custom_pids(NULL, 0);
 }
 
 // =============================================================================
@@ -725,14 +993,15 @@ static void init_scheduler(void) {
     static custom_pid_entry_t mfr;
 
     init_parser();
-    init_entry(&mfr, "Mfr Temp", "2180", "6180", "C", "7E0");
+    // 21F0 is not a built-in code: a custom PID may not reuse a built-in request (config.c)
+    init_entry(&mfr, "Mfr Temp", "21F0", "61F0", "C", "7E0");
     obd2_set_custom_pids(&mfr, 1);
     obd2_on_link_reset();
     sent_reset();
 
     sched_rpm = obd2_find_pid_by_request("010C");
     sched_speed = obd2_find_pid_by_request("010D");
-    sched_mfr = obd2_find_pid_by_request("2180");
+    sched_mfr = obd2_find_pid_by_request("21F0");
 }
 
 static void test_scheduler_default_header(void) {
@@ -750,6 +1019,7 @@ static void test_scheduler_default_header(void) {
 
 static void test_scheduler_header_change(void) {
     init_scheduler();
+    CHECK(obd2_is_pid_custom(sched_mfr), "scheduler tests must drive the custom PID");
 
     CHECK(obd2_request_pid(sched_mfr) == ESP_OK, "request must succeed");
     CHECK(sent_count() == 1, "only ATSH may go out before its OK, got %d", sent_count());
@@ -757,16 +1027,16 @@ static void test_scheduler_header_change(void) {
 
     obd2_on_command_complete("OK");
     CHECK(sent_count() == 2, "PID must follow the OK");
-    CHECK_STR(sent_at(1), "2180");
+    CHECK_STR(sent_at(1), "21F0");
     CHECK_STR(obd2_get_current_header(), "7E0");
 
-    obd2_on_command_complete("6180007B");
+    obd2_on_command_complete("61F0007B");
     CHECK(last_cb_index == sched_mfr, "manufacturer reply must be parsed");
 
     // Same header again: no second ATSH
     obd2_request_pid(sched_mfr);
-    CHECK(sent_count() == 3 && strcmp(sent_at(2), "2180") == 0, "no ATSH when the header matches");
-    obd2_on_command_complete("6180007B");
+    CHECK(sent_count() == 3 && strcmp(sent_at(2), "21F0") == 0, "no ATSH when the header matches");
+    obd2_on_command_complete("61F0007B");
 
     // Back to a broadcast PID: ATSH7DF first
     obd2_request_pid(sched_rpm);
@@ -815,9 +1085,9 @@ static void test_scheduler_busy_keeps_latest(void) {
     CHECK_STR(sent_at(1), "ATSH7E0");
 
     obd2_on_command_complete("OK");
-    obd2_on_command_complete("6180007B");
+    obd2_on_command_complete("61F0007B");
     CHECK(sent_count() == 3, "queue must be empty afterwards, got %d", sent_count());
-    CHECK_STR(sent_at(2), "2180");
+    CHECK_STR(sent_at(2), "21F0");
 }
 
 static void test_scheduler_pid_timeout_starts_next(void) {
@@ -840,7 +1110,7 @@ static void test_scheduler_link_reset(void) {
     CHECK_STR(obd2_get_current_header(), "7DF");
 
     // The queued request is dropped and the scheduler is idle
-    obd2_on_command_complete("6180007B");
+    obd2_on_command_complete("61F0007B");
     CHECK(sent_count() == 2, "nothing may start from a dropped queue, got %d", sent_count());
 
     obd2_request_pid(sched_speed);
@@ -883,6 +1153,12 @@ int main(void) {
     test_transform_pre_offset();
     test_transform_rejects_short_data();
     test_transform_rejects_bad_width();
+    test_transform_three_bytes();
+    test_transform_signed();
+    test_transform_bit_mask();
+    test_transform_rejects_non_hex();
+    test_transform_negative_zero();
+    test_transform_double_precision();
 
     test_builtin_table();
     test_builtin_pids_are_not_custom();
@@ -895,6 +1171,7 @@ int main(void) {
     test_parse_mode22_builtin();
     test_parse_mode22_truncated();
     test_parse_custom_pids();
+    test_parse_sibling_pids();
 
     test_support_bitmap_first_range();
     test_support_bitmap_other_range();

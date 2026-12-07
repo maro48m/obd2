@@ -253,7 +253,7 @@ Struktura wpisu (`pid_info_t`, `types.h`):
 | `response_pid` | Prefiks oczekiwanej odpowiedzi | `"410C"` |
 | `unit` | Jednostka | `"rpm"` |
 | `header` | Nagłówek CAN (`NULL` = broadcast `7DF`) | `NULL` |
-| `data_bytes` | Liczba bajtów wartości: 1, 2 lub 4 | `2` |
+| `data_bytes` | Liczba bajtów wartości: 1–4 | `2` |
 | `start_byte` | Przesunięcie w bajtach danych | `0` |
 | `pre_offset` | Dodawane przed skalowaniem | `0` |
 | `scale` | Mnożnik | `0.25` |
@@ -264,6 +264,8 @@ Struktura wpisu (`pid_info_t`, `types.h`):
 | `min_value`, `max_value` | Zakres dla zegara / paska | `0`, `8000` |
 | `label_scale_factor` | Skala etykiet podziałki (0.001 → „x1000”) | `0.001` |
 | `needle_scale_factor` | Skala pozycji wskazówki (wynik musi być całkowity) | `0.1` |
+| `is_signed` | Wartość ze znakiem (uzupełnienie do dwóch w szerokości pola) | `false` |
+| `bit_mask` | Maska bitowa (0 = brak); pole = `(raw & mask) >> przesunięcie` | `0` |
 
 ### 3.3. Wysyłanie żądania – planista (`obd2_request_pid`)
 
@@ -316,9 +318,14 @@ Zakres bitmapy „PIDs supported” parser bierze z kodu odpowiedzi.
 4. **Podział**: początek musi pasować do `41xx`, `42xx`, `61xx` lub `62xxxx` → `pid_code`
    (4 znaki; dla trybu 22 – 6 znaków, bo identyfikator DID jest 2-bajtowy); reszta → `data_part`.
    Inaczej callback `"Parse Error"`.
-5. **Dopasowanie** `pid_code` do `response_pid` w tabeli (wbudowane + własne), bez rozróżniania wielkości liter.
-6. **Przeliczenie** – `parse_fn` albo uniwersalny wzór (`transform_pid_value`).
-7. Callback `response_callback(index, name, value)`; nieznany kod → `"Unknown PID"`.
+5. **Dopasowanie** `pid_code` do `response_pid` w tabeli (wbudowane + własne), bez rozróżniania wielkości
+   liter. Kod i dane są kopiowane do osobnych buforów przed pętlą; dopasowań może być kilka (np. kilka
+   własnych PID-ów czytających różne bajty bloku `6101`).
+6. **Przeliczenie** – `parse_fn` albo uniwersalny wzór (`transform_pid_value`) – dla każdego dopasowania.
+7. Callback `response_callback(index, name, value)` **dla każdego dopasowania**; nieznany kod →
+   `"Unknown PID"`. `main.c` aktualizuje ekran tylko dla aktywnego PID-u (`s_active_pid_table_index`)
+   lub błędów (`SIZE_MAX`), logger zapisuje wszystkie wartości (surowa odpowiedź tylko w pierwszym wierszu).
+   Po pętli parser sam czyści swoje bufory.
 
 #### 3.4.1. Odpowiedzi wieloramkowe (ISO-TP)
 
@@ -354,10 +361,16 @@ bajtach 56–57 (0,01 V/bit); pozostałe bajty mają wartość równą swojemu p
 ### 3.5. Uniwersalny wzór przeliczenia
 
 ```
-raw    = bajty data_part od start_byte, długość data_bytes (big-endian)
-wynik  = (raw + pre_offset) × scale + post_offset
-tekst  = printf("%.{decimal_places}f", wynik)
+raw    = bajty data_part od start_byte, długość data_bytes 1–4 (big-endian, bez znaku)
+maska  = gdy bit_mask ≠ 0: raw = (raw & bit_mask) >> liczba_zer_na_końcu(bit_mask)
+         (maska przycinana do data_bytes × 8 bitów; szerokość pola = bity maski po przesunięciu)
+znak   = gdy is_signed: uzupełnienie do dwóch w szerokości pola (bez maski: data_bytes × 8)
+wynik  = (raw + pre_offset) × scale + post_offset   (obliczenia w double)
+tekst  = printf("%.{decimal_places}f", wynik)       ("-0" → "0")
 ```
+
+Przykłady bloku `2101` z emulatora: prąd baterii – `start_byte` 30, 2 bajty, `is_signed`, skala 0.1
+(`FE25` → −47.5 A); sprężarka A/C – `start_byte` 40, 1 bajt, maska `0x08` (→ 0/1).
 
 Przykłady:
 
@@ -368,7 +381,7 @@ Przykłady:
 | `0106` Short Fuel Trim | `410690` | 0x90 = 144 | (144 − 128) × 0.78125 | `12.5` % |
 | `010D` Vehicle Speed | `410D3C` | 0x3C = 60 | 60 × 1 | `60` km/h |
 
-Brak wystarczającej liczby bajtów → `"ERR"`.
+Brak wystarczającej liczby bajtów, znaki spoza hex, `data_bytes` spoza 1–4 albo maska pusta po przycięciu → `"ERR"`.
 
 ### 3.6. Parsery specjalne (`parse_fn`)
 

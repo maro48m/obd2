@@ -77,6 +77,7 @@ Smart detection testuje wszystkie kombinacje characteristic (write/notify/read) 
 - Zapamiętane urządzenie BLE: nazwa, adres MAC, UUID serwisu i charakterystyk, metoda odpowiedzi (notify/read)
 - Lista wyświetlanych PIDów: indeks, typ wyświetlania (gauge/numeric/bar), interwał ms
 - Maks. 5 PIDów na liście wyświetlania, 20 własnych PIDów
+- Własny PID: `start_byte`, `data_bytes` 1–4, `is_signed`, `bit_mask` (ciągła); identyfikowany po `id` (indeks tabeli) – kilka własnych PID-ów może czytać ten sam blok (np. `2101`), parser woła callback dla każdego dopasowania, ekran pokazuje tylko aktywny PID
 
 ## Sterowanie dotykiem
 - **Swipe pionowy** – przełączanie między PIDami na liście
@@ -125,7 +126,7 @@ Rejestracja handlerów: `web_server_start()`. Każdy `POST` wymaga nagłówka `H
 - MicroPython na ESP32 z BLE (`bluetooth` + `aioble`)
 - Rozgłasza się pod nazwą `OBDII` (pasuje do filtra `OBD`/`ELM`/`327` w firmware)
 - Obsługuje **wszystkie 176 PIDów** z tabeli firmware (Mode 01, 21, 22)
-- Bloki producenta `2101` / `220101` (`BLOCK_PIDS`) – odpowiedź wieloramkowa ISO-TP; RPM na bajtach 20–21, temp. płynu na 45, napięcie na 56–57 (`start_byte` własnego PID-u)
+- Bloki producenta `2101` / `220101` (`BLOCK_PIDS`) – odpowiedź wieloramkowa ISO-TP; RPM na bajtach 20–21, prąd baterii int16 ze znakiem (0,1 A/bit) na 30–31, flagi na 40 (bit 0 ładowanie, bit 3 sprężarka A/C), temp. płynu na 45, napięcie na 56–57 (`start_byte` własnego PID-u)
 - Symulowane dane: RPM/prędkość sinusoidalnie, temp z rozgrzewką, napięcie
 - Serwis BLE: FFF0/FFF1/FFF2/FFF3 (identyczne UUID jak prawdziwy ELM327)
 - Uruchomienie: wgraj `obd2_emulator.py` jako `main.py` na płytkę emulatora albo w REPL `import obd2_emulator`

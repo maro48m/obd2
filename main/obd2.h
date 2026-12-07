@@ -116,10 +116,27 @@ void obd2_parse_response(const uint8_t *data, uint16_t len);
  * @param command ELM327 command string (e.g., "ATE0", "ATL1")
  */
 void obd2_track_elm327_command(const char *command);
+// Clears the parser's line/working/code/data buffers. obd2_parse_response()
+// calls it itself after the last callback; callers need not.
 void clear_obd2_static_buffers(void);
+
+/**
+ * @brief Decode one field of a PID answer into text
+ *
+ * raw = data_bytes (1-4) big-endian bytes from start_byte; with bit_mask != 0
+ * raw = (raw & bit_mask) >> trailing zeros of the mask (mask bits above
+ * data_bytes * 8 are dropped; an empty result is an error), field width = bit
+ * length of the shifted mask (else data_bytes * 8); is_signed = two's complement
+ * in that width; then (value + pre_offset) * scale + post_offset in double.
+ *
+ * @return ESP_OK, ESP_ERR_INVALID_SIZE (too little data) or ESP_ERR_INVALID_ARG;
+ *         on error output holds "ERR"
+ */
 esp_err_t transform_pid_value(const char *hex_data,
                               uint8_t data_bytes,
                               uint8_t start_byte,
+                              bool is_signed,
+                              uint32_t bit_mask,
                               float pre_offset,
                               float scale,
                               float post_offset,

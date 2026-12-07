@@ -142,10 +142,52 @@ uint8_t config_get_display_list_count(void);
  * @return Number of entries written
  */
 uint8_t config_get_display_list_snapshot(pid_display_config_t *out, uint8_t out_capacity);
-esp_err_t config_save_displayed_pids(cJSON *displayed_pids_array);
-esp_err_t config_add_custom_pid(cJSON *custom_pid_data);
-esp_err_t config_update_custom_pid(cJSON *update_data);
-esp_err_t config_delete_custom_pid(const char *pid_id);
+/**
+ * @brief Replace the PID display list from a Web API request
+ *
+ * Request: {"rev": <custom PID revision>, "displayedPids": [{"id": <PID table
+ * index>, "displayType": "gauge|numeric|bar"}, ...]}. Items without "id" fall
+ * back to "pidNumber" (request code; refused when several PIDs share it).
+ * A "rev" other than config_get_custom_pids_rev() → ESP_ERR_INVALID_VERSION.
+ */
+esp_err_t config_save_displayed_pids(const cJSON *request, char *err, size_t err_size);
+
+/**
+ * @brief Revision of the custom PID list, bumped by every add/update/delete
+ *
+ * Custom PID ids shift when one is deleted; the page sends back the revision it
+ * loaded ("rev") and requests made against an older list are refused with
+ * ESP_ERR_INVALID_VERSION. Requests without "rev" (older pages) are not checked.
+ */
+uint32_t config_get_custom_pids_rev(void);
+
+/*
+ * Custom PID management. A custom PID is identified by "id" - its index in the
+ * PID table (built-in PIDs first, then custom ones), as /api/all-pids lists it.
+ * Several custom PIDs may share a request code; none may reuse a built-in one.
+ *
+ * On failure, err (optional, err_size bytes) receives a readable reason that
+ * the Web API returns to the user. update/delete check "rev" like
+ * config_save_displayed_pids(). If the change succeeded in RAM but writing
+ * flash failed, the flash error is returned and the revision has changed.
+ */
+
+/** @brief Add a custom PID from an add request (pidCode, name, layout, scaling) */
+esp_err_t config_add_custom_pid(const cJSON *custom_pid_data, char *err, size_t err_size);
+
+/**
+ * @brief Replace the custom PID named by "id" (legacy: "originalPidCode")
+ *
+ * The request is the complete definition - omitted fields reset to defaults.
+ */
+esp_err_t config_update_custom_pid(const cJSON *update_data, char *err, size_t err_size);
+
+/**
+ * @brief Delete the custom PID named by "id" (legacy: "pidId" request code)
+ *
+ * Display list entries showing it are removed and later table indices shifted.
+ */
+esp_err_t config_delete_custom_pid(const cJSON *delete_data, char *err, size_t err_size);
 uint8_t config_get_active_pid_index(void);
 esp_err_t config_set_active_pid_index(uint8_t index);
 esp_err_t config_cycle_active_pid(bool forward);

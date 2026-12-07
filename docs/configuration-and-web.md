@@ -31,7 +31,8 @@
       {
         "name": "Oil Temp", "request_pid": "2180", "response_pid": "6180",
         "unit": "°C", "header": "7E0",
-        "data_bytes": 1, "pre_offset": 0, "scale": 1, "post_offset": -40,
+        "data_bytes": 1, "start_byte": 0, "is_signed": false, "bit_mask": 0,
+        "pre_offset": 0, "scale": 1, "post_offset": -40,
         "decimal_places": 0, "min_value": -40, "max_value": 215,
         "label_scale_factor": 1, "needle_scale_factor": 1, "is_supported": true
       }
@@ -51,6 +52,14 @@
 | `display_list[].display_type` | `gauge`, `numeric`, `bar` |
 | `display_list[].update_interval` | Odstęp między żądaniami w ms (0 → 3000 ms w `obd2_task`) |
 | `active_pid_index` | Pozycja na `display_list` aktualnie wyświetlana (zmieniana swipe'em) |
+| `custom_pids[].data_bytes` | Szerokość pola 1–4 bajty (big-endian) |
+| `custom_pids[].start_byte` | Przesunięcie pola w danych odpowiedzi (0 = pierwszy bajt po kodzie odpowiedzi) |
+| `custom_pids[].is_signed` | Pole w kodzie U2 (szerokość = bity maski albo `data_bytes × 8`) |
+| `custom_pids[].bit_mask` | Maska bitowa jako liczba (0 = całe pole); `raw = (raw & mask) >> zera_na_końcu_maski` |
+
+`start_byte`, `is_signed`, `bit_mask` są opcjonalne – plik ze starszego firmware wczytuje się jako
+`0` / `false` / `0`. `bit_mask` jest czytany przez `valuedouble` z kontrolą zakresu 0..0xFFFFFFFF
+(cJSON nasyca `valueint` do `INT_MAX`, co zepsułoby np. `0x80000000`).
 
 Limity: `MAX_PID_LIST_SIZE = 5` pozycji wyświetlania, `MAX_CUSTOM_PIDS = 20` własnych PID-ów.
 
@@ -61,15 +70,55 @@ Limity: `MAX_PID_LIST_SIZE = 5` pozycji wyświetlania, `MAX_CUSTOM_PIDS = 20` w�
 wskazują do nich. Po każdej kopii/przesunięciu wpisu trzeba wywołać `custom_pid_bind()`, a następnie
 `custom_pids_publish()` → `obd2_set_custom_pids()`, by `obd2.c` widział aktualne deskryptory.
 
-Reguły przy dodawaniu (`config_add_custom_pid`):
+**Tożsamość własnego PID-u = `id`** – indeks w połączonej tabeli PID (wbudowane, potem własne),
+taki jak w `GET /api/all-pids`. Kilka własnych PID-ów może mieć ten sam kod żądania i odpowiedzi
+(np. kilka wartości z bloku `2101` przy różnych `start_byte`); edycja, usuwanie i lista wyświetlania
+odwołują się do `id`, nie do kodu.
 
-- wymagane `pidCode` i `name`; kod nie może dublować PID-u własnego ani wbudowanego,
-- `dataBytes` spoza 1–4 → 2; `decimalPlaces` > 3 → 3; `scale` ≤ 0 → 1; `labelScaleFactor` ≤ 0 → 1,
+Reguły przy dodawaniu i edycji (`config_add_custom_pid`, `config_update_custom_pid`):
+
+- kody żądania i odpowiedzi oraz nagłówek są zamieniane na wielkie litery (kolizje sprawdzane na
+  znormalizowanym kodzie),
+- wymagane `pidCode` i `name`; kod żądania ani kod odpowiedzi (podany lub wyliczony) nie może
+  należeć do PID-u **wbudowanego** (porównanie bez rozróżniania wielkości liter); kolizje między
+  własnymi PID-ami są dozwolone,
+- edycja zastępuje **całą** definicję – pominięte pola wracają do wartości domyślnych (formularz
+  edycji wypełnia wszystkie pola z `/api/all-pids`),
+- wpis jest budowany i walidowany w kopii lokalnej – odrzucone żądanie nie zmienia zapisanego PID-u,
+- walidacja układu pola (`custom_pid_validate_layout()`, wspólna dla API i odczytu pliku):
+  - `data_bytes` 1–4 (`dataBytes` brak → 2, spoza zakresu → błąd),
+  - `start_byte + data_bytes ≤ 127` (dane odpowiedzi to tekst hex w buforze 256 znaków),
+  - maska ≠ 0 musi być ciągła (`v = m >> shift; (v & (v + 1)) == 0`) i mieścić się w
+    `data_bytes × 8` bitach,
+  - `is_signed` z maską wymaga szerokości maski ≥ 2 bity,
+- błąd walidacji → `{"success": false, "message": "<powód>"}` (np. „Bit mask 0xA must be one contiguous
+  run of bits”),
+- przy wczytywaniu pliku nieprawidłowe wartości są zastępowane bezpiecznymi (`data_bytes` → 2,
+  `start_byte` → 0, maska → 0, `is_signed` → false) z `LOG_W`; wpis z kodem odpowiedzi wbudowanego
+  PID-u zostaje, tylko z `LOG_W`,
+- `decimalPlaces` > 3 → 3; `scale` ≤ 0 → 1; `labelScaleFactor` ≤ 0 → 1,
 - `is_supported = true`,
 - brak `responsePid` → kod odpowiedzi jest wyliczany z żądania: bajt trybu + 0x40
   (`2180` → `6180`, `22E001` → `62E001`; `derive_response_pid()`). To samo przy edycji
   (`config_update_custom_pid`). Przy wczytywaniu konfiguracji wpisy z pustym `response_pid` albo równym
   kodowi żądania (zapisane przez starsze firmware) są naprawiane w ten sam sposób.
+
+**Rewizja listy własnych PID-ów** (`config_get_custom_pids_rev()`): licznik w RAM zwiększany pod
+`config_lock()` przy każdym add/update/delete. `id` własnego PID-u przesuwa się po usunięciu
+wcześniejszego, więc strona odsyła rewizję, którą wczytała (`rev`); update, delete i zapis listy
+wyświetlania z `rev` różnym od bieżącego są odrzucane (`ESP_ERR_INVALID_VERSION`, „PID list changed –
+reload the page”). Brak `rev` (starsza strona) – bez sprawdzenia. Stare pola identyfikujące PID kodem
+(`pidNumber`, `originalPidCode`, `pidId`) są odrzucane, gdy kod pasuje do kilku PID-ów („ambiguous –
+reload the page”).
+
+Błąd zapisu do flash po udanej zmianie w RAM: zmiana zostaje aktywna do restartu, odpowiedź ma
+`success: false`, `message` „Saved in memory, but writing flash failed” i `reload: true` – strona
+przeładowuje dane zamiast pozwolić na ponowienie (ponowne add utworzyłoby duplikat). Wybrane zamiast
+`success: true` z ostrzeżeniem, bo trwałość zmiany nie jest zapewniona.
+
+Usunięcie (`config_delete_custom_pid`): wszystkie pozycje listy wyświetlania wskazujące usunięty PID
+są usuwane, a indeksy PID-ów za nim zmniejszane o 1 (tabela się przesuwa); `active_pid_index`
+pozostaje na tym samym PID-ie, jeśli ten nadal jest na liście.
 
 ### 1.4. API modułu (wybór)
 
@@ -81,7 +130,7 @@ Reguły przy dodawaniu (`config_add_custom_pid`):
 | `save_current_device_to_config()` | Zapis aktywnego, zwalidowanego ELM327 z `elm327.c` |
 | `config_get_display_list_snapshot()` | Bezpieczna kopia listy PID dla tasków |
 | `config_save_displayed_pids(cJSON*)` | Zapis listy z Web API |
-| `config_add/update/delete_custom_pid()` | Zarządzanie własnymi PID-ami |
+| `config_add/update/delete_custom_pid(cJSON*, err, err_size)` | Zarządzanie własnymi PID-ami; `err` dostaje czytelny powód błędu |
 | `config_get/set_active_pid_index()`, `config_cycle_active_pid(forward)` | Aktywny PID |
 
 ---
@@ -120,23 +169,30 @@ jest serwowana pod `/` i korzysta z poniższych endpointów ścieżkami względn
 
 | Metoda | Ścieżka | Ciało żądania | Odpowiedź / działanie |
 |--------|---------|---------------|-----------------------|
-| GET | `/` | – | Strona konfiguracyjna |
+| GET | `/` | – | Strona konfiguracyjna (`Cache-Control: no-store`) |
 | GET | `/api/device-info` | – | `currentDevice {name, address, connected}`, `savedDevice {name, address, serviceUuid, …}` |
-| GET | `/api/all-pids` | – | `pids[]` (`id`, `name`, `requestPid`, `responsePid`, `unit`, `header`, `dataBytes`, `scale`, `preOffset`, `postOffset`, `decimalPlaces`, `minValue`, `maxValue`, `labelScaleFactor`, `isSupported`, `isCustom`), `totalSupported`, `listedPids`, `actualTotalPids` |
-| GET | `/api/displayed-pids` | – | Aktualna lista wyświetlania |
-| POST | `/api/config/save` | `{"displayedPids":[{"pidNumber":12,"displayType":"gauge"}, …]}` | Zapis listy (maks. 5; interwał ustawiany na 1000 ms) |
+| GET | `/api/all-pids` | – | `pids[]` (`id`, `name`, `requestPid`, `responsePid`, `unit`, `header`, `dataBytes`, `scale`, `preOffset`, `postOffset`, `decimalPlaces`, `minValue`, `maxValue`, `labelScaleFactor`, `isSupported`, `isCustom`; tylko dla `isCustom`: `startByte`, `isSigned`, `bitMask` jako liczba), `totalSupported`, `listedPids`, `actualTotalPids`, `customRev` (rewizja listy własnych PID-ów) |
+| GET | `/api/displayed-pids` | – | `displayedPids[]` (`id`, `pidNumber` = kod żądania, `displayType`), `count` |
+| POST | `/api/config/save` | `{"rev":3,"displayedPids":[{"id":12,"displayType":"gauge"}, …]}` | Zapis listy (maks. 5; interwał ustawiany na 1000 ms). Bez `id` – zgodność wsteczna: `pidNumber` (kod żądania, pierwsze dopasowanie) |
 | POST | `/api/save-current-device` | – | `save_current_device_to_config()` – trwały zapis połączonego ELM327 |
 | POST | `/api/clear-current-device` | – | Zapomnienie urządzenia BLE (PID-y zostają) |
 | POST | `/api/clear-all-config` | – | Pełne czyszczenie konfiguracji |
-| POST | `/api/add-custom-pid` | `{"pidCode","name","unit","responsePid","header","dataBytes","preOffset","scale","postOffset","minValue","maxValue","labelScaleFactor","decimalPlaces"}` | Dodanie własnego PID |
-| POST | `/api/update-custom-pid` | jw. + `originalPidCode` | Edycja własnego PID |
-| POST | `/api/delete-custom-pid` | `{"pidId":"…"}` | Usunięcie własnego PID |
+| POST | `/api/add-custom-pid` | `{"pidCode","name","unit","responsePid","header","dataBytes","startByte","isSigned","bitMask","preOffset","scale","postOffset","minValue","maxValue","labelScaleFactor","decimalPlaces"}` | Dodanie własnego PID |
+| POST | `/api/update-custom-pid` | jw. + `id`, `rev` (pełna definicja) | Edycja własnego PID; bez `id` – zgodność wsteczna: `originalPidCode` (pierwsze dopasowanie) |
+| POST | `/api/delete-custom-pid` | `{"id":180,"rev":3}` | Usunięcie własnego PID; bez `id` – zgodność wsteczna: `pidId` (kod żądania) |
 | GET | `/api/logs` | – | Pobranie `obd2_log.csv` (strumieniowo, kawałkami) |
 | GET | `/api/logs/status` | – | `enabled`, `file_size`, `entry_count`, `buffer_used`, `max_file_size` |
 | POST | `/api/logs/enable` | `{"enabled":true}` | Włączenie/wyłączenie logowania |
 | POST | `/api/logs/clear` | – | Wyczyszczenie pliku logu |
 
-Odpowiedzi `POST` mają postać `{"success": bool, "message": "…"}`.
+Odpowiedzi `POST` mają postać `{"success": bool, "message": "…"}`; przy błędzie walidacji własnego
+PID-u `message` zawiera powód. Odpowiedzi błędów add/update/delete i `config/save` mają też
+`reload` – `true`, gdy strona musi przeładować dane (nieaktualna rewizja albo zmiana tylko w RAM).
+
+Pola układu własnego PID-u w API: `dataBytes` 1–4, `startByte` liczba całkowita 0–126, `isSigned`
+bool, `bitMask` liczba (0..4294967295) albo string hex (`"0x08"`, `"08"`, `""` = brak maski,
+maks. 8 cyfr). Strona trzyma maskę jako `Number` i pokazuje ją jako tekst hex (bez operatorów
+bitowych JS, które obcinają do int32). Wzór w UI: `((signed(NB@S & 0xM) + pre) × scale + post) × label`.
 
 > Tabela endpointów w `CLAUDE.md` (np. `/api/pids/supported`, `/api/device/clear`) nie odpowiada
 > aktualnym ścieżkom – właściwe są te powyżej (z `web_server_start()`).

@@ -101,6 +101,15 @@ static uint32_t memory_warning_count = 0;
 
 static bool memory_critical_mode = false;
 
+// pid_table index of the PID currently shown on screen (SIZE_MAX = none).
+// Written by obd2_task (before each request) and by the swipe handler;
+// read by obd2_response_cb in the NimBLE context, whose filter path must not
+// touch the config (it would block on the config lock). Exception (existing
+// behaviour): update_connection_status() reads the config under its lock once,
+// on the transition to STATUS_CONNECTED. A size_t store/load is atomic on
+// Xtensa/RISC-V.
+static volatile size_t s_active_pid_table_index = SIZE_MAX;
+
 // UI task communication
 static QueueHandle_t ui_command_queue = NULL;
 static SemaphoreHandle_t ui_mutex = NULL;
@@ -211,10 +220,11 @@ static void send_ui_pid_update(size_t pid_index, const char* name, const char* v
 
 static void cleanup_memory(void) {
     size_t before = esp_get_free_heap_size();
-    
-    // Clear all OBD2 related buffers
-    clear_obd2_static_buffers();
-    
+
+    // OBD2 parser buffers are not cleared here: obd2_parse_response() clears
+    // them itself after every response, and clearing them from this task
+    // would race with the parser running in the NimBLE context.
+
     // Basic heap defrag
     void *temp = malloc(1024);
     if (temp) free(temp);
@@ -365,9 +375,13 @@ static void cycle_to_next_pid(bool forward) {
              display_config->display_type == PID_DISPLAY_GAUGE ? "GAUGE" :
              display_config->display_type == PID_DISPLAY_NUMERIC ? "NUMERIC" : "BAR");
     
+    // From now on only values of the new PID reach the screen; a response
+    // still in flight for the previous PID is dropped on purpose.
+    s_active_pid_table_index = display_config->pid_table_index;
+
     // Transition to appropriate screen type
     show_pid_display_screen(display_config->display_type);
-    
+
     // Request the new PID immediately
     if (elm327_is_connected()) {
         LOG_I(TAG, "📤 Requesting new PID: %s", pid_info->request_pid);
@@ -966,8 +980,13 @@ static void demo_mode_on_response(size_t pid_index, const char* value) {
                           pid_info ? pid_info->unit : "",
                           g_demo_mode.current_pid_index, total_pids,
                           g_demo_mode.response_count);
+    } else if (pid_index == SIZE_MAX) {
+        LOG_W(TAG, "⚠️ Demo mode: Error response while expecting PID %zu: %s",
+                 g_demo_mode.current_pid_index, value ? value : "null");
     } else {
-        LOG_W(TAG, "⚠️ Demo mode: Received response for PID %zu but expected %zu",
+        // Normal for blocks: every custom PID sharing the response code gets
+        // its own callback, so this is noise rather than a warning
+        LOG_D(TAG, "Demo mode: Received response for PID %zu but expected %zu",
                  pid_index, g_demo_mode.current_pid_index);
     }
 }
@@ -1097,6 +1116,7 @@ void obd2_task(void *arg) {
                 LOG_I(TAG, "⏸️ PAUSED FOR WIFI CONFIG MODE");
                 LOG_I(TAG, "   BLE connection maintained, PID requests paused");
             }
+            s_active_pid_table_index = SIZE_MAX;
             connection_check_count++;
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
@@ -1104,12 +1124,14 @@ void obd2_task(void *arg) {
 
         // Check demo mode - handles its own PID requests
         if (demo_mode_is_active()) {
+            s_active_pid_table_index = SIZE_MAX;
             demo_mode_tick();
             vTaskDelay(pdMS_TO_TICKS(100)); // Fast tick for responsive demo
             continue;
         }
 
         if (!elm327_is_connected()) {
+            s_active_pid_table_index = SIZE_MAX;
             connection_check_count++;
 
             if (connection_check_count % 10 == 1) {  // Every 20 seconds
@@ -1143,6 +1165,7 @@ void obd2_task(void *arg) {
         uint8_t display_count = config_get_display_list_snapshot(display_list, MAX_PID_LIST_SIZE);
 
         if (display_count == 0) {
+            s_active_pid_table_index = SIZE_MAX;
             // No PIDs configured - wait and log periodically
             if (successful_requests + failed_requests == 0 || (successful_requests + failed_requests) % 10 == 0) {
                 LOG_W(TAG, "⚠️ NO PIDS CONFIGURED");
@@ -1181,6 +1204,7 @@ void obd2_task(void *arg) {
 
         // Safety check - double verify WiFi mode isn't active
         if (wifi_mode_active) {
+            s_active_pid_table_index = SIZE_MAX;
             LOG_W(TAG, "⚠️ WiFi mode activated during PID send - skipping");
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
@@ -1199,6 +1223,24 @@ void obd2_task(void *arg) {
                  (successful_requests + failed_requests > 0) ? 
                  (100.0 * successful_requests / (successful_requests + failed_requests)) : 0.0);
         
+        // Low-memory cleanup, once per request (moved here from
+        // obd2_response_cb: it yields with vTaskDelay, which must not run in
+        // the NimBLE context)
+        if (memory_critical_mode || esp_get_free_heap_size() < MIN_HEAP_THRESHOLD) {
+            cleanup_memory();
+        }
+
+        // A swipe may have changed the active PID since the snapshot above;
+        // do not send (and mark active) the stale one - the swipe handler has
+        // already requested the new PID
+        if (config_get_active_pid_index() != active_index) {
+            continue;
+        }
+
+        // Mark the PID as active before the request, so its response (which
+        // arrives in the NimBLE context) is shown on screen
+        s_active_pid_table_index = pid_table_index;
+
         // Send PID request
         esp_err_t ret = obd2_request_pid(pid_table_index);
         if (ret != ESP_OK) {
@@ -1240,6 +1282,21 @@ void obd2_response_cb(size_t pid_index, const char *pid, const char *value) {
         return; // Demo mode handles its own display
     }
 
+    // Log every value, including the ones not shown on screen. Only the first
+    // row of a response carries the raw ELM327 text (logger_log_pid() consumes it).
+    if (pid && value && logger_is_enabled()) {
+        logger_log_pid(pid, value, logger_get_pending_raw());
+    }
+
+    // One response can yield several values (custom PIDs sharing a block),
+    // and a response for the previous PID may still arrive after a swipe.
+    // Only the active PID and errors (SIZE_MAX) reach the screen and status.
+    // Read the volatile once so both comparisons see the same value.
+    size_t active_index = s_active_pid_table_index;
+    if (pid_index != active_index && pid_index != SIZE_MAX) {
+        return;
+    }
+
     // Update debug info
     snprintf(debug_info.current_status, sizeof(debug_info.current_status), "Data: %s", value ? value : "None");
     debug_info.last_status_update = esp_timer_get_time() / 1000;
@@ -1251,18 +1308,10 @@ void obd2_response_cb(size_t pid_index, const char *pid, const char *value) {
     // Update UI via command queue (thread-safe)
     if (pid && value) {
         send_ui_pid_update(pid_index, pid, value);
-
-        // Log PID data with raw response
-        if (logger_is_enabled()) {
-            logger_log_pid(pid, value, logger_get_pending_raw());
-        }
     }
 
-    clear_obd2_static_buffers();
-    // Perform memory cleanup after each response to prevent accumulation
-    if (memory_critical_mode || esp_get_free_heap_size() < MIN_HEAP_THRESHOLD) {
-        cleanup_memory();
-    }
+    // OBD2 parser buffers are cleared by obd2_parse_response() after its match
+    // loop; low-memory cleanup runs in obd2_task (it may block).
 }
 
 void display_task(void *arg) {

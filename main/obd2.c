@@ -52,6 +52,12 @@ static char g_working_buffer[512];  // assembled answer as continuous hex
 static char g_pid_code[8];
 static char g_data_part[256];
 
+// Copies of the extracted code and data used while matching table entries.
+// The response callback may clear g_pid_code/g_data_part (clear_obd2_static_buffers),
+// and one answer can feed several entries (e.g. fields of one 2101 block).
+static char g_match_code[sizeof(g_pid_code)];
+static char g_match_data[sizeof(g_data_part)];
+
 // Largest assembled answer (response code + data) the parser accepts, in bytes.
 // Keeps the data part, stored as hex text, within g_data_part.
 #define OBD2_MAX_MESSAGE_BYTES 127
@@ -83,226 +89,226 @@ static void parse_emission_requirements(const char *value, char *output, size_t 
 static const char* get_effective_header(const pid_info_t *pid_info);
 
 // Comprehensive OBD-II PID table using enhanced structure
-// Format: {name, request_pid, response_pid, unit, header, data_bytes, start_byte, pre_offset, scale, post_offset, decimal, parse_fn, is_supported, min, max, label_scale, needle_scale}
+// Format: {name, request_pid, response_pid, unit, header, data_bytes, start_byte, pre_offset, scale, post_offset, decimal, parse_fn, is_supported, min, max, label_scale, needle_scale, is_signed, bit_mask}
 static pid_info_t pid_table[] = {
     // ==================== MODE 01 SERVICE PIDs ====================
 
     // PID Support and Status PIDs (require custom parsing)
-    {"PIDs Supported 01-20",     "0100", "4100", "",      NULL, 4, 0, 0, 0, 0, 0, parse_supported_pids, true, 0, 0, 1.0, 1.0},
-    {"PIDs Supported 21-40",     "0120", "4120", "",      NULL, 4, 0, 0, 0, 0, 0, parse_supported_pids, true, 0, 0, 1.0, 1.0},
-    {"PIDs Supported 41-60",     "0140", "4140", "",      NULL, 4, 0, 0, 0, 0, 0, parse_supported_pids, true, 0, 0, 1.0, 1.0},
-    {"PIDs Supported 61-80",     "0160", "4160", "",      NULL, 4, 0, 0, 0, 0, 0, parse_supported_pids, true, 0, 0, 1.0, 1.0},
+    {"PIDs Supported 01-20",     "0100", "4100", "",      NULL, 4, 0, 0, 0, 0, 0, parse_supported_pids, true, 0, 0, 1.0, 1.0, false, 0},
+    {"PIDs Supported 21-40",     "0120", "4120", "",      NULL, 4, 0, 0, 0, 0, 0, parse_supported_pids, true, 0, 0, 1.0, 1.0, false, 0},
+    {"PIDs Supported 41-60",     "0140", "4140", "",      NULL, 4, 0, 0, 0, 0, 0, parse_supported_pids, true, 0, 0, 1.0, 1.0, false, 0},
+    {"PIDs Supported 61-80",     "0160", "4160", "",      NULL, 4, 0, 0, 0, 0, 0, parse_supported_pids, true, 0, 0, 1.0, 1.0, false, 0},
 
-    {"Monitor Status",           "0101", "4101", "",      NULL, 4, 0, 0, 0, 0, 0, parse_monitor_status, false, 0, 0, 1.0, 1.0},
-    {"Freeze Frame DTC",         "0102", "4102", "",      NULL, 2, 0, 0, 0, 0, 0, parse_freeze_frame_dtc, false, 0, 0, 1.0, 1.0},
-    {"Fuel System Status",       "0103", "4103", "",      NULL, 2, 0, 0, 0, 0, 0, parse_fuel_system_status, false, 0, 0, 1.0, 1.0},
+    {"Monitor Status",           "0101", "4101", "",      NULL, 4, 0, 0, 0, 0, 0, parse_monitor_status, false, 0, 0, 1.0, 1.0, false, 0},
+    {"Freeze Frame DTC",         "0102", "4102", "",      NULL, 2, 0, 0, 0, 0, 0, parse_freeze_frame_dtc, false, 0, 0, 1.0, 1.0, false, 0},
+    {"Fuel System Status",       "0103", "4103", "",      NULL, 2, 0, 0, 0, 0, 0, parse_fuel_system_status, false, 0, 0, 1.0, 1.0, false, 0},
 
     // Engine Performance PIDs (universal formula) - Updated with realistic ranges
-    {"Engine Load",              "0104", "4104", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
-    {"Coolant Temperature",      "0105", "4105", "°C",    NULL, 1, 0, 0, 1, -40, 0, NULL, false, -40, 150, 1.0, 1.0},         // -40°C to 150°C
-    {"Short Fuel Trim Bank 1",   "0106", "4106", "%",     NULL, 1, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0}, // -100% to +99.2%
-    {"Long Fuel Trim Bank 1",    "0107", "4107", "%",     NULL, 1, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0}, // -100% to +99.2%
-    {"Short Fuel Trim Bank 2",   "0108", "4108", "%",     NULL, 1, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0}, // -100% to +99.2%
-    {"Long Fuel Trim Bank 2",    "0109", "4109", "%",     NULL, 1, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0}, // -100% to +99.2%
-    {"Fuel Pressure",            "010A", "410A", "kPa",   NULL, 1, 0, 0, 3, 0, 0, NULL, false, 0, 765, 0.1, 0.1},             // 0-765 kPa, labels 0-76.5 (×10kPa)
-    {"Intake Manifold Pressure", "010B", "410B", "kPa",   NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 255, 1.0, 1.0},            // 0-255 kPa
-    {"Engine RPM",               "010C", "410C", "rpm",   NULL, 2, 0, 0, 0.25, 0, 0, NULL, false, 0, 8000, 0.001, 0.1},       // 0-8000 RPM, label_scale 0.001, needle_scale 0.1
-    {"Vehicle Speed",            "010D", "410D", "km/h",  NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 255, 1.0, 1.0},             // 0-255 km/h
-    {"Timing Advance",           "010E", "410E", "°",     NULL, 1, 0, 0, 0.5, -64, 1, NULL, false, -64, 63.5, 1.0, 1.0},      // -64° to 63.5°
-    {"Intake Air Temperature",   "010F", "410F", "°C",    NULL, 1, 0, 0, 1, -40, 0, NULL, false, -40, 215, 1.0, 1.0},         // -40°C to 215°C
-    {"MAF Air Flow Rate",        "0110", "4110", "g/s",   NULL, 2, 0, 0, 0.01, 0, 2, NULL, false, 0, 655.35, 0.01, 0.1},      // 0-655.35 g/s, label_scale 0.01, needle_scale 0.1
-    {"Throttle Position",        "0111", "4111", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
-    {"Secondary Air Status",     "0112", "4112", "",      NULL, 1, 0, 0, 0, 0, 0, parse_secondary_air_status, false, 0, 0, 1.0, 1.0},
-    {"O2 Sensors Present",       "0113", "4113", "",      NULL, 1, 0, 0, 0, 0, 0, parse_oxygen_sensors_present_2bank, false, 0, 0, 1.0, 1.0},
+    {"Engine Load",              "0104", "4104", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},        // 0-100%
+    {"Coolant Temperature",      "0105", "4105", "°C",    NULL, 1, 0, 0, 1, -40, 0, NULL, false, -40, 150, 1.0, 1.0, false, 0},         // -40°C to 150°C
+    {"Short Fuel Trim Bank 1",   "0106", "4106", "%",     NULL, 1, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0, false, 0}, // -100% to +99.2%
+    {"Long Fuel Trim Bank 1",    "0107", "4107", "%",     NULL, 1, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0, false, 0}, // -100% to +99.2%
+    {"Short Fuel Trim Bank 2",   "0108", "4108", "%",     NULL, 1, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0, false, 0}, // -100% to +99.2%
+    {"Long Fuel Trim Bank 2",    "0109", "4109", "%",     NULL, 1, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0, false, 0}, // -100% to +99.2%
+    {"Fuel Pressure",            "010A", "410A", "kPa",   NULL, 1, 0, 0, 3, 0, 0, NULL, false, 0, 765, 0.1, 0.1, false, 0},             // 0-765 kPa, labels 0-76.5 (×10kPa)
+    {"Intake Manifold Pressure", "010B", "410B", "kPa",   NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 255, 1.0, 1.0, false, 0},            // 0-255 kPa
+    {"Engine RPM",               "010C", "410C", "rpm",   NULL, 2, 0, 0, 0.25, 0, 0, NULL, false, 0, 8000, 0.001, 0.1, false, 0},       // 0-8000 RPM, label_scale 0.001, needle_scale 0.1
+    {"Vehicle Speed",            "010D", "410D", "km/h",  NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 255, 1.0, 1.0, false, 0},             // 0-255 km/h
+    {"Timing Advance",           "010E", "410E", "°",     NULL, 1, 0, 0, 0.5, -64, 1, NULL, false, -64, 63.5, 1.0, 1.0, false, 0},      // -64° to 63.5°
+    {"Intake Air Temperature",   "010F", "410F", "°C",    NULL, 1, 0, 0, 1, -40, 0, NULL, false, -40, 215, 1.0, 1.0, false, 0},         // -40°C to 215°C
+    {"MAF Air Flow Rate",        "0110", "4110", "g/s",   NULL, 2, 0, 0, 0.01, 0, 2, NULL, false, 0, 655.35, 0.01, 0.1, false, 0},      // 0-655.35 g/s, label_scale 0.01, needle_scale 0.1
+    {"Throttle Position",        "0111", "4111", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},        // 0-100%
+    {"Secondary Air Status",     "0112", "4112", "",      NULL, 1, 0, 0, 0, 0, 0, parse_secondary_air_status, false, 0, 0, 1.0, 1.0, false, 0},
+    {"O2 Sensors Present",       "0113", "4113", "",      NULL, 1, 0, 0, 0, 0, 0, parse_oxygen_sensors_present_2bank, false, 0, 0, 1.0, 1.0, false, 0},
 
     // O2 Sensor PIDs with voltage ranges
-    {"O2 Sensor 1 Bank 1",       "0114", "4114", "V/%",   NULL, 2, 0, 0, 0, 0, 0, parse_oxygen_sensor_voltage, false, 0, 1.275, 0.001, 0.1}, // 0-1.275V
-    {"O2 Sensor 2 Bank 1",       "0115", "4115", "V/%",   NULL, 2, 0, 0, 0, 0, 0, parse_oxygen_sensor_voltage, false, 0, 1.275, 0.001, 0.1}, // 0-1.275V
-    {"O2 Sensor 3 Bank 1",       "0116", "4116", "V/%",   NULL, 2, 0, 0, 0, 0, 0, parse_oxygen_sensor_voltage, false, 0, 1.275, 0.001, 0.1}, // 0-1.275V
-    {"O2 Sensor 4 Bank 1",       "0117", "4117", "V/%",   NULL, 2, 0, 0, 0, 0, 0, parse_oxygen_sensor_voltage, false, 0, 1.275, 0.001, 0.1}, // 0-1.275V
-    {"O2 Sensor 1 Bank 2",       "0118", "4118", "V/%",   NULL, 2, 0, 0, 0, 0, 0, parse_oxygen_sensor_voltage, false, 0, 1.275, 0.001, 0.1}, // 0-1.275V
-    {"O2 Sensor 2 Bank 2",       "0119", "4119", "V/%",   NULL, 2, 0, 0, 0, 0, 0, parse_oxygen_sensor_voltage, false, 0, 1.275, 0.001, 0.1}, // 0-1.275V
-    {"O2 Sensor 3 Bank 2",       "011A", "411A", "V/%",   NULL, 2, 0, 0, 0, 0, 0, parse_oxygen_sensor_voltage, false, 0, 1.275, 0.001, 0.1}, // 0-1.275V
-    {"O2 Sensor 4 Bank 2",       "011B", "411B", "V/%",   NULL, 2, 0, 0, 0, 0, 0, parse_oxygen_sensor_voltage, false, 0, 1.275, 0.001, 0.1}, // 0-1.275V
-    {"OBD Standards",            "011C", "411C", "",      NULL, 1, 0, 0, 0, 0, 0, parse_obd_standards, false, 0, 0, 1.0, 1.0},
-    {"O2 Sensors Present",       "011D", "411D", "",      NULL, 1, 0, 0, 0, 0, 0, parse_oxygen_sensors_present, false, 0, 0, 1.0, 1.0},
-    {"Auxiliary Input Status",   "011E", "411E", "",      NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 1, 1.0, 1.0},               // Binary 0-1
-    {"Run Time Since Start",     "011F", "411F", "s",     NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01},          // 0-65535 seconds (18+ hours), labels 0-65.5 (×1000s), needle 0-655
+    {"O2 Sensor 1 Bank 1",       "0114", "4114", "V/%",   NULL, 2, 0, 0, 0, 0, 0, parse_oxygen_sensor_voltage, false, 0, 1.275, 0.001, 0.1, false, 0}, // 0-1.275V
+    {"O2 Sensor 2 Bank 1",       "0115", "4115", "V/%",   NULL, 2, 0, 0, 0, 0, 0, parse_oxygen_sensor_voltage, false, 0, 1.275, 0.001, 0.1, false, 0}, // 0-1.275V
+    {"O2 Sensor 3 Bank 1",       "0116", "4116", "V/%",   NULL, 2, 0, 0, 0, 0, 0, parse_oxygen_sensor_voltage, false, 0, 1.275, 0.001, 0.1, false, 0}, // 0-1.275V
+    {"O2 Sensor 4 Bank 1",       "0117", "4117", "V/%",   NULL, 2, 0, 0, 0, 0, 0, parse_oxygen_sensor_voltage, false, 0, 1.275, 0.001, 0.1, false, 0}, // 0-1.275V
+    {"O2 Sensor 1 Bank 2",       "0118", "4118", "V/%",   NULL, 2, 0, 0, 0, 0, 0, parse_oxygen_sensor_voltage, false, 0, 1.275, 0.001, 0.1, false, 0}, // 0-1.275V
+    {"O2 Sensor 2 Bank 2",       "0119", "4119", "V/%",   NULL, 2, 0, 0, 0, 0, 0, parse_oxygen_sensor_voltage, false, 0, 1.275, 0.001, 0.1, false, 0}, // 0-1.275V
+    {"O2 Sensor 3 Bank 2",       "011A", "411A", "V/%",   NULL, 2, 0, 0, 0, 0, 0, parse_oxygen_sensor_voltage, false, 0, 1.275, 0.001, 0.1, false, 0}, // 0-1.275V
+    {"O2 Sensor 4 Bank 2",       "011B", "411B", "V/%",   NULL, 2, 0, 0, 0, 0, 0, parse_oxygen_sensor_voltage, false, 0, 1.275, 0.001, 0.1, false, 0}, // 0-1.275V
+    {"OBD Standards",            "011C", "411C", "",      NULL, 1, 0, 0, 0, 0, 0, parse_obd_standards, false, 0, 0, 1.0, 1.0, false, 0},
+    {"O2 Sensors Present",       "011D", "411D", "",      NULL, 1, 0, 0, 0, 0, 0, parse_oxygen_sensors_present, false, 0, 0, 1.0, 1.0, false, 0},
+    {"Auxiliary Input Status",   "011E", "411E", "",      NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 1, 1.0, 1.0, false, 0},               // Binary 0-1
+    {"Run Time Since Start",     "011F", "411F", "s",     NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01, false, 0},          // 0-65535 seconds (18+ hours), labels 0-65.5 (×1000s), needle 0-655
 
     // Additional Performance PIDs - Updated with realistic ranges
-    {"Distance with MIL On",     "0121", "4121", "km",    NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01},          // 0-65535 km, labels 0-65.5 (×1000km), needle 0-655
-    {"Fuel Rail Pressure",       "0122", "4122", "kPa",   NULL, 2, 0, 0, 0.079, 0, 2, NULL, false, 0, 5177, 0.1, 0.1},        // 0-5177 kPa, labels 0-517.7 (×10kPa)
-    {"Fuel Rail Gauge Pressure", "0123", "4123", "kPa",   NULL, 2, 0, 0, 10, 0, 0, NULL, false, 0, 655350, 0.001, 0.01},       // 0-655350 kPa (ultra-high pressure)
+    {"Distance with MIL On",     "0121", "4121", "km",    NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01, false, 0},          // 0-65535 km, labels 0-65.5 (×1000km), needle 0-655
+    {"Fuel Rail Pressure",       "0122", "4122", "kPa",   NULL, 2, 0, 0, 0.079, 0, 2, NULL, false, 0, 5177, 0.1, 0.1, false, 0},        // 0-5177 kPa, labels 0-517.7 (×10kPa)
+    {"Fuel Rail Gauge Pressure", "0123", "4123", "kPa",   NULL, 2, 0, 0, 10, 0, 0, NULL, false, 0, 655350, 0.001, 0.01, false, 0},       // 0-655350 kPa (ultra-high pressure)
 
     // O2 Sensor PIDs (Lambda) with A/F ratio ranges
-    {"O2 Sensor 1 Bank 1 Lambda", "0124", "4124", "λ/V",  NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1}, // 0.5-2.0 lambda
-    {"O2 Sensor 2 Bank 1 Lambda", "0125", "4125", "λ/V",  NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1}, // 0.5-2.0 lambda
-    {"O2 Sensor 3 Bank 1 Lambda", "0126", "4126", "λ/V",  NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1}, // 0.5-2.0 lambda
-    {"O2 Sensor 4 Bank 1 Lambda", "0127", "4127", "λ/V",  NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1}, // 0.5-2.0 lambda
-    {"O2 Sensor 1 Bank 2 Lambda", "0128", "4128", "λ/V",  NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1}, // 0.5-2.0 lambda
-    {"O2 Sensor 2 Bank 2 Lambda", "0129", "4129", "λ/V",  NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1}, // 0.5-2.0 lambda
-    {"O2 Sensor 3 Bank 2 Lambda", "012A", "412A", "λ/V",  NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1}, // 0.5-2.0 lambda
-    {"O2 Sensor 4 Bank 2 Lambda", "012B", "412B", "λ/V",  NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1}, // 0.5-2.0 lambda
+    {"O2 Sensor 1 Bank 1 Lambda", "0124", "4124", "λ/V",  NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1, false, 0}, // 0.5-2.0 lambda
+    {"O2 Sensor 2 Bank 1 Lambda", "0125", "4125", "λ/V",  NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1, false, 0}, // 0.5-2.0 lambda
+    {"O2 Sensor 3 Bank 1 Lambda", "0126", "4126", "λ/V",  NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1, false, 0}, // 0.5-2.0 lambda
+    {"O2 Sensor 4 Bank 1 Lambda", "0127", "4127", "λ/V",  NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1, false, 0}, // 0.5-2.0 lambda
+    {"O2 Sensor 1 Bank 2 Lambda", "0128", "4128", "λ/V",  NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1, false, 0}, // 0.5-2.0 lambda
+    {"O2 Sensor 2 Bank 2 Lambda", "0129", "4129", "λ/V",  NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1, false, 0}, // 0.5-2.0 lambda
+    {"O2 Sensor 3 Bank 2 Lambda", "012A", "412A", "λ/V",  NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1, false, 0}, // 0.5-2.0 lambda
+    {"O2 Sensor 4 Bank 2 Lambda", "012B", "412B", "λ/V",  NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1, false, 0}, // 0.5-2.0 lambda
 
-    {"Commanded EGR",            "012C", "412C", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
-    {"EGR Error",                "012D", "412D", "%",     NULL, 1, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0}, // -100% to 99.2%
-    {"Commanded Evap Purge",     "012E", "412E", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
-    {"Fuel Tank Level",          "012F", "412F", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
+    {"Commanded EGR",            "012C", "412C", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},        // 0-100%
+    {"EGR Error",                "012D", "412D", "%",     NULL, 1, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0, false, 0}, // -100% to 99.2%
+    {"Commanded Evap Purge",     "012E", "412E", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},        // 0-100%
+    {"Fuel Tank Level",          "012F", "412F", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},        // 0-100%
 
-    {"Warm-ups Since Clear",     "0130", "4130", "count", NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 255, 1.0, 1.0},             // 0-255 cycles
-    {"Distance Since Clear",     "0131", "4131", "km",    NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01},          // 0-65535 km, labels 0-65.5 (×1000km), needle 0-655
-    {"Evap System Pressure",     "0132", "4132", "Pa",    NULL, 2, 0, 0, 0.25, -8192, 2, NULL, false, -8192, 8191.75, 0.001, 0.01}, // -8192 to 8191.75 Pa, labels -8.2 to 8.2 (×1000Pa), needle -82 to 82
-    {"Absolute Barometric Pressure", "0133", "4133", "kPa", NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 255, 1.0, 1.0},          // 0-255 kPa (sea level ~101 kPa)
+    {"Warm-ups Since Clear",     "0130", "4130", "count", NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 255, 1.0, 1.0, false, 0},             // 0-255 cycles
+    {"Distance Since Clear",     "0131", "4131", "km",    NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01, false, 0},          // 0-65535 km, labels 0-65.5 (×1000km), needle 0-655
+    {"Evap System Pressure",     "0132", "4132", "Pa",    NULL, 2, 0, 0, 0.25, -8192, 2, NULL, false, -8192, 8191.75, 0.001, 0.01, false, 0}, // -8192 to 8191.75 Pa, labels -8.2 to 8.2 (×1000Pa), needle -82 to 82
+    {"Absolute Barometric Pressure", "0133", "4133", "kPa", NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 255, 1.0, 1.0, false, 0},          // 0-255 kPa (sea level ~101 kPa)
 
     // O2 Sensor Current PIDs with current ranges
-    {"O2 Sensor 1 Bank 1 Current", "0134", "4134", "λ/mA", NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1}, // 0.5-2.0 lambda
-    {"O2 Sensor 2 Bank 1 Current", "0135", "4135", "λ/mA", NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1}, // 0.5-2.0 lambda
-    {"O2 Sensor 3 Bank 1 Current", "0136", "4136", "λ/mA", NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1}, // 0.5-2.0 lambda
-    {"O2 Sensor 4 Bank 1 Current", "0137", "4137", "λ/mA", NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1}, // 0.5-2.0 lambda
-    {"O2 Sensor 1 Bank 2 Current", "0138", "4138", "λ/mA", NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1}, // 0.5-2.0 lambda
-    {"O2 Sensor 2 Bank 2 Current", "0139", "4139", "λ/mA", NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1}, // 0.5-2.0 lambda
-    {"O2 Sensor 3 Bank 2 Current", "013A", "413A", "λ/mA", NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1}, // 0.5-2.0 lambda
-    {"O2 Sensor 4 Bank 2 Current", "013B", "413B", "λ/mA", NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1}, // 0.5-2.0 lambda
+    {"O2 Sensor 1 Bank 1 Current", "0134", "4134", "λ/mA", NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1, false, 0}, // 0.5-2.0 lambda
+    {"O2 Sensor 2 Bank 1 Current", "0135", "4135", "λ/mA", NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1, false, 0}, // 0.5-2.0 lambda
+    {"O2 Sensor 3 Bank 1 Current", "0136", "4136", "λ/mA", NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1, false, 0}, // 0.5-2.0 lambda
+    {"O2 Sensor 4 Bank 1 Current", "0137", "4137", "λ/mA", NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1, false, 0}, // 0.5-2.0 lambda
+    {"O2 Sensor 1 Bank 2 Current", "0138", "4138", "λ/mA", NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1, false, 0}, // 0.5-2.0 lambda
+    {"O2 Sensor 2 Bank 2 Current", "0139", "4139", "λ/mA", NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1, false, 0}, // 0.5-2.0 lambda
+    {"O2 Sensor 3 Bank 2 Current", "013A", "413A", "λ/mA", NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1, false, 0}, // 0.5-2.0 lambda
+    {"O2 Sensor 4 Bank 2 Current", "013B", "413B", "λ/mA", NULL, 4, 0, 0, 0, 0, 0, parse_oxygen_sensor_lambda, false, 0.5, 2.0, 0.001, 0.1, false, 0}, // 0.5-2.0 lambda
 
-    {"Catalyst Temperature B1S1", "013C", "413C", "°C",   NULL, 2, 0, 0, 0.1, -40, 1, NULL, false, -40, 6513.5, 0.1, 0.1},    // -40°C to 6513.5°C (very hot!)
-    {"Catalyst Temperature B2S1", "013D", "413D", "°C",   NULL, 2, 0, 0, 0.1, -40, 1, NULL, false, -40, 6513.5, 0.1, 0.1},    // -40°C to 6513.5°C
-    {"Catalyst Temperature B1S2", "013E", "413E", "°C",   NULL, 2, 0, 0, 0.1, -40, 1, NULL, false, -40, 6513.5, 0.1, 0.1},    // -40°C to 6513.5°C
-    {"Catalyst Temperature B2S2", "013F", "413F", "°C",   NULL, 2, 0, 0, 0.1, -40, 1, NULL, false, -40, 6513.5, 0.1, 0.1},    // -40°C to 6513.5°C
+    {"Catalyst Temperature B1S1", "013C", "413C", "°C",   NULL, 2, 0, 0, 0.1, -40, 1, NULL, false, -40, 6513.5, 0.1, 0.1, false, 0},    // -40°C to 6513.5°C (very hot!)
+    {"Catalyst Temperature B2S1", "013D", "413D", "°C",   NULL, 2, 0, 0, 0.1, -40, 1, NULL, false, -40, 6513.5, 0.1, 0.1, false, 0},    // -40°C to 6513.5°C
+    {"Catalyst Temperature B1S2", "013E", "413E", "°C",   NULL, 2, 0, 0, 0.1, -40, 1, NULL, false, -40, 6513.5, 0.1, 0.1, false, 0},    // -40°C to 6513.5°C
+    {"Catalyst Temperature B2S2", "013F", "413F", "°C",   NULL, 2, 0, 0, 0.1, -40, 1, NULL, false, -40, 6513.5, 0.1, 0.1, false, 0},    // -40°C to 6513.5°C
 
     // More Advanced PIDs with realistic ranges
-    {"Monitor Status This Cycle", "0141", "4141", "",     NULL, 4, 0, 0, 0, 0, 0, parse_monitor_status, false, 0, 0, 1.0, 1.0},
-    {"Control Module Voltage",   "0142", "4142", "V",     NULL, 2, 0, 0, 0.001, 0, 3, NULL, false, 8, 18, 0.001, 0.1},         // 8-18V typical automotive range
-    {"Absolute Load Value",      "0143", "4143", "%",     NULL, 2, 0, 0, 0.3922, 0, 1, NULL, false, 0, 25700, 1.0, 10.0},       // 0-25700% (can exceed 100%)
-    {"Fuel-Air Ratio",           "0144", "4144", "λ",     NULL, 2, 0, 0, 0.0000305, 0, 4, NULL, false, 0.5, 2.0, 0.0001, 0.01}, // 0.5-2.0 lambda (A/F ratio)
-    {"Relative Throttle Position", "0145", "4145", "%",   NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
-    {"Ambient Air Temperature",  "0146", "4146", "°C",    NULL, 1, 0, 0, 1, -40, 0, NULL, false, -40, 215, 1.0, 1.0},         // -40°C to 215°C
+    {"Monitor Status This Cycle", "0141", "4141", "",     NULL, 4, 0, 0, 0, 0, 0, parse_monitor_status, false, 0, 0, 1.0, 1.0, false, 0},
+    {"Control Module Voltage",   "0142", "4142", "V",     NULL, 2, 0, 0, 0.001, 0, 3, NULL, false, 8, 18, 0.001, 0.1, false, 0},         // 8-18V typical automotive range
+    {"Absolute Load Value",      "0143", "4143", "%",     NULL, 2, 0, 0, 0.3922, 0, 1, NULL, false, 0, 25700, 1.0, 10.0, false, 0},       // 0-25700% (can exceed 100%)
+    {"Fuel-Air Ratio",           "0144", "4144", "λ",     NULL, 2, 0, 0, 0.0000305, 0, 4, NULL, false, 0.5, 2.0, 0.0001, 0.01, false, 0}, // 0.5-2.0 lambda (A/F ratio)
+    {"Relative Throttle Position", "0145", "4145", "%",   NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},        // 0-100%
+    {"Ambient Air Temperature",  "0146", "4146", "°C",    NULL, 1, 0, 0, 1, -40, 0, NULL, false, -40, 215, 1.0, 1.0, false, 0},         // -40°C to 215°C
 
-    {"Absolute Throttle Pos B",  "0147", "4147", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
-    {"Absolute Throttle Pos C",  "0148", "4148", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
-    {"Accelerator Pedal Pos D",  "0149", "4149", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
-    {"Accelerator Pedal Pos E",  "014A", "414A", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
-    {"Accelerator Pedal Pos F",  "014B", "414B", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
-    {"Commanded Throttle Actuator", "014C", "414C", "%",  NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
+    {"Absolute Throttle Pos B",  "0147", "4147", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},        // 0-100%
+    {"Absolute Throttle Pos C",  "0148", "4148", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},        // 0-100%
+    {"Accelerator Pedal Pos D",  "0149", "4149", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},        // 0-100%
+    {"Accelerator Pedal Pos E",  "014A", "414A", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},        // 0-100%
+    {"Accelerator Pedal Pos F",  "014B", "414B", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},        // 0-100%
+    {"Commanded Throttle Actuator", "014C", "414C", "%",  NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},        // 0-100%
 
-    {"Time Run with MIL On",     "014D", "414D", "min",   NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01},          // 0-65535 minutes, labels 0-65.5 (×1000min), needle 0-655
-    {"Time Since Codes Cleared", "014E", "414E", "min",   NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01},          // 0-65535 minutes, labels 0-65.5 (×1000min), needle 0-655
-    {"Max Values",               "014F", "414F", "",      NULL, 4, 0, 0, 0, 0, 0, parse_max_values_record, false, 0, 0, 1.0, 1.0}, // Max equiv ratio, O2 voltage, O2 current, intake pressure
+    {"Time Run with MIL On",     "014D", "414D", "min",   NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01, false, 0},          // 0-65535 minutes, labels 0-65.5 (×1000min), needle 0-655
+    {"Time Since Codes Cleared", "014E", "414E", "min",   NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01, false, 0},          // 0-65535 minutes, labels 0-65.5 (×1000min), needle 0-655
+    {"Max Values",               "014F", "414F", "",      NULL, 4, 0, 0, 0, 0, 0, parse_max_values_record, false, 0, 0, 1.0, 1.0, false, 0}, // Max equiv ratio, O2 voltage, O2 current, intake pressure
 
     // Advanced Fuel System PIDs
-    {"Max MAF Rate",             "0150", "4150", "g/s",   NULL, 1, 0, 0, 10, 0, 0, NULL, false, 0, 2550, 0.1, 0.1},           // 0-2550 g/s, labels 0-255 (×10g/s)
-    {"Fuel Type",                "0151", "4151", "",      NULL, 1, 0, 0, 0, 0, 0, parse_fuel_type, false, 0, 0, 1.0, 1.0},
-    {"Ethanol Fuel Percentage",  "0152", "4152", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100% (E85 = 85%)
+    {"Max MAF Rate",             "0150", "4150", "g/s",   NULL, 1, 0, 0, 10, 0, 0, NULL, false, 0, 2550, 0.1, 0.1, false, 0},           // 0-2550 g/s, labels 0-255 (×10g/s)
+    {"Fuel Type",                "0151", "4151", "",      NULL, 1, 0, 0, 0, 0, 0, parse_fuel_type, false, 0, 0, 1.0, 1.0, false, 0},
+    {"Ethanol Fuel Percentage",  "0152", "4152", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},        // 0-100% (E85 = 85%)
 
     // Advanced Temperature PIDs
-    {"Absolute Evap Pressure",   "0153", "4153", "kPa",   NULL, 2, 0, 0, 0.005, 0, 3, NULL, false, 0, 327.675, 1.0, 1.0},     // 0-327.675 kPa
-    {"Evap Pressure",            "0154", "4154", "Pa",    NULL, 2, 0, 0, 1, -32767, 0, NULL, false, -32767, 32768, 0.001, 0.1},  // -32767 to 32768 Pa, labels -32.8 to 32.8 (×1000Pa)
-    {"Short Fuel Trim B1&B2",    "0155", "4155", "%",     NULL, 2, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0}, // -100% to 99.2%
-    {"Long Fuel Trim B1&B2",     "0156", "4156", "%",     NULL, 2, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0}, // -100% to 99.2%
-    {"Short Fuel Trim B3&B4",    "0157", "4157", "%",     NULL, 2, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0}, // -100% to 99.2%
-    {"Long Fuel Trim B3&B4",     "0158", "4158", "%",     NULL, 2, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0}, // -100% to 99.2%
-    {"Fuel Rail Absolute Press", "0159", "4159", "kPa",   NULL, 2, 0, 0, 10, 0, 0, NULL, false, 0, 655350, 0.001, 0.001},        // 0-655350 kPa, labels 0-655 (×1000kPa), needle 0-655
-    {"Relative Accel Pedal Pos", "015A", "415A", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100%
-    {"Hybrid Battery Remaining", "015B", "415B", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},        // 0-100% (hybrid vehicles)
-    {"Engine Oil Temperature",   "015C", "415C", "°C",    NULL, 1, 0, 0, 1, -40, 0, NULL, false, -40, 215, 1.0, 1.0},         // -40°C to 215°C
-    {"Fuel Injection Timing",    "015D", "415D", "°",     NULL, 2, 0, 0, 0.0078125, -210, 3, NULL, false, -210, 301.99, 1.0, 1.0}, // -210° to 301.99°
-    {"Engine Fuel Rate",         "015E", "415E", "L/h",   NULL, 2, 0, 0, 0.05, 0, 2, NULL, false, 0, 3276.75, 0.1, 0.1},      // 0-3276.75 L/h
-    {"Emission Requirements",    "015F", "415F", "",      NULL, 1, 0, 0, 0, 0, 0, parse_emission_requirements, false, 0, 0, 1.0, 1.0},
+    {"Absolute Evap Pressure",   "0153", "4153", "kPa",   NULL, 2, 0, 0, 0.005, 0, 3, NULL, false, 0, 327.675, 1.0, 1.0, false, 0},     // 0-327.675 kPa
+    {"Evap Pressure",            "0154", "4154", "Pa",    NULL, 2, 0, 0, 1, -32767, 0, NULL, false, -32767, 32768, 0.001, 0.1, false, 0},  // -32767 to 32768 Pa, labels -32.8 to 32.8 (×1000Pa)
+    {"Short Fuel Trim B1&B2",    "0155", "4155", "%",     NULL, 2, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0, false, 0}, // -100% to 99.2%
+    {"Long Fuel Trim B1&B2",     "0156", "4156", "%",     NULL, 2, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0, false, 0}, // -100% to 99.2%
+    {"Short Fuel Trim B3&B4",    "0157", "4157", "%",     NULL, 2, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0, false, 0}, // -100% to 99.2%
+    {"Long Fuel Trim B3&B4",     "0158", "4158", "%",     NULL, 2, 0, -128, 0.78125, 0, 1, NULL, false, -100, 99.2, 1.0, 1.0, false, 0}, // -100% to 99.2%
+    {"Fuel Rail Absolute Press", "0159", "4159", "kPa",   NULL, 2, 0, 0, 10, 0, 0, NULL, false, 0, 655350, 0.001, 0.001, false, 0},        // 0-655350 kPa, labels 0-655 (×1000kPa), needle 0-655
+    {"Relative Accel Pedal Pos", "015A", "415A", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},        // 0-100%
+    {"Hybrid Battery Remaining", "015B", "415B", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},        // 0-100% (hybrid vehicles)
+    {"Engine Oil Temperature",   "015C", "415C", "°C",    NULL, 1, 0, 0, 1, -40, 0, NULL, false, -40, 215, 1.0, 1.0, false, 0},         // -40°C to 215°C
+    {"Fuel Injection Timing",    "015D", "415D", "°",     NULL, 2, 0, 0, 0.0078125, -210, 3, NULL, false, -210, 301.99, 1.0, 1.0, false, 0}, // -210° to 301.99°
+    {"Engine Fuel Rate",         "015E", "415E", "L/h",   NULL, 2, 0, 0, 0.05, 0, 2, NULL, false, 0, 3276.75, 0.1, 0.1, false, 0},      // 0-3276.75 L/h
+    {"Emission Requirements",    "015F", "415F", "",      NULL, 1, 0, 0, 0, 0, 0, parse_emission_requirements, false, 0, 0, 1.0, 1.0, false, 0},
 
     // PIDs 61-80 Series with realistic automotive ranges
-    {"Driver Demand Torque",     "0161", "4161", "%",     NULL, 1, 0, -125, 1, 0, 0, NULL, false, -125, 130, 1.0, 1.0},        // -125% to 130%
-    {"Actual Engine Torque",     "0162", "4162", "%",     NULL, 1, 0, -125, 1, 0, 0, NULL, false, -125, 130, 1.0, 1.0},        // -125% to 130%
-    {"Engine Reference Torque",  "0163", "4163", "Nm",    NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01},          // 0-65535 Nm, labels 0-65.5 (×1000Nm), needle 0-655
-    {"Engine Percent Torque",    "0164", "4164", "%",     NULL, 5, 0, 0, 0, 0, 0, parse_engine_percent_torque, false, -125, 130, 1.0, 1.0}, // Multiple torque values
+    {"Driver Demand Torque",     "0161", "4161", "%",     NULL, 1, 0, -125, 1, 0, 0, NULL, false, -125, 130, 1.0, 1.0, false, 0},        // -125% to 130%
+    {"Actual Engine Torque",     "0162", "4162", "%",     NULL, 1, 0, -125, 1, 0, 0, NULL, false, -125, 130, 1.0, 1.0, false, 0},        // -125% to 130%
+    {"Engine Reference Torque",  "0163", "4163", "Nm",    NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01, false, 0},          // 0-65535 Nm, labels 0-65.5 (×1000Nm), needle 0-655
+    {"Engine Percent Torque",    "0164", "4164", "%",     NULL, 5, 0, 0, 0, 0, 0, parse_engine_percent_torque, false, -125, 130, 1.0, 1.0, false, 0}, // Multiple torque values
 
     // Advanced Auxiliary Systems
-    {"Auxiliary I/O Supported",  "0165", "4165", "",      NULL, 2, 0, 0, 0, 0, 0, parse_auxiliary_io, false, 0, 0, 1.0, 1.0},
+    {"Auxiliary I/O Supported",  "0165", "4165", "",      NULL, 2, 0, 0, 0, 0, 0, parse_auxiliary_io, false, 0, 0, 1.0, 1.0, false, 0},
 
     // ==================== PIDs 66-7F Series - Advanced sensors ====================
     // Note: start_byte=1 for PIDs with "supported" byte at position 0
-    {"Mass Air Flow Sensor A",   "0166", "4166", "g/s",   NULL, 2, 1, 0, 0.03125, 0, 2, NULL, false, 0, 655.35, 0.01, 0.1},      // Sensor A only (bytes 1-2)
-    {"Engine Coolant Temp 2",    "0167", "4167", "°C",    NULL, 1, 1, -40, 1, 0, 0, NULL, false, -40, 215, 1.0, 1.0},            // Sensor 1 only (byte 1)
-    {"Intake Air Temp 2",        "0168", "4168", "°C",    NULL, 1, 1, -40, 1, 0, 0, NULL, false, -40, 215, 1.0, 1.0},            // Sensor 1 only
-    {"Commanded EGR 2",          "0169", "4169", "%",     NULL, 1, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},           // Commanded only (byte A)
-    {"Diesel Intake Air Flow",   "016A", "416A", "%",     NULL, 1, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},           // Commanded only
-    {"EGR Temperature",          "016B", "416B", "°C",    NULL, 2, 1, -40, 0.03125, 0, 1, NULL, false, -40, 2007, 1.0, 1.0},
-    {"Throttle Actuator Ctrl 2", "016C", "416C", "%",     NULL, 1, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},           // Commanded only
-    {"Fuel Pressure Control",    "016D", "416D", "kPa",   NULL, 2, 1, 0, 10, 0, 0, NULL, false, 0, 655350, 0.1, 0.1},            // Commanded pressure (bytes 1-2)
-    {"Injection Pressure Ctrl",  "016E", "416E", "kPa",   NULL, 2, 1, 0, 10, 0, 0, NULL, false, 0, 655350, 0.1, 0.1},            // Commanded pressure
-    {"Turbo Compressor Inlet",   "016F", "416F", "kPa",   NULL, 2, 1, 0, 0.03125, 0, 2, NULL, false, 0, 2047.97, 1.0, 1.0},      // Pressure (bytes 1-2)
-    {"Boost Pressure Control",   "0170", "4170", "kPa",   NULL, 2, 1, 0, 0.03125, 0, 2, NULL, false, 0, 2047.97, 1.0, 1.0},      // Pressure A (bytes 1-2)
-    {"VGT Control",              "0171", "4171", "%",     NULL, 2, 1, 0, 0.001526, 0, 1, NULL, false, 0, 100, 1.0, 1.0},         // Commanded (100/65535)
-    {"Wastegate Control",        "0172", "4172", "%",     NULL, 2, 1, 0, 0.001526, 0, 1, NULL, false, 0, 100, 1.0, 1.0},         // Commanded
-    {"Exhaust Pressure",         "0173", "4173", "kPa",   NULL, 2, 1, 0, 0.01, 0, 2, NULL, false, 0, 655.35, 1.0, 1.0},
-    {"Turbocharger RPM A",       "0174", "4174", "rpm",   NULL, 2, 1, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01},           // Turbo A only
-    {"Turbocharger Temp A1",     "0175", "4175", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1},       // Temp 1 only
-    {"Turbocharger Temp B1",     "0176", "4176", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1},       // Temp 1 only
-    {"Charge Air Cooler Temp",   "0177", "4177", "°C",    NULL, 1, 1, -40, 1, 0, 0, NULL, false, -40, 215, 1.0, 1.0},            // Inlet temp only
-    {"EGT Bank 1 Sensor 1",      "0178", "4178", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1},       // Sensor 1 only
-    {"EGT Bank 2 Sensor 1",      "0179", "4179", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1},       // Sensor 1 only
-    {"DPF Differential Press",   "017A", "417A", "kPa",   NULL, 2, 1, 0, 0.01, 0, 2, NULL, false, 0, 655.35, 1.0, 1.0},
-    {"DPF Temperature",          "017B", "417B", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1},
-    {"DPF Inlet Temperature",    "017C", "417C", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1},       // Inlet temp only
-    {"NOx NTE Status",           "017D", "417D", "",      NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 3, 1.0, 1.0},                  // Raw status code
-    {"PM NTE Status",            "017E", "417E", "",      NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 3, 1.0, 1.0},                  // Raw status code
-    {"Engine Run Time",          "017F", "417F", "s",     NULL, 4, 1, 0, 1, 0, 0, NULL, false, 0, 4294967295, 0.000001, 0.00001}, // Total seconds
+    {"Mass Air Flow Sensor A",   "0166", "4166", "g/s",   NULL, 2, 1, 0, 0.03125, 0, 2, NULL, false, 0, 655.35, 0.01, 0.1, false, 0},      // Sensor A only (bytes 1-2)
+    {"Engine Coolant Temp 2",    "0167", "4167", "°C",    NULL, 1, 1, -40, 1, 0, 0, NULL, false, -40, 215, 1.0, 1.0, false, 0},            // Sensor 1 only (byte 1)
+    {"Intake Air Temp 2",        "0168", "4168", "°C",    NULL, 1, 1, -40, 1, 0, 0, NULL, false, -40, 215, 1.0, 1.0, false, 0},            // Sensor 1 only
+    {"Commanded EGR 2",          "0169", "4169", "%",     NULL, 1, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},           // Commanded only (byte A)
+    {"Diesel Intake Air Flow",   "016A", "416A", "%",     NULL, 1, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},           // Commanded only
+    {"EGR Temperature",          "016B", "416B", "°C",    NULL, 2, 1, -40, 0.03125, 0, 1, NULL, false, -40, 2007, 1.0, 1.0, false, 0},
+    {"Throttle Actuator Ctrl 2", "016C", "416C", "%",     NULL, 1, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},           // Commanded only
+    {"Fuel Pressure Control",    "016D", "416D", "kPa",   NULL, 2, 1, 0, 10, 0, 0, NULL, false, 0, 655350, 0.1, 0.1, false, 0},            // Commanded pressure (bytes 1-2)
+    {"Injection Pressure Ctrl",  "016E", "416E", "kPa",   NULL, 2, 1, 0, 10, 0, 0, NULL, false, 0, 655350, 0.1, 0.1, false, 0},            // Commanded pressure
+    {"Turbo Compressor Inlet",   "016F", "416F", "kPa",   NULL, 2, 1, 0, 0.03125, 0, 2, NULL, false, 0, 2047.97, 1.0, 1.0, false, 0},      // Pressure (bytes 1-2)
+    {"Boost Pressure Control",   "0170", "4170", "kPa",   NULL, 2, 1, 0, 0.03125, 0, 2, NULL, false, 0, 2047.97, 1.0, 1.0, false, 0},      // Pressure A (bytes 1-2)
+    {"VGT Control",              "0171", "4171", "%",     NULL, 2, 1, 0, 0.001526, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},         // Commanded (100/65535)
+    {"Wastegate Control",        "0172", "4172", "%",     NULL, 2, 1, 0, 0.001526, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},         // Commanded
+    {"Exhaust Pressure",         "0173", "4173", "kPa",   NULL, 2, 1, 0, 0.01, 0, 2, NULL, false, 0, 655.35, 1.0, 1.0, false, 0},
+    {"Turbocharger RPM A",       "0174", "4174", "rpm",   NULL, 2, 1, 0, 1, 0, 0, NULL, false, 0, 65535, 0.001, 0.01, false, 0},           // Turbo A only
+    {"Turbocharger Temp A1",     "0175", "4175", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1, false, 0},       // Temp 1 only
+    {"Turbocharger Temp B1",     "0176", "4176", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1, false, 0},       // Temp 1 only
+    {"Charge Air Cooler Temp",   "0177", "4177", "°C",    NULL, 1, 1, -40, 1, 0, 0, NULL, false, -40, 215, 1.0, 1.0, false, 0},            // Inlet temp only
+    {"EGT Bank 1 Sensor 1",      "0178", "4178", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1, false, 0},       // Sensor 1 only
+    {"EGT Bank 2 Sensor 1",      "0179", "4179", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1, false, 0},       // Sensor 1 only
+    {"DPF Differential Press",   "017A", "417A", "kPa",   NULL, 2, 1, 0, 0.01, 0, 2, NULL, false, 0, 655.35, 1.0, 1.0, false, 0},
+    {"DPF Temperature",          "017B", "417B", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1, false, 0},
+    {"DPF Inlet Temperature",    "017C", "417C", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1, false, 0},       // Inlet temp only
+    {"NOx NTE Status",           "017D", "417D", "",      NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 3, 1.0, 1.0, false, 0},                  // Raw status code
+    {"PM NTE Status",            "017E", "417E", "",      NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 3, 1.0, 1.0, false, 0},                  // Raw status code
+    {"Engine Run Time",          "017F", "417F", "s",     NULL, 4, 1, 0, 1, 0, 0, NULL, false, 0, 4294967295, 0.000001, 0.00001, false, 0}, // Total seconds
 
     // ==================== PIDs 80+ Series - Extended Range ====================
-    {"PIDs Supported 81-A0",     "0180", "4180", "",      NULL, 4, 0, 0, 0, 0, 0, parse_supported_pids, true, 0, 0, 1.0, 1.0},
-    {"AECD Timer 1",             "0181", "4181", "s",     NULL, 4, 1, 0, 1, 0, 0, NULL, false, 0, 4294967295, 0.000001, 0.00001}, // First timer only
-    {"AECD Timer 6",             "0182", "4182", "s",     NULL, 4, 1, 0, 1, 0, 0, NULL, false, 0, 4294967295, 0.000001, 0.00001}, // First timer only
-    {"NOx Sensor Bank 1",        "0183", "4183", "ppm",   NULL, 2, 1, -200, 0.05, 0, 1, NULL, false, -200, 3012, 1.0, 1.0},      // Bank 1 only (bytes 1-2)
-    {"Manifold Surface Temp",    "0184", "4184", "°C",    NULL, 1, 0, -40, 1, 0, 0, NULL, false, -40, 215, 1.0, 1.0},
-    {"NOx Reagent Level",        "0185", "4185", "%",     NULL, 1, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},           // Level only (byte 1)
-    {"PM Sensor Output",         "0186", "4186", "mg/m3", NULL, 2, 1, 0, 0.0125, 0, 3, NULL, false, 0, 819, 1.0, 1.0},           // PM concentration
-    {"Intake MAP Sensor A",      "0187", "4187", "kPa",   NULL, 1, 1, 0, 10, 0, 0, NULL, false, 0, 2550, 1.0, 1.0},              // Sensor A only
-    {"SCR Inducement Level",     "0188", "4188", "%",     NULL, 1, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},           // Level only
-    {"AECD Timer 11",            "0189", "4189", "s",     NULL, 4, 1, 0, 1, 0, 0, NULL, false, 0, 4294967295, 0.000001, 0.00001},
-    {"AECD Timer 16",            "018A", "418A", "s",     NULL, 4, 1, 0, 1, 0, 0, NULL, false, 0, 4294967295, 0.000001, 0.00001},
-    {"Aftertreatment Intake",    "018B", "418B", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1},       // Intake temp only
-    {"O2 Sensor WR Lambda",      "018C", "418C", "λ",     NULL, 2, 1, 0, 0.0000305, 0, 4, NULL, false, 0, 2, 0.0001, 0.01},      // Lambda only
-    {"Throttle Position G",      "018D", "418D", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},
-    {"Engine Friction Torque",   "018E", "418E", "%",     NULL, 1, 0, -125, 1, 0, 0, NULL, false, -125, 130, 1.0, 1.0},
-    {"PM Sensor Bank 1",         "018F", "418F", "mg/m3", NULL, 2, 1, 0, 0.0125, 0, 3, NULL, false, 0, 819, 1.0, 1.0},
-    {"WWH-OBD Counter",          "0190", "4190", "",      NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 1.0, 1.0},              // Counter value
-    {"WWH-OBD Data",             "0191", "4191", "",      NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 1.0, 1.0},
-    {"Fuel System Control",      "0192", "4192", "",      NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 1.0, 1.0},              // Raw status
-    {"WWH-OBD B-CDMN",           "0193", "4193", "",      NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 255, 1.0, 1.0},
-    {"NOx Warning Level",        "0194", "4194", "",      NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 255, 1.0, 1.0},                // Status byte
-    {"EGT Bank 1 Sensor 1",      "0198", "4198", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1},
-    {"EGT Bank 2 Sensor 1",      "0199", "4199", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1},
-    {"Hybrid Battery SOC",       "019A", "419A", "%",     NULL, 1, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},           // SOC only
-    {"DEF Tank Level",           "019B", "419B", "%",     NULL, 1, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},           // Level only
-    {"O2 Sensor Extended",       "019C", "419C", "λ",     NULL, 2, 1, 0, 0.0000305, 0, 4, NULL, false, 0, 2, 0.0001, 0.01},
-    {"Engine Fuel Rate",         "019D", "419D", "L/h",   NULL, 2, 1, 0, 0.05, 0, 2, NULL, false, 0, 3276.75, 0.1, 0.1},         // Rate 1 only
-    {"Engine Exhaust Flow Rate", "019E", "419E", "kg/h",  NULL, 2, 0, 0, 0.2, 0, 1, NULL, false, 0, 51.2, 1.0, 1.0},
-    {"Fuel System Diesel %",     "019F", "419F", "%",     NULL, 1, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0},           // Diesel % only
-    {"PIDs Supported A1-C0",     "01A0", "41A0", "",      NULL, 4, 0, 0, 0, 0, 0, parse_supported_pids, true, 0, 0, 1.0, 1.0},
-    {"NOx Sensor Corrected",     "01A1", "41A1", "ppm",   NULL, 2, 1, -200, 0.05, 0, 1, NULL, false, -200, 3012, 1.0, 1.0},
-    {"Cylinder Fuel Rate",       "01A2", "41A2", "mg/str",NULL, 2, 1, 0, 0.00390625, 0, 3, NULL, false, 0, 255.996, 1.0, 1.0},
-    {"Evap System Vapor Press",  "01A3", "41A3", "Pa",    NULL, 2, 0, 0, 1, 0, 0, NULL, false, -32767, 32768, 1.0, 1.0},         // Signed
-    {"Transmission Gear Ratio",  "01A4", "41A4", "",      NULL, 2, 0, 0, 0.001, 0, 3, NULL, false, 0, 65.535, 1.0, 1.0},         // Gear ratio
-    {"DEF Dosing",               "01A5", "41A5", "g/s",   NULL, 2, 0, 0, 0.005, 0, 3, NULL, false, 0, 327.675, 1.0, 1.0},        // Commanded rate
-    {"Odometer",                 "01A6", "41A6", "km",    NULL, 4, 0, 0, 0.1, 0, 1, NULL, false, 0, 429496729.5, 0.000001, 0.00001},
-    {"PIDs Supported C1-E0",     "01C0", "41C0", "",      NULL, 4, 0, 0, 0, 0, 0, parse_supported_pids, true, 0, 0, 1.0, 1.0},
+    {"PIDs Supported 81-A0",     "0180", "4180", "",      NULL, 4, 0, 0, 0, 0, 0, parse_supported_pids, true, 0, 0, 1.0, 1.0, false, 0},
+    {"AECD Timer 1",             "0181", "4181", "s",     NULL, 4, 1, 0, 1, 0, 0, NULL, false, 0, 4294967295, 0.000001, 0.00001, false, 0}, // First timer only
+    {"AECD Timer 6",             "0182", "4182", "s",     NULL, 4, 1, 0, 1, 0, 0, NULL, false, 0, 4294967295, 0.000001, 0.00001, false, 0}, // First timer only
+    {"NOx Sensor Bank 1",        "0183", "4183", "ppm",   NULL, 2, 1, -200, 0.05, 0, 1, NULL, false, -200, 3012, 1.0, 1.0, false, 0},      // Bank 1 only (bytes 1-2)
+    {"Manifold Surface Temp",    "0184", "4184", "°C",    NULL, 1, 0, -40, 1, 0, 0, NULL, false, -40, 215, 1.0, 1.0, false, 0},
+    {"NOx Reagent Level",        "0185", "4185", "%",     NULL, 1, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},           // Level only (byte 1)
+    {"PM Sensor Output",         "0186", "4186", "mg/m3", NULL, 2, 1, 0, 0.0125, 0, 3, NULL, false, 0, 819, 1.0, 1.0, false, 0},           // PM concentration
+    {"Intake MAP Sensor A",      "0187", "4187", "kPa",   NULL, 1, 1, 0, 10, 0, 0, NULL, false, 0, 2550, 1.0, 1.0, false, 0},              // Sensor A only
+    {"SCR Inducement Level",     "0188", "4188", "%",     NULL, 1, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},           // Level only
+    {"AECD Timer 11",            "0189", "4189", "s",     NULL, 4, 1, 0, 1, 0, 0, NULL, false, 0, 4294967295, 0.000001, 0.00001, false, 0},
+    {"AECD Timer 16",            "018A", "418A", "s",     NULL, 4, 1, 0, 1, 0, 0, NULL, false, 0, 4294967295, 0.000001, 0.00001, false, 0},
+    {"Aftertreatment Intake",    "018B", "418B", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1, false, 0},       // Intake temp only
+    {"O2 Sensor WR Lambda",      "018C", "418C", "λ",     NULL, 2, 1, 0, 0.0000305, 0, 4, NULL, false, 0, 2, 0.0001, 0.01, false, 0},      // Lambda only
+    {"Throttle Position G",      "018D", "418D", "%",     NULL, 1, 0, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},
+    {"Engine Friction Torque",   "018E", "418E", "%",     NULL, 1, 0, -125, 1, 0, 0, NULL, false, -125, 130, 1.0, 1.0, false, 0},
+    {"PM Sensor Bank 1",         "018F", "418F", "mg/m3", NULL, 2, 1, 0, 0.0125, 0, 3, NULL, false, 0, 819, 1.0, 1.0, false, 0},
+    {"WWH-OBD Counter",          "0190", "4190", "",      NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 1.0, 1.0, false, 0},              // Counter value
+    {"WWH-OBD Data",             "0191", "4191", "",      NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 1.0, 1.0, false, 0},
+    {"Fuel System Control",      "0192", "4192", "",      NULL, 2, 0, 0, 1, 0, 0, NULL, false, 0, 65535, 1.0, 1.0, false, 0},              // Raw status
+    {"WWH-OBD B-CDMN",           "0193", "4193", "",      NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 255, 1.0, 1.0, false, 0},
+    {"NOx Warning Level",        "0194", "4194", "",      NULL, 1, 0, 0, 1, 0, 0, NULL, false, 0, 255, 1.0, 1.0, false, 0},                // Status byte
+    {"EGT Bank 1 Sensor 1",      "0198", "4198", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1, false, 0},
+    {"EGT Bank 2 Sensor 1",      "0199", "4199", "°C",    NULL, 2, 1, -40, 0.1, 0, 1, NULL, false, -40, 6513.5, 0.1, 0.1, false, 0},
+    {"Hybrid Battery SOC",       "019A", "419A", "%",     NULL, 1, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},           // SOC only
+    {"DEF Tank Level",           "019B", "419B", "%",     NULL, 1, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},           // Level only
+    {"O2 Sensor Extended",       "019C", "419C", "λ",     NULL, 2, 1, 0, 0.0000305, 0, 4, NULL, false, 0, 2, 0.0001, 0.01, false, 0},
+    {"Engine Fuel Rate",         "019D", "419D", "L/h",   NULL, 2, 1, 0, 0.05, 0, 2, NULL, false, 0, 3276.75, 0.1, 0.1, false, 0},         // Rate 1 only
+    {"Engine Exhaust Flow Rate", "019E", "419E", "kg/h",  NULL, 2, 0, 0, 0.2, 0, 1, NULL, false, 0, 51.2, 1.0, 1.0, false, 0},
+    {"Fuel System Diesel %",     "019F", "419F", "%",     NULL, 1, 1, 0, 0.3922, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},           // Diesel % only
+    {"PIDs Supported A1-C0",     "01A0", "41A0", "",      NULL, 4, 0, 0, 0, 0, 0, parse_supported_pids, true, 0, 0, 1.0, 1.0, false, 0},
+    {"NOx Sensor Corrected",     "01A1", "41A1", "ppm",   NULL, 2, 1, -200, 0.05, 0, 1, NULL, false, -200, 3012, 1.0, 1.0, false, 0},
+    {"Cylinder Fuel Rate",       "01A2", "41A2", "mg/str",NULL, 2, 1, 0, 0.00390625, 0, 3, NULL, false, 0, 255.996, 1.0, 1.0, false, 0},
+    {"Evap System Vapor Press",  "01A3", "41A3", "Pa",    NULL, 2, 0, 0, 1, 0, 0, NULL, false, -32767, 32768, 1.0, 1.0, false, 0},         // Signed
+    {"Transmission Gear Ratio",  "01A4", "41A4", "",      NULL, 2, 0, 0, 0.001, 0, 3, NULL, false, 0, 65.535, 1.0, 1.0, false, 0},         // Gear ratio
+    {"DEF Dosing",               "01A5", "41A5", "g/s",   NULL, 2, 0, 0, 0.005, 0, 3, NULL, false, 0, 327.675, 1.0, 1.0, false, 0},        // Commanded rate
+    {"Odometer",                 "01A6", "41A6", "km",    NULL, 4, 0, 0, 0.1, 0, 1, NULL, false, 0, 429496729.5, 0.000001, 0.00001, false, 0},
+    {"PIDs Supported C1-E0",     "01C0", "41C0", "",      NULL, 4, 0, 0, 0, 0, 0, parse_supported_pids, true, 0, 0, 1.0, 1.0, false, 0},
 
     // ==================== COMMON MANUFACTURER-SPECIFIC EXAMPLES ====================
     // Note: Add manufacturer-specific PIDs here as needed
     // Example Kia/Hyundai PIDs:
-    {"Transmission Temp",        "21A0", "61A0", "°F",    "7E1", 1, 0, 0, 0.75, -48, 1, NULL, false, -48, 144, 1.0, 1.0},    // -48°F to 144°F
-    {"Oil Temperature",          "2180", "6180", "°C",    "7E0", 1, 0, 0, 1, -40, 0, NULL, false, -40, 215, 1.0, 1.0},       // -40°C to 215°C
+    {"Transmission Temp",        "21A0", "61A0", "°F",    "7E1", 1, 0, 0, 0.75, -48, 1, NULL, false, -48, 144, 1.0, 1.0, false, 0},    // -48°F to 144°F
+    {"Oil Temperature",          "2180", "6180", "°C",    "7E0", 1, 0, 0, 1, -40, 0, NULL, false, -40, 215, 1.0, 1.0, false, 0},       // -40°C to 215°C
 
     // ==================== KIA CEED 2014 1.4L PETROL SPECIFIC PIDs ====================
     // Manufacturer-specific PIDs for Kia Ceed JD 2014 with 1.4L Gamma petrol engine
     // Mode 22 PIDs - verify with actual vehicle
-    {"CVVT Oil Temp",            "22E001", "62E001", "°C", "7E0", 1, 0, -48, 0.75, 0, 0, NULL, false, -40, 150, 1.0, 1.0},   // Engine CVVT oil temperature
-    {"Battery Voltage",          "2105", "6105", "V",     "7E0", 1, 0, 0, 0.1, 0, 1, NULL, false, 8, 16, 1.0, 1.0},          // 12V system voltage
-    {"Fuel Level",               "2106", "6106", "L",     "7E0", 1, 0, 0, 0.5, 0, 0, NULL, false, 0, 50, 1.0, 1.0},          // ~50L tank capacity
-    {"Knock Retard Cyl1",        "2111", "6111", "°",     "7E0", 1, 0, 0, 0.5, 0, 1, NULL, false, 0, 25, 1.0, 1.0},          // Knock retard cylinder 1
-    {"Knock Retard Cyl2",        "2112", "6112", "°",     "7E0", 1, 0, 0, 0.5, 0, 1, NULL, false, 0, 25, 1.0, 1.0},          // Knock retard cylinder 2
-    {"Knock Retard Cyl3",        "2113", "6113", "°",     "7E0", 1, 0, 0, 0.5, 0, 1, NULL, false, 0, 25, 1.0, 1.0},          // Knock retard cylinder 3
-    {"Knock Retard Cyl4",        "2114", "6114", "°",     "7E0", 1, 0, 0, 0.5, 0, 1, NULL, false, 0, 25, 1.0, 1.0},          // Knock retard cylinder 4
-    {"Fuel Injector PW",         "2120", "6120", "ms",    "7E0", 2, 0, 0, 0.01, 0, 2, NULL, false, 0, 25, 1.0, 1.0},         // Fuel injector pulse width
-    {"Fuel Injector Duty",       "2121", "6121", "%",     "7E0", 1, 0, 0, 0.5, 0, 1, NULL, false, 0, 100, 1.0, 1.0},         // Fuel injector duty cycle
+    {"CVVT Oil Temp",            "22E001", "62E001", "°C", "7E0", 1, 0, -48, 0.75, 0, 0, NULL, false, -40, 150, 1.0, 1.0, false, 0},   // Engine CVVT oil temperature
+    {"Battery Voltage",          "2105", "6105", "V",     "7E0", 1, 0, 0, 0.1, 0, 1, NULL, false, 8, 16, 1.0, 1.0, false, 0},          // 12V system voltage
+    {"Fuel Level",               "2106", "6106", "L",     "7E0", 1, 0, 0, 0.5, 0, 0, NULL, false, 0, 50, 1.0, 1.0, false, 0},          // ~50L tank capacity
+    {"Knock Retard Cyl1",        "2111", "6111", "°",     "7E0", 1, 0, 0, 0.5, 0, 1, NULL, false, 0, 25, 1.0, 1.0, false, 0},          // Knock retard cylinder 1
+    {"Knock Retard Cyl2",        "2112", "6112", "°",     "7E0", 1, 0, 0, 0.5, 0, 1, NULL, false, 0, 25, 1.0, 1.0, false, 0},          // Knock retard cylinder 2
+    {"Knock Retard Cyl3",        "2113", "6113", "°",     "7E0", 1, 0, 0, 0.5, 0, 1, NULL, false, 0, 25, 1.0, 1.0, false, 0},          // Knock retard cylinder 3
+    {"Knock Retard Cyl4",        "2114", "6114", "°",     "7E0", 1, 0, 0, 0.5, 0, 1, NULL, false, 0, 25, 1.0, 1.0, false, 0},          // Knock retard cylinder 4
+    {"Fuel Injector PW",         "2120", "6120", "ms",    "7E0", 2, 0, 0, 0.01, 0, 2, NULL, false, 0, 25, 1.0, 1.0, false, 0},         // Fuel injector pulse width
+    {"Fuel Injector Duty",       "2121", "6121", "%",     "7E0", 1, 0, 0, 0.5, 0, 1, NULL, false, 0, 100, 1.0, 1.0, false, 0},         // Fuel injector duty cycle
 
     // ==================== END OF TABLE ====================
 };
@@ -1225,6 +1231,7 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
             #endif
             response_callback(SIZE_MAX, "Parse Error", response);
         }
+        clear_obd2_static_buffers();
         return;
     }
     #if OBD2_VERBOSE_LOGS > 0
@@ -1232,19 +1239,23 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
     LOG_I(TAG, "  Extracted PID: '%s'", g_pid_code);
     LOG_I(TAG, "  Extracted data: '%s'", g_data_part);
     #endif
-    // Match against known PIDs
+    // Match against known PIDs. Work on copies: the callback may clear the
+    // parser buffers, and every matching entry gets its own callback.
     #if OBD2_VERBOSE_LOGS == 2
     LOG_I(TAG, "🔍 Searching for matching PID...");
     #endif
+    snprintf(g_match_code, sizeof(g_match_code), "%s", g_pid_code);
+    snprintf(g_match_data, sizeof(g_match_data), "%s", g_data_part);
+
     bool found = false;
     for (size_t i = 0; i < pid_table_size; i++) {
         const pid_info_t *entry = pid_at(i);
         if (!entry) continue;
         #if OBD2_VERBOSE_LOGS == 2
-        LOG_D(TAG, "  Checking PID %zu: %s vs %s", i, g_pid_code, entry->response_pid);
+        LOG_D(TAG, "  Checking PID %zu: %s vs %s", i, g_match_code, entry->response_pid);
         #endif
         // Case-insensitive: the response is uppercased, custom PIDs may be entered in lowercase
-        if (pid_code_equals(g_pid_code, entry->response_pid)) {
+        if (pid_code_equals(g_match_code, entry->response_pid)) {
             #if OBD2_VERBOSE_LOGS == 2
             LOG_I(TAG, "✅ PID MATCH FOUND");
             LOG_I(TAG, "  Index: %zu", i);
@@ -1253,28 +1264,26 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
             LOG_I(TAG, "  Unit: %s", entry->unit);
             #endif
 
-            // Update PID statistics
-            strncpy(parse_stats.last_successful_pid, g_pid_code, sizeof(parse_stats.last_successful_pid) - 1);
-            parse_stats.last_successful_pid[sizeof(parse_stats.last_successful_pid) - 1] = '\0';
-            
             #if OBD2_VERBOSE_LOGS == 2
             LOG_I(TAG, "🔧 Calling parsing function...");
             #endif
             char parsed_value[64];
+            snprintf(parsed_value, sizeof(parsed_value), "ERR");
             if (entry->parse_fn == parse_supported_pids) {
                 // The bitmap parser only gets the data bytes; hand it the range
                 // taken from the response code itself ("41A0" -> PIDs A1-C0)
                 unsigned int range_start = 0;
                 current_support_base_pid =
-                    (sscanf(g_pid_code + 2, "%2x", &range_start) == 1 && (range_start % 0x20) == 0)
+                    (sscanf(g_match_code + 2, "%2x", &range_start) == 1 && (range_start % 0x20) == 0)
                         ? (uint8_t)(range_start + 1) : 0;
             }
             if (entry->parse_fn) {
-                entry->parse_fn(g_data_part, parsed_value, sizeof(parsed_value));
+                entry->parse_fn(g_match_data, parsed_value, sizeof(parsed_value));
             }
             else{
-                transform_pid_value(g_data_part, entry->data_bytes,
-                                    entry->start_byte, entry->pre_offset,
+                transform_pid_value(g_match_data, entry->data_bytes,
+                                    entry->start_byte, entry->is_signed,
+                                    entry->bit_mask, entry->pre_offset,
                                     entry->scale, entry->post_offset,
                                     entry->decimal_places,
                                     parsed_value, sizeof(parsed_value));
@@ -1289,8 +1298,6 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
             LOG_I(TAG, "  Final value: %s", final_value);
             #endif
             
-            parse_stats.successful_parses++;
-            
             if (response_callback) {
                 #if OBD2_VERBOSE_LOGS == 2
                 LOG_I(TAG, "📤 Forwarding result to callback");
@@ -1299,41 +1306,50 @@ void obd2_parse_response(const uint8_t *data, uint16_t len) {
             }
             
             found = true;
-            break;
         }
     }
     
-    if (!found) {
+    if (found) {
+        // Statistics count answers, not the entries fed from one answer
+        strncpy(parse_stats.last_successful_pid, g_match_code, sizeof(parse_stats.last_successful_pid) - 1);
+        parse_stats.last_successful_pid[sizeof(parse_stats.last_successful_pid) - 1] = '\0';
+        parse_stats.successful_parses++;
+    } else {
         parse_stats.unknown_pids++;
         #if OBD2_VERBOSE_LOGS == 2
         LOG_W(TAG, "❌ UNKNOWN PID");
-        LOG_W(TAG, "  PID: %s", g_pid_code);
-        LOG_W(TAG, "  Data: %s", g_data_part);
+        LOG_W(TAG, "  PID: %s", g_match_code);
+        LOG_W(TAG, "  Data: %s", g_match_data);
         LOG_W(TAG, "  Total unknown PIDs: %d", parse_stats.unknown_pids);
         #endif
         
         if (response_callback) {
             // Ensure safe formatting - truncate data_part if needed
             char safe_data[240];  // Leave room for pid_code + ": " + null terminator
-            size_t data_len = strlen(g_data_part);
+            size_t data_len = strlen(g_match_data);
             if (data_len >= sizeof(safe_data)) {
-                strncpy(safe_data, g_data_part, sizeof(safe_data) - 1);
+                strncpy(safe_data, g_match_data, sizeof(safe_data) - 1);
                 safe_data[sizeof(safe_data) - 1] = '\0';
                 #if OBD2_VERBOSE_LOGS == 2
                 LOG_W(TAG, "  Data truncated for display (original: %zu chars)", data_len);
                 #endif
             } else {
-                strcpy(safe_data, g_data_part);
+                strcpy(safe_data, g_match_data);
             }
             
             char unknown_msg[256];  // Increased buffer size
-            snprintf(unknown_msg, sizeof(unknown_msg), "%s: %s", g_pid_code, safe_data);
+            snprintf(unknown_msg, sizeof(unknown_msg), "%s: %s", g_match_code, safe_data);
             #if OBD2_VERBOSE_LOGS == 2
             LOG_I(TAG, "📤 Forwarding unknown PID to callback: %s", unknown_msg);
             #endif
             response_callback(SIZE_MAX, "Unknown PID", unknown_msg);
         }
     }
+
+    // The parser owns its buffers: clear them once all callbacks have run
+    clear_obd2_static_buffers();
+    memset(g_match_code, 0, sizeof(g_match_code));
+    memset(g_match_data, 0, sizeof(g_match_data));
     
     uint32_t parse_end_time = esp_timer_get_time() / 1000;
     uint32_t parse_duration = parse_end_time - parse_start_time;
@@ -1366,51 +1382,122 @@ void clear_obd2_static_buffers(void) {
     #endif
 }
 
+static void transform_set_error(char *output, size_t output_size) {
+    if (output && output_size > 0) {
+        snprintf(output, output_size, "ERR");
+    }
+}
+
+// Decodes one field of a PID answer:
+//   1. raw = data_bytes big-endian bytes from start_byte, unsigned (hex digits only)
+//   2. bit_mask != 0: bits above data_bytes * 8 are dropped (nothing left -> error);
+//      raw = (raw & bit_mask) >> (trailing zero bits of bit_mask);
+//      field width = bit length of the shifted mask (its top bit is the sign bit),
+//      without a mask the width is data_bytes * 8
+//   3. is_signed: two's complement in the field width
+//   4. (value + pre_offset) * scale + post_offset, in double; "-0" printed as "0"
+// The mask is not checked for gaps here (config/API require a contiguous one);
+// a mask with gaps is applied as is, without compacting the bits. Every error
+// path writes "ERR" to output.
 esp_err_t transform_pid_value(const char *hex_data,
                               uint8_t data_bytes,
                               uint8_t start_byte,
+                              bool is_signed,
+                              uint32_t bit_mask,
                               float pre_offset,
                               float scale,
                               float post_offset,
                               uint8_t decimal_places,
                               char *output,
                               size_t output_size) {
-    unsigned int raw_value = 0;
-    float result;
-
-    // Skip start_byte bytes (each byte = 2 hex characters)
-    const char *data_ptr = hex_data + (start_byte * 2);
-
-    // Verify we have enough data
-    size_t available_len = strlen(hex_data);
-    size_t required_offset = start_byte * 2;
-    size_t required_len = required_offset + (data_bytes * 2);
-    if (available_len < required_len) {
-        snprintf(output, output_size, "ERR");
-        return ESP_ERR_INVALID_SIZE;
+    if (!hex_data || !output || output_size == 0) {
+        transform_set_error(output, output_size);
+        return ESP_ERR_INVALID_ARG;
     }
-
-    if (data_bytes == 1) {
-        sscanf(data_ptr, "%2x", &raw_value);
-    } else if (data_bytes == 2) {
-        unsigned int byte_a, byte_b;
-        sscanf(data_ptr, "%2x%2x", &byte_a, &byte_b);
-        raw_value = (byte_a * 256) + byte_b;
-    } else if (data_bytes == 4) {
-        unsigned int a, b, c, d;
-        sscanf(data_ptr, "%2x%2x%2x%2x", &a, &b, &c, &d);
-        raw_value = (a << 24) + (b << 16) + (c << 8) + d;
-    } else {
+    if (data_bytes < 1 || data_bytes > 4) {
+        transform_set_error(output, output_size);
         return ESP_ERR_INVALID_ARG;
     }
 
+    // Verify we have enough data (each byte = 2 hex characters)
+    size_t available_len = strlen(hex_data);
+    size_t required_offset = (size_t)start_byte * 2;
+    size_t required_len = required_offset + ((size_t)data_bytes * 2);
+    if (available_len < required_len) {
+        transform_set_error(output, output_size);
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    const char *data_ptr = hex_data + required_offset;
+    uint32_t raw = 0;
+    for (uint8_t i = 0; i < data_bytes; i++) {
+        const char *byte_ptr = data_ptr + (i * 2);
+        unsigned int byte_value = 0;
+        // sscanf alone would accept "-1", " F" or a single digit before a non-hex char
+        if (!isxdigit((unsigned char)byte_ptr[0]) || !isxdigit((unsigned char)byte_ptr[1]) ||
+            sscanf(byte_ptr, "%2x", &byte_value) != 1) {
+            transform_set_error(output, output_size);
+            return ESP_ERR_INVALID_ARG;
+        }
+        raw = (raw << 8) | (byte_value & 0xFFu);
+    }
+
+    unsigned int width = (unsigned int)data_bytes * 8u;
+    if (bit_mask != 0) {
+        // Mask bits above the read field select nothing; a mask left empty is an error
+        if (data_bytes < 4) {
+            bit_mask &= ((uint32_t)1u << width) - 1u;
+        }
+        if (bit_mask == 0) {
+            transform_set_error(output, output_size);
+            return ESP_ERR_INVALID_ARG;
+        }
+
+        unsigned int shift = 0;
+        while (((bit_mask >> shift) & 1u) == 0) {
+            shift++;
+        }
+        raw = (raw & bit_mask) >> shift;
+
+        uint32_t field_mask = bit_mask >> shift;
+        width = 0;
+        while (width < 32 && (field_mask >> width) != 0) {
+            width++;
+        }
+    }
+
+    // double: int32/uint32 values above 2^24 stay exact
+    double value;
+    if (is_signed) {
+        if (width >= 32) {
+            value = (double)(int32_t)raw;
+        } else {
+            // Width 1-31: flip the sign bit and subtract it; no shift by 32, no overflow
+            uint32_t sign_bit = (uint32_t)1u << (width - 1);
+            value = (double)((int32_t)(raw ^ sign_bit) - (int32_t)sign_bit);
+        }
+    } else {
+        value = (double)raw;
+    }
+
     // Universal formula: (raw + pre_offset) * scale + post_offset
-    result = (raw_value + pre_offset) * scale + post_offset;
+    double result = (value + (double)pre_offset) * (double)scale + (double)post_offset;
 
     // Format based on decimal_places
     char format_str[16];
     snprintf(format_str, sizeof(format_str), "%%.%df", decimal_places);
     snprintf(output, output_size, format_str, result);
+
+    // A small negative value rounded to zero prints as "-0" / "-0.0": drop the sign
+    if (output[0] == '-') {
+        const char *c = output + 1;
+        while (*c == '0' || *c == '.') {
+            c++;
+        }
+        if (*c == '\0') {
+            memmove(output, output + 1, strlen(output));
+        }
+    }
 
     return ESP_OK;
 }

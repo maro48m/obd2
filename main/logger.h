@@ -78,6 +78,7 @@ esp_err_t logger_get_status(logger_status_t* status);
 /**
  * Store pending raw response for pairing with parsed value
  * Called from elm327.c when raw response is received
+ * Truncated to LOGGER_MAX_ENTRY_SIZE - 1 characters (more never fits in a row)
  * @param raw_response The raw ELM327 response string
  */
 void logger_set_pending_raw(const char* raw_response);
@@ -90,6 +91,12 @@ const char* logger_get_pending_raw(void);
 
 /**
  * Log a PID response with its raw data
+ *
+ * A row is always shorter than LOGGER_MAX_ENTRY_SIZE: a raw response that
+ * does not fit (long multi-frame blocks) is truncated, the row is kept.
+ * The pending raw response is consumed by the first row, so when one
+ * response yields several values only the first row carries it.
+ *
  * @param pid_name Name of the PID (e.g., "RPM", "SPEED")
  * @param parsed_value Parsed/formatted value string
  * @param raw_response Raw hex response from ELM327

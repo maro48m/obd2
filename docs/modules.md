@@ -100,8 +100,10 @@ Stałe zależne od celu (`CONFIG_IDF_TARGET_ESP32S3` vs C3): `MAX_CHARACTERISTIC
 | `send_ui_pid_update()` | `UI_CMD_UPDATE_PID_VALUE` (z jednostką, zakresem i skalą z `pid_info_t`) |
 | `update_connection_status()` | Zmiana statusu; przy `CONNECTED` dodatkowo `UI_CMD_SHOW_PID_SCREEN` z typem widoku aktywnego PID; przy `ERROR` – `UI_CMD_SHOW_NO_DEVICE_SCREEN` |
 
-**Callback OBD2**: `obd2_response_cb()` – przekierowanie do trybu demo albo aktualizacja UI + logger,
-czyszczenie buforów statycznych `obd2.c`, sprzątanie pamięci przy niskiej stercie.
+**Callback OBD2**: `obd2_response_cb()` (kontekst NimBLE) – przekierowanie do trybu demo albo: logger dla
+każdej wartości, UI / status / `debug_info` tylko dla aktywnego PID-u (`s_active_pid_table_index`, ustawiany
+w `obd2_task` i przy swipe) lub błędów (`SIZE_MAX`). Bufory parsera czyści sam `obd2.c`;
+`cleanup_memory()` przy niskiej stercie wołane w `obd2_task` przed wysłaniem żądania.
 
 **Tryb demo**: `demo_mode_start/stop/tick/on_response` – sekwencyjny przegląd wszystkich PID-ów.
 
@@ -160,7 +162,7 @@ nie zwalnia; `elm327_disconnect()` tylko zeruje wskaźnik.
 | Wysyłanie (planista) | `obd2_request_pid` (ATSH → OK → PID, slot „następne żądanie”) |
 | Zakończenie komendy (woła `elm327.c`) | `obd2_on_command_complete`, `obd2_on_command_timeout`, `obd2_on_link_reset` |
 | Nagłówki CAN | `obd2_get_current_header`, `obd2_init_header_state` |
-| Parsowanie | `obd2_parse_response`, `parse_based_on_state` i `assemble_response` (static – podział na linie, składanie ramek ISO-TP), `transform_pid_value`, `parse_*` |
+| Parsowanie | `obd2_parse_response`, `parse_based_on_state` i `assemble_response` (static – podział na linie, składanie ramek ISO-TP), `transform_pid_value` (1–4 bajty, maska bitowa, znak; callback dla każdego pasującego wpisu), `parse_*` |
 | Śledzenie ELM327 | `obd2_track_elm327_command` |
 | Obsługiwane PID-y | `obd2_process_support_response` (bitmapy z inicjalizacji, bez callbacku), `mark_supported_pids` (static) |
 | Bufory | `clear_obd2_static_buffers` |

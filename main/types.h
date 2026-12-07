@@ -208,7 +208,7 @@ typedef struct {
     const char *response_pid; 
     const char *unit;
     const char *header;        // For manufacturer PIDs
-    uint8_t data_bytes;        // 1, 2, or 4
+    uint8_t data_bytes;        // 1-4, big-endian
     uint8_t start_byte;        // Byte offset to start reading from (0 = first byte)
     float pre_offset;          // Applied before scaling
     float scale;
@@ -221,6 +221,9 @@ typedef struct {
     float max_value;              // NEW: Maximum expected value (for gauges/bars)
     float label_scale_factor;     // For gauge tick labels (e.g., 0.001 = x1000)
     float needle_scale_factor;    // For needle positioning (e.g., 0.1 = x10) - must produce integers
+
+    bool is_signed;               // Field is two's complement (width = mask bits, or data_bytes * 8)
+    uint32_t bit_mask;            // 0 = whole field; else raw = (raw & mask) >> trailing zeros of mask
 } pid_info_t;
 
 // =============================================================================

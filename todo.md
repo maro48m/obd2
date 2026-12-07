@@ -14,7 +14,10 @@ Proponowana kolejność: 1 → 2 → 3 (weryfikacja na aucie), reszta wg potrzeb
    - Zależy od tego `parse_tire_pressures` (sam kod oznaczony jako „simplified”).
    - Do zrobienia: podział odpowiedzi na linie i złożenie ramek w jeden ciąg bajtów przed parsowaniem.
 
-2. **Model danych PID-u za ubogi na bloki producenta** (`pid_info_t`, `types.h`)
+2. ~~**Model danych PID-u za ubogi na bloki producenta**~~ **Zrobione (2026-12-07)** – `is_signed`,
+   `bit_mask`, `data_bytes` 1–4, kilka wartości z jednej odpowiedzi, `start_byte` i tożsamość po `id`
+   dla własnych PID-ów; `docs/plans/pid-data-model/tasks.md`. Do sprawdzenia ręcznie: strona www, emulator.
+   (`pid_info_t`, `types.h`)
    - `data_bytes` tylko 1/2/4, brak wartości ze znakiem (np. prąd baterii BMS – int16).
    - Brak masek bitowych (stany typu sprężarka A/C wł./wył.).
    - Jedno żądanie = jedna wartość – kilka parametrów z tego samego bloku to kilka odczytów całego bloku.

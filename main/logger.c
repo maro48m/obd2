@@ -255,14 +255,34 @@ esp_err_t logger_log_pid(const char* pid_name, const char* parsed_value,
 
     escape_csv_field(pid_name, escaped_pid, sizeof(escaped_pid));
     escape_csv_field(parsed_value, escaped_value, sizeof(escaped_value));
-    escape_csv_field(raw_response ? raw_response : "", escaped_raw, sizeof(escaped_raw));
 
-    // Format entry
+    // Format the fixed part of the row first (timestamp, name, value)
     char entry[LOGGER_MAX_ENTRY_SIZE];
-    int len = snprintf(entry, sizeof(entry), "%lld,%s,%s,%s\n",
-                       timestamp, escaped_pid, escaped_value, escaped_raw);
+    int prefix_len = snprintf(entry, sizeof(entry), "%lld,%s,%s,",
+                              timestamp, escaped_pid, escaped_value);
 
-    if (len <= 0 || len >= sizeof(entry)) {
+    // Room left for the raw field, keeping space for '\n' and the terminator.
+    // A row must stay shorter than LOGGER_MAX_ENTRY_SIZE: the entry counter
+    // and log rotation read the file with fgets() into buffers of that size.
+    if (prefix_len <= 0 || (size_t)prefix_len + 2 > sizeof(entry)) {
+        xSemaphoreGive(s_mutex);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    size_t raw_room = sizeof(entry) - (size_t)prefix_len - 1;  // incl. terminator
+    if (raw_room > sizeof(escaped_raw)) {
+        raw_room = sizeof(escaped_raw);
+    }
+
+    // A long raw response (multi-frame blocks such as 2101) is truncated
+    // instead of dropping the whole row. escape_csv_field() always closes the
+    // quotes and never splits a doubled quote, so the truncated field stays
+    // valid CSV.
+    escape_csv_field(raw_response ? raw_response : "", escaped_raw, raw_room);
+
+    int len = prefix_len + snprintf(entry + prefix_len, sizeof(entry) - (size_t)prefix_len,
+                                    "%s\n", escaped_raw);
+
+    if (len <= prefix_len || len >= (int)sizeof(entry)) {
         xSemaphoreGive(s_mutex);
         return ESP_ERR_INVALID_SIZE;
     }
@@ -289,7 +309,9 @@ esp_err_t logger_log_pid(const char* pid_name, const char* parsed_value,
     s_buffer_used += len;
     s_entry_count++;
 
-    // Clear pending raw after use
+    // Clear pending raw after use: when one response yields several values
+    // (custom PIDs reading the same block), only the first row of that
+    // response carries raw_response - the following rows leave it empty.
     s_pending_raw[0] = '\0';
 
     LOG_D(TAG, "Logged: %s = %s", pid_name, parsed_value);

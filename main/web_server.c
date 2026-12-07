@@ -1295,6 +1295,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "displayedPids: [],\n"
 "selectedCustomPid: null,\n"
 "editingCustomPid: null,\n"
+"customRev: undefined,\n"
 "activeTab: 'device',\n"
 "logsEnabled: false,\n"
 "logsSize: 0,\n"
@@ -1331,6 +1332,8 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "\n"
 "this.state.allPids = allPids?.pids || [];\n"
 "this.state.displayedPids = displayedPids?.displayedPids || [];\n"
+"// Sent back with changes; the server refuses them if the PID list moved on\n"
+"this.state.customRev = allPids?.customRev;\n"
 "\n"
 "this.state.logsEnabled = logsStatus.enabled || false;\n"
 "this.state.logsSize = logsStatus.file_size || 0;\n"
@@ -1364,7 +1367,9 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "const data = await response.json();\n"
 "\n"
 "if (!data.success && data.success !== undefined) {\n"
-"throw new Error(data.message || 'API request failed');\n"
+"const apiError = new Error(data.message || 'API request failed');\n"
+"apiError.reload = data.reload === true;\n"
+"throw apiError;\n"
 "}\n"
 "\n"
 "return data;\n"
@@ -1563,7 +1568,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `<div class=\"configured-pids\">`;\n"
 "html += `<h3>Configured PIDs</h3>`;\n"
 "this.state.displayedPids.forEach(displayedPid => {\n"
-"html += this.renderMobilePidCard(displayedPid.pidNumber);\n"
+"html += this.renderMobilePidCard(displayedPid.id);\n"
 "});\n"
 "html += `</div>`;\n"
 "} else {\n"
@@ -1690,11 +1695,11 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "}\n"
 "\n"
 "renderMobileAddPids() {\n"
-"const displayedPidNumbers = this.state.displayedPids.map(p => p.pidNumber);\n"
+"const displayedIds = this.state.displayedPids.map(p => p.id);\n"
 "// Every PID stays selectable: isSupported only becomes true once the vehicle\n"
 "// has answered that PID, which cannot happen before it is on the display list\n"
 "const availableToAdd = this.state.allPids.filter(p => {\n"
-"return !displayedPidNumbers.includes(p.requestPid);\n"
+"return !displayedIds.includes(p.id);\n"
 "});\n"
 "\n"
 "let html = `<div class=\"mobile-add-pids\">`;\n"
@@ -1707,7 +1712,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `<div class=\"available-count\">${availableToAdd.length} PIDs available</div>`;\n"
 "html += `<div class=\"pids-grid\">`;\n"
 "availableToAdd.forEach(pid => {\n"
-"html += `<div class=\"add-pid-card\" onclick=\"configApp.addPid('${pid.requestPid}')\">`;\n"
+"html += `<div class=\"add-pid-card\" onclick=\"configApp.addPid(${pid.id})\">`;\n"
 "html += `<div class=\"add-pid-code\">${pid.requestPid}${pid.isSupported ? ' ✓' : ''}</div>`;\n"
 "html += `<div class=\"add-pid-name\">${pid.name || 'Unknown'}</div>`;\n"
 "html += `<div class=\"add-pid-unit\">${pid.unit || ''}</div>`;\n"
@@ -1727,17 +1732,17 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "}\n"
 "\n"
 "renderMobilePidCard(pidId) {\n"
-"const pidInfo = this.state.allPids.find(p => p.requestPid === pidId);\n"
-"const displayedPid = this.state.displayedPids.find(p => p.pidNumber === pidId);\n"
+"const pidInfo = this.state.allPids.find(p => p.id === pidId);\n"
+"const displayedPid = this.state.displayedPids.find(p => p.id === pidId);\n"
 "if (!pidInfo || !displayedPid) return '';\n"
 "\n"
 "const isSelected = this.state.selectedDisplayPid === pidId;\n"
 "const selectedClass = isSelected ? 'selected' : '';\n"
 "\n"
-"let html = `<div class=\"mobile-pid-card ${selectedClass}\" onclick=\"configApp.selectDisplayPid('${pidId}')\">`;\n"
+"let html = `<div class=\"mobile-pid-card ${selectedClass}\" onclick=\"configApp.selectDisplayPid(${pidId})\">`;\n"
 "html += `<div class=\"pid-header\">`;\n"
 "html += `<div class=\"pid-title\">${pidInfo.name}</div>`;\n"
-"html += `<div class=\"pid-code\">${pidId}</div>`;\n"
+"html += `<div class=\"pid-code\">${pidInfo.requestPid}</div>`;\n"
 "html += `</div>`;\n"
 "\n"
 "html += `<div class=\"pid-quick-info\">`;\n"
@@ -1746,12 +1751,12 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `</div>`;\n"
 "\n"
 "html += `<div class=\"pid-actions\">`;\n"
-"html += `<select class=\"mobile-display-select\" onchange=\"configApp.updatePidConfig('${pidId}', 'displayType', this.value)\" onclick=\"event.stopPropagation()\">`;\n"
+"html += `<select class=\"mobile-display-select\" onchange=\"configApp.updatePidConfig(${pidId}, 'displayType', this.value)\" onclick=\"event.stopPropagation()\">`;\n"
 "['numeric', 'gauge', 'bar'].forEach(type => {\n"
 "html += `<option value=\"${type}\" ${displayedPid.displayType === type ? 'selected' : ''}>${type}</option>`;\n"
 "});\n"
 "html += `</select>`;\n"
-"html += `<button class=\"remove-btn\" onclick=\"event.stopPropagation(); configApp.togglePidEnabled('${pidId}')\" title=\"Remove\">✗</button>`;\n"
+"html += `<button class=\"remove-btn\" onclick=\"event.stopPropagation(); configApp.togglePidEnabled(${pidId})\" title=\"Remove\">✗</button>`;\n"
 "html += `</div>`;\n"
 "\n"
 "html += `</div>`;\n"
@@ -1759,8 +1764,8 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "}\n"
 "\n"
 "renderMobilePidDetails(pidId) {\n"
-"const pidInfo = this.state.allPids.find(p => p.requestPid === pidId);\n"
-"const displayedPid = this.state.displayedPids.find(p => p.pidNumber === pidId);\n"
+"const pidInfo = this.state.allPids.find(p => p.id === pidId);\n"
+"const displayedPid = this.state.displayedPids.find(p => p.id === pidId);\n"
 "if (!pidInfo || !displayedPid) return '';\n"
 "\n"
 "let html = `<div class=\"mobile-details-panel\">`;\n"
@@ -1773,7 +1778,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `<div class=\"detail-section\">`;\n"
 "html += `<div class=\"detail-item\">`;\n"
 "html += `<span class=\"detail-label\">PID Code:</span>`;\n"
-"html += `<span class=\"detail-value\">${pidId}</span>`;\n"
+"html += `<span class=\"detail-value\">${pidInfo.requestPid}</span>`;\n"
 "html += `</div>`;\n"
 "html += `<div class=\"detail-item\">`;\n"
 "html += `<span class=\"detail-label\">Unit:</span>`;\n"
@@ -1785,7 +1790,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `</div>`;\n"
 "html += `<div class=\"detail-item\">`;\n"
 "html += `<span class=\"detail-label\">Display Type:</span>`;\n"
-"html += `<select class=\"detail-select\" onchange=\"configApp.updatePidConfig('${pidId}', 'displayType', this.value)\">`;\n"
+"html += `<select class=\"detail-select\" onchange=\"configApp.updatePidConfig(${pidId}, 'displayType', this.value)\">`;\n"
 "['numeric', 'gauge', 'bar'].forEach(type => {\n"
 "html += `<option value=\"${type}\" ${displayedPid.displayType === type ? 'selected' : ''}>${type}</option>`;\n"
 "});\n"
@@ -1799,10 +1804,10 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "}\n"
 "\n"
 "renderMobileCustomCard(pid) {\n"
-"const isSelected = this.state.selectedCustomPid === pid.requestPid;\n"
+"const isSelected = this.state.selectedCustomPid === pid.id;\n"
 "const selectedClass = isSelected ? 'selected' : '';\n"
 "\n"
-"let html = `<div class=\"mobile-custom-card ${selectedClass}\" onclick=\"configApp.selectCustomPid('${pid.requestPid}')\">`;\n"
+"let html = `<div class=\"mobile-custom-card ${selectedClass}\" onclick=\"configApp.selectCustomPid(${pid.id})\">`;\n"
 "html += `<div class=\"custom-header\">`;\n"
 "html += `<div class=\"custom-title\">${pid.name}</div>`;\n"
 "html += `<div class=\"custom-code\">${pid.requestPid}</div>`;\n"
@@ -1817,6 +1822,10 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `<span class=\"info-label\">Range:</span>`;\n"
 "html += `<span class=\"info-value\">${this.formatNumber(pid.minValue || 0)}-${this.formatNumber(pid.maxValue || 100)}</span>`;\n"
 "html += `</div>`;\n"
+"html += `<div class=\"info-item\">`;\n"
+"html += `<span class=\"info-label\">Data:</span>`;\n"
+"html += `<span class=\"info-value\">${this.describeRaw(pid)}</span>`;\n"
+"html += `</div>`;\n"
 "if (pid.header) {\n"
 "html += `<div class=\"info-item\">`;\n"
 "html += `<span class=\"info-label\">Header:</span>`;\n"
@@ -1826,8 +1835,8 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `</div>`;\n"
 "\n"
 "html += `<div class=\"custom-actions\">`;\n"
-"html += `<button class=\"edit-btn\" onclick=\"event.stopPropagation(); configApp.editCustomPid('${pid.requestPid}')\">Edit</button>`;\n"
-"html += `<button class=\"delete-btn\" onclick=\"event.stopPropagation(); configApp.deleteCustomPid('${pid.requestPid}')\">Delete</button>`;\n"
+"html += `<button class=\"edit-btn\" onclick=\"event.stopPropagation(); configApp.editCustomPid(${pid.id})\">Edit</button>`;\n"
+"html += `<button class=\"delete-btn\" onclick=\"event.stopPropagation(); configApp.deleteCustomPid(${pid.id})\">Delete</button>`;\n"
 "html += `</div>`;\n"
 "\n"
 "html += `</div>`;\n"
@@ -1835,7 +1844,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "}\n"
 "\n"
 "renderMobileCustomDetails(pidId) {\n"
-"const pidInfo = this.state.allPids.find(p => p.requestPid === pidId);\n"
+"const pidInfo = this.state.allPids.find(p => p.id === pidId);\n"
 "if (!pidInfo) return '';\n"
 "\n"
 "let html = `<div class=\"mobile-details-panel\">`;\n"
@@ -1853,6 +1862,9 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `<div class=\"detail-item\"><span class=\"detail-label\">Response:</span><span class=\"detail-value\">${pidInfo.responsePid || pidInfo.requestPid}</span></div>`;\n"
 "html += `<div class=\"detail-item\"><span class=\"detail-label\">Unit:</span><span class=\"detail-value\">${pidInfo.unit || 'None'}</span></div>`;\n"
 "html += `<div class=\"detail-item\"><span class=\"detail-label\">Data Bytes:</span><span class=\"detail-value\">${pidInfo.dataBytes || 2}</span></div>`;\n"
+"html += `<div class=\"detail-item\"><span class=\"detail-label\">Start Byte:</span><span class=\"detail-value\">${pidInfo.startByte || 0}</span></div>`;\n"
+"html += `<div class=\"detail-item\"><span class=\"detail-label\">Signed:</span><span class=\"detail-value\">${pidInfo.isSigned ? 'Yes' : 'No'}</span></div>`;\n"
+"html += `<div class=\"detail-item\"><span class=\"detail-label\">Bit Mask:</span><span class=\"detail-value\">${this.formatMask(pidInfo) || 'None'}</span></div>`;\n"
 "if (pidInfo.header) {\n"
 "html += `<div class=\"detail-item\"><span class=\"detail-label\">Header:</span><span class=\"detail-value\">${pidInfo.header}</span></div>`;\n"
 "}\n"
@@ -1869,7 +1881,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `<div class=\"detail-section\">`;\n"
 "html += `<h4>Display Settings</h4>`;\n"
 "html += `<div class=\"detail-item\"><span class=\"detail-label\">Range:</span><span class=\"detail-value\">${this.formatNumber(pidInfo.minValue || 0)} - ${this.formatNumber(pidInfo.maxValue || 100)}</span></div>`;\n"
-"html += `<div class=\"detail-item\"><span class=\"detail-label\">Decimals:</span><span class=\"detail-value\">${pidInfo.decimalPlaces || 1}</span></div>`;\n"
+"html += `<div class=\"detail-item\"><span class=\"detail-label\">Decimals:</span><span class=\"detail-value\">${pidInfo.decimalPlaces ?? 1}</span></div>`;\n"
 "html += `</div>`;\n"
 "\n"
 "html += `<div class=\"formula-section\">`;\n"
@@ -1878,13 +1890,13 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "const scale = this.formatNumber(pidInfo.scale || 1);\n"
 "const postOffset = this.formatNumber(pidInfo.postOffset || 0);\n"
 "const labelScale = this.formatNumber(pidInfo.labelScaleFactor || 1);\n"
-"html += `<div class=\"formula-text\">((${pidInfo.requestPid} + ${preOffset}) × ${scale} + ${postOffset}) × ${labelScale}</div>`;\n"
+"html += `<div class=\"formula-text\">((${this.describeRaw(pidInfo)} + ${preOffset}) × ${scale} + ${postOffset}) × ${labelScale}</div>`;\n"
 "html += `</div>`;\n"
 "\n"
 "html += `</div>`;\n"
 "\n"
 "html += `<div class=\"details-actions\">`;\n"
-"html += `<button class=\"action-btn primary\" onclick=\"configApp.editCustomPid('${pidId}')\">Edit PID</button>`;\n"
+"html += `<button class=\"action-btn primary\" onclick=\"configApp.editCustomPid(${pidId})\">Edit PID</button>`;\n"
 "html += `</div>`;\n"
 "\n"
 "html += `</div>`;\n"
@@ -1905,8 +1917,8 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "\n"
 "html += `<div class=\"form-group\">`;\n"
 "html += `<label>PID Code</label>`;\n"
-"html += `<input type=\"text\" name=\"pidCode\" placeholder=\"e.g. 221E\" pattern=\"[0-9A-Fa-f]+\" required maxlength=\"4\" style=\"text-transform: uppercase;\">`;\n"
-"html += `<small>2-4 character hex code</small>`;\n"
+"html += `<input type=\"text\" name=\"pidCode\" placeholder=\"e.g. 221E, 2101, 220101\" pattern=\"[0-9A-Fa-f]+\" required maxlength=\"6\" style=\"text-transform: uppercase;\">`;\n"
+"html += `<small>2-6 character hex code; several custom PIDs may share one code</small>`;\n"
 "html += `</div>`;\n"
 "\n"
 "html += `<div class=\"form-group\">`;\n"
@@ -1925,8 +1937,8 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "\n"
 "html += `<div class=\"form-group\">`;\n"
 "html += `<label>Response PID</label>`;\n"
-"html += `<input type=\"text\" name=\"responsePid\" placeholder=\"Auto (same as PID)\" pattern=\"[0-9A-Fa-f]*\" maxlength=\"4\" style=\"text-transform: uppercase;\">`;\n"
-"html += `<small>Usually same as PID code</small>`;\n"
+"html += `<input type=\"text\" name=\"responsePid\" placeholder=\"Auto (mode + 0x40)\" pattern=\"[0-9A-Fa-f]*\" maxlength=\"6\" style=\"text-transform: uppercase;\">`;\n"
+"html += `<small>Leave empty to derive it (2101 → 6101)</small>`;\n"
 "html += `</div>`;\n"
 "\n"
 "html += `<div class=\"form-group\">`;\n"
@@ -1940,9 +1952,11 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `<select name=\"dataBytes\" required>`;\n"
 "html += `<option value=\"1\">1 byte (0-255)</option>`;\n"
 "html += `<option value=\"2\" selected>2 bytes (0-65535)</option>`;\n"
+"html += `<option value=\"3\">3 bytes (0-16777215)</option>`;\n"
 "html += `<option value=\"4\">4 bytes (0-4294967295)</option>`;\n"
 "html += `</select>`;\n"
 "html += `</div>`;\n"
+"html += this.renderLayoutFields({});\n"
 "html += `</div>`;\n"
 "\n"
 "html += `<div class=\"form-section\">`;\n"
@@ -1999,6 +2013,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `<div class=\"formula-preview\">`;\n"
 "html += `<h4>📐 Processing Formula</h4>`;\n"
 "html += `<div class=\"formula-display\">((Raw + Pre-Offset) × Scale + Post-Offset) × Label Scale</div>`;\n"
+"html += `<small>Raw = Data Bytes from Start Byte (big-endian), then Bit Mask (bits shifted down), then Signed</small>`;\n"
 "html += `</div>`;\n"
 "\n"
 "html += `<div class=\"form-actions\">`;\n"
@@ -2022,14 +2037,14 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `</div>`;\n"
 "\n"
 "html += `<form id=\"editCustomPidForm\" onsubmit=\"return configApp.handleEditCustomPidSubmit(event)\">`;\n"
-"html += `<input type=\"hidden\" name=\"originalPidCode\" value=\"${pidInfo.requestPid}\">`;\n"
+"html += `<input type=\"hidden\" name=\"id\" value=\"${pidInfo.id}\">`;\n"
 "\n"
 "html += `<div class=\"form-section\">`;\n"
 "html += `<h4>📋 Basic Information</h4>`;\n"
 "\n"
 "html += `<div class=\"form-group\">`;\n"
 "html += `<label>PID Code</label>`;\n"
-"html += `<input type=\"text\" name=\"pidCode\" value=\"${pidInfo.requestPid}\" pattern=\"[0-9A-Fa-f]+\" required maxlength=\"4\" style=\"text-transform: uppercase;\">`;\n"
+"html += `<input type=\"text\" name=\"pidCode\" value=\"${pidInfo.requestPid}\" pattern=\"[0-9A-Fa-f]+\" required maxlength=\"6\" style=\"text-transform: uppercase;\">`;\n"
 "html += `</div>`;\n"
 "\n"
 "html += `<div class=\"form-group\">`;\n"
@@ -2048,7 +2063,9 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "\n"
 "html += `<div class=\"form-group\">`;\n"
 "html += `<label>Response PID</label>`;\n"
-"html += `<input type=\"text\" name=\"responsePid\" value=\"${pidInfo.responsePid || pidInfo.requestPid}\" pattern=\"[0-9A-Fa-f]*\" maxlength=\"4\" style=\"text-transform: uppercase;\">`;\n"
+"const storedResponse = (pidInfo.responsePid || '').toUpperCase();\n"
+"const shownResponse = storedResponse === this.deriveResponse(pidInfo.requestPid) ? '' : storedResponse;\n"
+"html += `<input type=\"text\" name=\"responsePid\" value=\"${shownResponse}\" placeholder=\"Auto (mode + 0x40)\" pattern=\"[0-9A-Fa-f]*\" maxlength=\"6\" style=\"text-transform: uppercase;\">`;\n"
 "html += `</div>`;\n"
 "\n"
 "html += `<div class=\"form-group\">`;\n"
@@ -2059,12 +2076,13 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `<div class=\"form-group\">`;\n"
 "html += `<label>Data Bytes</label>`;\n"
 "html += `<select name=\"dataBytes\" required>`;\n"
-"[1, 2, 4].forEach(bytes => {\n"
+"[1, 2, 3, 4].forEach(bytes => {\n"
 "const selected = (pidInfo.dataBytes || 2) == bytes ? 'selected' : '';\n"
 "html += `<option value=\"${bytes}\" ${selected}>${bytes} byte${bytes > 1 ? 's' : ''}</option>`;\n"
 "});\n"
 "html += `</select>`;\n"
 "html += `</div>`;\n"
+"html += this.renderLayoutFields(pidInfo);\n"
 "html += `</div>`;\n"
 "\n"
 "html += `<div class=\"form-section\">`;\n"
@@ -2111,7 +2129,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "html += `<label>Decimal Places</label>`;\n"
 "html += `<select name=\"decimalPlaces\">`;\n"
 "[0, 1, 2, 3].forEach(places => {\n"
-"const selected = (pidInfo.decimalPlaces || 1) == places ? 'selected' : '';\n"
+"const selected = (pidInfo.decimalPlaces ?? 1) == places ? 'selected' : '';\n"
 "html += `<option value=\"${places}\" ${selected}>${places} decimal${places !== 1 ? 's' : ''}</option>`;\n"
 "});\n"
 "html += `</select>`;\n"
@@ -2124,7 +2142,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "const scale = this.formatNumber(pidInfo.scale || 1);\n"
 "const postOffset = this.formatNumber(pidInfo.postOffset || 0);\n"
 "const labelScale = this.formatNumber(pidInfo.labelScaleFactor || 1);\n"
-"html += `<div class=\"formula-display\">((${pidInfo.requestPid} + ${preOffset}) × ${scale} + ${postOffset}) × ${labelScale}</div>`;\n"
+"html += `<div class=\"formula-display\">((${this.describeRaw(pidInfo)} + ${preOffset}) × ${scale} + ${postOffset}) × ${labelScale}</div>`;\n"
 "html += `</div>`;\n"
 "\n"
 "html += `<div class=\"form-actions\">`;\n"
@@ -2168,6 +2186,58 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "this.render();\n"
 "}\n"
 "\n"
+"renderLayoutFields(pid) {\n"
+"let html = `<div class=\"form-row\">`;\n"
+"html += `<div class=\"form-group half\">`;\n"
+"html += `<label>Start Byte</label>`;\n"
+"html += `<input type=\"number\" name=\"startByte\" value=\"${pid.startByte || 0}\" min=\"0\" max=\"126\" step=\"1\">`;\n"
+"html += `</div>`;\n"
+"html += `<div class=\"form-group half\">`;\n"
+"html += `<label>Bit Mask (hex)</label>`;\n"
+"html += `<input type=\"text\" name=\"bitMask\" value=\"${this.formatMask(pid)}\" placeholder=\"None, e.g. 0x80\" pattern=\"(0[xX])?[0-9A-Fa-f]{0,8}\" maxlength=\"10\" style=\"text-transform: uppercase;\">`;\n"
+"html += `</div>`;\n"
+"html += `</div>`;\n"
+"html += `<div class=\"form-group\">`;\n"
+"html += `<label><input type=\"checkbox\" name=\"isSigned\" ${pid.isSigned ? 'checked' : ''}> Signed (two's complement)</label>`;\n"
+"html += `<small>Start Byte: offset in the response data. Bit Mask: contiguous bits, shifted down. Signed with a mask needs 2+ bits.</small>`;\n"
+"html += `</div>`;\n"
+"return html;\n"
+"}\n"
+"\n"
+"// Mask is kept as a Number and shown as hex text - never through bitwise\n"
+"// operators, which would truncate it to a signed 32-bit value\n"
+"formatMask(pid) {\n"
+"return pid.bitMask ? '0x' + Number(pid.bitMask).toString(16).toUpperCase() : '';\n"
+"}\n"
+"\n"
+"describeRaw(pid) {\n"
+"let raw = `${pid.dataBytes || 2}B@${pid.startByte || 0}`;\n"
+"if (pid.bitMask) raw += ` & ${this.formatMask(pid)}`;\n"
+"if (pid.isSigned) raw = `signed(${raw})`;\n"
+"return raw;\n"
+"}\n"
+"\n"
+"// Same rule as the firmware: response = request with mode byte + 0x40\n"
+"deriveResponse(requestPid) {\n"
+"const req = (requestPid || '').toUpperCase();\n"
+"const mode = parseInt(req.slice(0, 2), 16);\n"
+"if (req.length < 2 || Number.isNaN(mode) || mode >= 0x40) return req;\n"
+"return (mode + 0x40).toString(16).toUpperCase().padStart(2, '0') + req.slice(2);\n"
+"}\n"
+"\n"
+"parseIntOr(value, fallback) {\n"
+"const parsed = parseInt(value);\n"
+"return Number.isNaN(parsed) ? fallback : parsed;\n"
+"}\n"
+"\n"
+"readLayout(formData) {\n"
+"return {\n"
+"startByte: parseInt(formData.get('startByte')) || 0,\n"
+"isSigned: formData.get('isSigned') === 'on',\n"
+"bitMask: (formData.get('bitMask') || '').trim()\n"
+"};\n"
+"}\n"
+"\n"
 "formatNumber(value) {\n"
 "if (value === null || value === undefined) return '0';\n"
 "const num = parseFloat(value);\n"
@@ -2193,8 +2263,9 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "\n"
 "try {\n"
 "const configData = {\n"
+"rev: this.state.customRev,\n"
 "displayedPids: this.state.displayedPids.map(pid => ({\n"
-"pidNumber: pid.pidNumber,\n"
+"id: pid.id,\n"
 "displayType: pid.displayType\n"
 "}))\n"
 "};\n"
@@ -2207,7 +2278,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "this.state.success = 'Configuration saved successfully!';\n"
 "await this.loadData();\n"
 "} catch (error) {\n"
-"this.state.error = `Failed to save configuration: ${error.message}`;\n"
+"await this.reportApiError('Failed to save configuration', error);\n"
 "} finally {\n"
 "this.state.saving = false;\n"
 "this.render();\n"
@@ -2313,7 +2384,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "}\n"
 "\n"
 "togglePidEnabled(pidId) {\n"
-"const existingIndex = this.state.displayedPids.findIndex(p => p.pidNumber === pidId);\n"
+"const existingIndex = this.state.displayedPids.findIndex(p => p.id === pidId);\n"
 "\n"
 "if (existingIndex >= 0) {\n"
 "this.state.displayedPids.splice(existingIndex, 1);\n"
@@ -2321,10 +2392,11 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "this.state.selectedDisplayPid = null;\n"
 "}\n"
 "} else {\n"
-"const pidInfo = this.state.allPids.find(p => p.requestPid === pidId);\n"
+"const pidInfo = this.state.allPids.find(p => p.id === pidId);\n"
 "if (pidInfo) {\n"
 "this.state.displayedPids.push({\n"
-"pidNumber: pidId,\n"
+"id: pidId,\n"
+"pidNumber: pidInfo.requestPid,\n"
 "displayType: 'numeric'\n"
 "});\n"
 "}\n"
@@ -2333,7 +2405,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "}\n"
 "\n"
 "updatePidConfig(pidId, field, value) {\n"
-"const displayedPid = this.state.displayedPids.find(p => p.pidNumber === pidId);\n"
+"const displayedPid = this.state.displayedPids.find(p => p.id === pidId);\n"
 "if (displayedPid) {\n"
 "displayedPid[field] = value;\n"
 "this.render();\n"
@@ -2356,12 +2428,13 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "}\n"
 "\n"
 "addPid(pidId) {\n"
-"const existingDisplayed = this.state.displayedPids.find(p => p.pidNumber === pidId);\n"
+"const existingDisplayed = this.state.displayedPids.find(p => p.id === pidId);\n"
 "if (!existingDisplayed) {\n"
-"const pidInfo = this.state.allPids.find(p => p.requestPid === pidId);\n"
+"const pidInfo = this.state.allPids.find(p => p.id === pidId);\n"
 "if (pidInfo) {\n"
 "this.state.displayedPids.push({\n"
-"pidNumber: pidId,\n"
+"id: pidId,\n"
+"pidNumber: pidInfo.requestPid,\n"
 "displayType: 'numeric'\n"
 "});\n"
 "this.state.showAddPids = false;\n"
@@ -2386,7 +2459,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "}\n"
 "\n"
 "editCustomPid(pidId) {\n"
-"const pidInfo = this.state.allPids.find(p => p.requestPid === pidId);\n"
+"const pidInfo = this.state.allPids.find(p => p.id === pidId);\n"
 "if (pidInfo) {\n"
 "this.state.editingCustomPid = {...pidInfo};\n"
 "this.state.selectedCustomPid = null;\n"
@@ -2408,16 +2481,17 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "pidCode: formData.get('pidCode').toUpperCase(),\n"
 "name: formData.get('name'),\n"
 "unit: formData.get('unit') || '',\n"
-"responsePid: formData.get('responsePid') || formData.get('pidCode').toUpperCase(),\n"
+"responsePid: (formData.get('responsePid') || '').toUpperCase(),\n"
 "header: formData.get('header')?.toUpperCase() || '',\n"
 "dataBytes: parseInt(formData.get('dataBytes')) || 2,\n"
+"...this.readLayout(formData),\n"
 "preOffset: parseFloat(formData.get('preOffset')) || 0,\n"
 "scale: parseFloat(formData.get('scale')) || 1,\n"
 "postOffset: parseFloat(formData.get('postOffset')) || 0,\n"
 "minValue: parseFloat(formData.get('minValue')) || 0,\n"
 "maxValue: parseFloat(formData.get('maxValue')) || 100,\n"
 "labelScaleFactor: parseFloat(formData.get('labelScaleFactor')) || 1,\n"
-"decimalPlaces: parseInt(formData.get('decimalPlaces')) || 1\n"
+"decimalPlaces: this.parseIntOr(formData.get('decimalPlaces'), 1)\n"
 "};\n"
 "\n"
 "if (!customPidData.pidCode || customPidData.pidCode.length < 2) {\n"
@@ -2430,6 +2504,11 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "return false;\n"
 "}\n"
 "\n"
+"if (customPidData.startByte + customPidData.dataBytes > 127) {\n"
+"alert('Start Byte + Data Bytes must not exceed 127');\n"
+"return false;\n"
+"}\n"
+"\n"
 "this.addCustomPid(customPidData);\n"
 "return false;\n"
 "}\n"
@@ -2439,20 +2518,22 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "const formData = new FormData(event.target);\n"
 "\n"
 "const updatedPidData = {\n"
-"originalPidCode: formData.get('originalPidCode'),\n"
+"id: parseInt(formData.get('id')),\n"
+"rev: this.state.customRev,\n"
 "pidCode: formData.get('pidCode').toUpperCase(),\n"
 "name: formData.get('name'),\n"
 "unit: formData.get('unit') || '',\n"
-"responsePid: formData.get('responsePid') || formData.get('pidCode').toUpperCase(),\n"
+"responsePid: (formData.get('responsePid') || '').toUpperCase(),\n"
 "header: formData.get('header')?.toUpperCase() || '',\n"
 "dataBytes: parseInt(formData.get('dataBytes')) || 2,\n"
+"...this.readLayout(formData),\n"
 "preOffset: parseFloat(formData.get('preOffset')) || 0,\n"
 "scale: parseFloat(formData.get('scale')) || 1,\n"
 "postOffset: parseFloat(formData.get('postOffset')) || 0,\n"
 "minValue: parseFloat(formData.get('minValue')) || 0,\n"
 "maxValue: parseFloat(formData.get('maxValue')) || 100,\n"
 "labelScaleFactor: parseFloat(formData.get('labelScaleFactor')) || 1,\n"
-"decimalPlaces: parseInt(formData.get('decimalPlaces')) || 1\n"
+"decimalPlaces: this.parseIntOr(formData.get('decimalPlaces'), 1)\n"
 "};\n"
 "\n"
 "if (!updatedPidData.pidCode || updatedPidData.pidCode.length < 2) {\n"
@@ -2462,6 +2543,11 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "\n"
 "if (!updatedPidData.name.trim()) {\n"
 "alert('Name is required');\n"
+"return false;\n"
+"}\n"
+"\n"
+"if (updatedPidData.startByte + updatedPidData.dataBytes > 127) {\n"
+"alert('Start Byte + Data Bytes must not exceed 127');\n"
 "return false;\n"
 "}\n"
 "\n"
@@ -2480,8 +2566,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "this.state.showNewCustom = false;\n"
 "await this.loadData();\n"
 "} catch (error) {\n"
-"this.state.error = `Failed to add custom PID: ${error.message}`;\n"
-"this.render();\n"
+"await this.reportApiError('Failed to add custom PID', error);\n"
 "}\n"
 "}\n"
 "\n"
@@ -2497,8 +2582,7 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "this.state.selectedCustomPid = null;\n"
 "await this.loadData();\n"
 "} catch (error) {\n"
-"this.state.error = `Failed to update custom PID: ${error.message}`;\n"
-"this.render();\n"
+"await this.reportApiError('Failed to update custom PID', error);\n"
 "}\n"
 "}\n"
 "\n"
@@ -2508,21 +2592,38 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "try {\n"
 "const result = await this.fetchApi('/api/delete-custom-pid', {\n"
 "method: 'POST',\n"
-"body: JSON.stringify({ pidId: pidId })\n"
+"body: JSON.stringify({ id: pidId, rev: this.state.customRev })\n"
 "});\n"
 "\n"
 "this.state.success = 'Custom PID deleted successfully!';\n"
+"// Ids after the deleted PID shift down - drop anything pointing at the old ones\n"
+"this.state.selectedCustomPid = null;\n"
+"this.state.selectedDisplayPid = null;\n"
+"this.state.editingCustomPid = null;\n"
 "await this.loadData();\n"
 "} catch (error) {\n"
-"this.state.error = `Failed to delete custom PID: ${error.message}`;\n"
-"this.render();\n"
+"await this.reportApiError('Failed to delete custom PID', error);\n"
 "}\n"
+"}\n"
+"\n"
+"// A stale page (PID list changed) or a change kept only in RAM must reload\n"
+"// before the user acts again, otherwise a retry hits shifted ids or duplicates\n"
+"async reportApiError(prefix, error) {\n"
+"if (error.reload) {\n"
+"this.state.showNewCustom = false;\n"
+"this.state.editingCustomPid = null;\n"
+"this.state.selectedCustomPid = null;\n"
+"this.state.selectedDisplayPid = null;\n"
+"await this.loadData();\n"
+"}\n"
+"this.state.error = `${prefix}: ${error.message}`;\n"
+"this.render();\n"
 "}\n"
 "\n"
 "bindEvents() {\n"
 "document.querySelectorAll('select[data-pid], input[data-pid]').forEach(input => {\n"
 "input.addEventListener('change', (e) => {\n"
-"const pidId = e.target.getAttribute('data-pid');\n"
+"const pidId = Number(e.target.getAttribute('data-pid'));\n"
 "const field = e.target.getAttribute('data-field');\n"
 "let value = e.target.value;\n"
 "if (field === 'minValue' || field === 'maxValue') value = parseFloat(value) || 0;\n"
@@ -2538,6 +2639,8 @@ static esp_err_t config_page_handler(httpd_req_t *req) {
 "</html>";
     
     httpd_resp_set_type(req, "text/html");
+    // A cached page would keep using outdated PID ids and API fields after a flash
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, html_content, HTTPD_RESP_USE_STRLEN);
 }
 
@@ -2566,8 +2669,9 @@ static esp_err_t api_save_config_handler(httpd_req_t *req) {
         return ESP_ERR_INVALID_STATE;
     }
     
-    // Process the displayedPids array and save to configuration
-    esp_err_t ret = config_save_displayed_pids(displayed_pids);
+    // Process the displayedPids array (and "rev") and save to configuration
+    char err_msg[128] = "";
+    esp_err_t ret = config_save_displayed_pids(json, err_msg, sizeof(err_msg));
     
     cJSON *response = cJSON_CreateObject();
     if (ret == ESP_OK) {
@@ -2576,7 +2680,8 @@ static esp_err_t api_save_config_handler(httpd_req_t *req) {
         LOG_I(TAG, "✅ Configuration saved successfully");
     } else {
         cJSON_AddBoolToObject(response, "success", false);
-        cJSON_AddStringToObject(response, "message", "Failed to save configuration");
+        cJSON_AddStringToObject(response, "message", err_msg[0] ? err_msg : "Failed to save configuration");
+        cJSON_AddBoolToObject(response, "reload", ret == ESP_ERR_INVALID_VERSION);
         LOG_E(TAG, "❌ Failed to save configuration: %s", esp_err_to_name(ret));
     }
     
@@ -2756,6 +2861,9 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
     // full list is affordable here.
     size_t total_pid_count = obd2_get_pid_count();
     size_t listed_count = 0;
+    // Read before the list: if a change lands meanwhile, the page holds an older
+    // revision and its next request is refused rather than hitting a shifted id
+    uint32_t custom_rev = config_get_custom_pids_rev();
     size_t supported_count = 0;
 
     LOG_I(TAG, "📊 Building PID list (%zu entries)", total_pid_count);
@@ -2820,6 +2928,13 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
             cJSON_AddNumberToObject(pid_obj, "labelScaleFactor", pid->label_scale_factor);
             bool isCustom = obd2_is_pid_custom(i);
             cJSON_AddBoolToObject(pid_obj, "isCustom", isCustom);
+            if (isCustom) {
+                // Layout fields only for custom PIDs - keeps the 176-entry
+                // response small while the WiFi AP squeezes the heap
+                cJSON_AddNumberToObject(pid_obj, "startByte", pid->start_byte);
+                cJSON_AddBoolToObject(pid_obj, "isSigned", pid->is_signed);
+                cJSON_AddNumberToObject(pid_obj, "bitMask", (double)pid->bit_mask);
+            }
             cJSON_AddItemToArray(pids_array, pid_obj);
         }
         
@@ -2833,6 +2948,7 @@ static esp_err_t api_supported_pids_handler(httpd_req_t *req) {
     cJSON_AddNumberToObject(response, "totalSupported", supported_count);
     cJSON_AddNumberToObject(response, "actualTotalPids", total_pid_count);
     cJSON_AddNumberToObject(response, "listedPids", listed_count);
+    cJSON_AddNumberToObject(response, "customRev", custom_rev);
 
     // Unformatted output roughly halves the payload for a 176-entry table
     char *json_string = cJSON_PrintUnformatted(response);
@@ -2923,7 +3039,9 @@ static esp_err_t api_displayed_pids_handler(httpd_req_t *req) {
                 continue;
             }
             
-            // Add PID number (request code) and display type
+            // Table index identifies the PID (custom PIDs may share a request
+            // code); the request code is kept for display
+            cJSON_AddNumberToObject(pid_obj, "id", display_config->pid_table_index);
             cJSON_AddStringToObject(pid_obj, "pidNumber", pid_info->request_pid);
             cJSON_AddStringToObject(pid_obj, "displayType", display_type_to_string(display_config->display_type));
             
@@ -3069,7 +3187,9 @@ static esp_err_t api_add_custom_pid_handler(httpd_req_t *req) {
     }
 
     // Extract custom PID data and add to system
-    esp_err_t ret = config_add_custom_pid(json);
+    char err_msg[128] = "";
+    uint32_t rev_before = config_get_custom_pids_rev();
+    esp_err_t ret = config_add_custom_pid(json, err_msg, sizeof(err_msg));
     
     cJSON *response = cJSON_CreateObject();
     if (ret == ESP_OK) {
@@ -3078,7 +3198,9 @@ static esp_err_t api_add_custom_pid_handler(httpd_req_t *req) {
         LOG_I(TAG, "✅ Custom PID added successfully");
     } else {
         cJSON_AddBoolToObject(response, "success", false);
-        cJSON_AddStringToObject(response, "message", "Failed to add custom PID");
+        cJSON_AddStringToObject(response, "message", err_msg[0] ? err_msg : "Failed to add custom PID");
+        // Changed in RAM but not saved: the page must reload instead of retrying
+        cJSON_AddBoolToObject(response, "reload", config_get_custom_pids_rev() != rev_before);
         LOG_E(TAG, "❌ Failed to add custom PID: %s", esp_err_to_name(ret));
     }
     
@@ -3112,23 +3234,29 @@ static esp_err_t api_delete_custom_pid_handler(httpd_req_t *req) {
         return recv_ret;
     }
 
-    cJSON *pid_id = cJSON_GetObjectItem(json, "pidId");
-    if (!pid_id || !cJSON_IsString(pid_id)) {
+    // The PID is named by "id" (table index); "pidId" (request code) is the
+    // legacy form, resolved by config.c
+    if (!cJSON_GetObjectItem(json, "id") && !cJSON_IsString(cJSON_GetObjectItem(json, "pidId"))) {
         cJSON_Delete(json);
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Missing pidId field");
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Missing id field");
         return ESP_ERR_INVALID_STATE;
     }
     
-    esp_err_t ret = config_delete_custom_pid(pid_id->valuestring);
+    char err_msg[128] = "";
+    uint32_t rev_before = config_get_custom_pids_rev();
+    esp_err_t ret = config_delete_custom_pid(json, err_msg, sizeof(err_msg));
     
     cJSON *response = cJSON_CreateObject();
     if (ret == ESP_OK) {
         cJSON_AddBoolToObject(response, "success", true);
         cJSON_AddStringToObject(response, "message", "Custom PID deleted successfully!");
-        LOG_I(TAG, "✅ Custom PID deleted: %s", pid_id->valuestring);
+        LOG_I(TAG, "✅ Custom PID deleted");
     } else {
         cJSON_AddBoolToObject(response, "success", false);
-        cJSON_AddStringToObject(response, "message", "Failed to delete custom PID");
+        cJSON_AddStringToObject(response, "message", err_msg[0] ? err_msg : "Failed to delete custom PID");
+        // Stale page, or changed in RAM but not saved: reload instead of retrying
+        cJSON_AddBoolToObject(response, "reload", ret == ESP_ERR_INVALID_VERSION ||
+                              config_get_custom_pids_rev() != rev_before);
         LOG_E(TAG, "❌ Failed to delete custom PID: %s", esp_err_to_name(ret));
     }
     
@@ -3163,7 +3291,9 @@ static esp_err_t api_update_custom_pid_handler(httpd_req_t *req) {
     }
 
     // Update custom PID
-    esp_err_t ret = config_update_custom_pid(json);
+    char err_msg[128] = "";
+    uint32_t rev_before = config_get_custom_pids_rev();
+    esp_err_t ret = config_update_custom_pid(json, err_msg, sizeof(err_msg));
     
     cJSON *response = cJSON_CreateObject();
     if (ret == ESP_OK) {
@@ -3172,7 +3302,10 @@ static esp_err_t api_update_custom_pid_handler(httpd_req_t *req) {
         LOG_I(TAG, "✅ Custom PID updated successfully");
     } else {
         cJSON_AddBoolToObject(response, "success", false);
-        cJSON_AddStringToObject(response, "message", "Failed to update custom PID");
+        cJSON_AddStringToObject(response, "message", err_msg[0] ? err_msg : "Failed to update custom PID");
+        // Stale page, or changed in RAM but not saved: reload instead of retrying
+        cJSON_AddBoolToObject(response, "reload", ret == ESP_ERR_INVALID_VERSION ||
+                              config_get_custom_pids_rev() != rev_before);
         LOG_E(TAG, "❌ Failed to update custom PID: %s", esp_err_to_name(ret));
     }
     
